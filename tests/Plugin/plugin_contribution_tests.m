@@ -313,8 +313,8 @@ static void testUnknownContributionPoints(void) {
     NSMutableDictionary *v3Field = BaseManifest();
     [v3Field setObject:@{ @"pages": @[] } forKey:@"ui"];
     error = nil;
-    ok(Parse(v3Field, &error) == nil, @"ui.pages 在 P2 应被拒");
-    expectError(@"E_CONTRIB_UNKNOWN", @"ui.pages", error, @"v3 贡献点在本阶段被拒");
+    ok(Parse(v3Field, &error) == nil, @"ui.pages 在 v2 包应被拒");
+    expectError(@"E_FORMAT_VERSION", @"ui.pages", error, @"v2 包声明页面的码与字段");
 
     printf("\n--- slot / component 词表 ---\n");
     NSMutableDictionary *badSlot = BaseManifest();
@@ -1018,6 +1018,182 @@ static void testV3NavigationActionsAndBinding(void) {
     expectError(@"E_CONTRIB_DUPLICATE", @"ui.pages[1]", error, @"重复页面 id 的码与字段");
 }
 
+#pragma mark - v3.3 包内图片 / 静态 list
+
+static NSMutableDictionary *ImageAndListManifest(void) {
+    NSMutableDictionary *manifest = BaseManifest();
+    manifest[@"formatVersion"] = @3;
+    manifest[@"permissions"] = @[ @"ui.contribute" ];
+    manifest[@"files"] = @[ @{
+        @"path": @"assets/logo.png",
+        @"sha256": @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        @"size": @128,
+    } ];
+    NSArray *items = @[ @{ @"name": @"Alpha" }, @{ @"name": @"Bravo" } ];
+    NSDictionary *template = @{
+        @"component": @"list.row",
+        @"children": @[
+            @{ @"component": @"text.label", @"binding": @"item.name" },
+            @{ @"component": @"button.text",
+               @"label": @{ @"text": @"关闭" },
+               @"action": @"host.close" },
+        ],
+    };
+    NSDictionary *root = @{
+        @"component": @"column",
+        @"children": @[
+            @{ @"component": @"image.asset", @"asset": @"assets/logo.png" },
+            @{ @"component": @"list", @"items": items, @"itemTemplate": template },
+        ],
+    };
+    NSMutableDictionary *page = [@{
+        @"id": @"media",
+        @"slot": @"home.page",
+        @"title": @{ @"text": @"媒体" },
+        @"mode": @"static",
+        @"root": root,
+    } mutableCopy];
+    manifest[@"ui"] = [@{ @"pages": @[ page ] } mutableCopy];
+    return manifest;
+}
+
+static void testV3ImagesAndStaticList(void) {
+    printf("\n--- v3.3：image.asset / 静态 list ---\n");
+    NSError *error = nil;
+    NSMutableDictionary *manifest = ImageAndListManifest();
+    A2PluginContributionSet *set = ParseWithHost(manifest, @"0.1.0",
+                                                  A2PluginHostMilestoneP3b, &error);
+    ok(set != nil, [NSString stringWithFormat:@"图片 + 静态 list manifest 通过（%@）",
+                    error.localizedDescription ?: @"无错误"]);
+    eqInt((NSInteger)set.pages.count, 1, @"页面进入贡献集");
+
+    NSMutableDictionary *remote = ImageAndListManifest();
+    ((NSMutableDictionary *)remote[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"image.asset", @"asset": @"https://evil.example/a.png" };
+    error = nil;
+    ok(ParseWithHost(remote, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"image.asset 远程 URL 拒装");
+
+    NSMutableDictionary *absolute = ImageAndListManifest();
+    ((NSMutableDictionary *)absolute[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"image.asset", @"asset": @"/tmp/a.png" };
+    error = nil;
+    ok(ParseWithHost(absolute, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"image.asset 绝对路径拒装");
+
+    NSMutableDictionary *traversal = ImageAndListManifest();
+    ((NSMutableDictionary *)traversal[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"image.asset", @"asset": @"assets/../secret.png" };
+    error = nil;
+    ok(ParseWithHost(traversal, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"image.asset traversal 拒装");
+
+    NSMutableDictionary *notDeclared = ImageAndListManifest();
+    ((NSMutableDictionary *)notDeclared[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"image.asset", @"asset": @"assets/other.png" };
+    error = nil;
+    ok(ParseWithHost(notDeclared, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"image.asset 不在 manifest.files 拒装");
+
+    NSMutableDictionary *badExt = ImageAndListManifest();
+    badExt[@"files"] = @[ @{
+        @"path": @"assets/logo.gif",
+        @"sha256": @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        @"size": @128,
+    } ];
+    ((NSMutableDictionary *)badExt[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"image.asset", @"asset": @"assets/logo.gif" };
+    error = nil;
+    ok(ParseWithHost(badExt, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"image.asset 非 png/jpg 扩展名拒装");
+
+    NSMutableDictionary *emptyList = ImageAndListManifest();
+    ((NSMutableDictionary *)emptyList[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"list", @"items": @[], @"itemTemplate": @{ @"component": @"text.label",
+                                                                     @"label": @{ @"text": @"x" } } };
+    error = nil;
+    ok(ParseWithHost(emptyList, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"空 list.items 拒装");
+
+    NSMutableDictionary *badItem = ImageAndListManifest();
+    ((NSMutableDictionary *)badItem[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"list",
+           @"items": @[ @{ @"bad": @{ @"nested": @YES } } ],
+           @"itemTemplate": @{ @"component": @"text.label", @"binding": @"item.bad" } };
+    error = nil;
+    ok(ParseWithHost(badItem, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"list.items 里的非标量值拒装");
+
+    NSMutableDictionary *badTemplateAction = ImageAndListManifest();
+    ((NSMutableDictionary *)badTemplateAction[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"list",
+           @"items": @[ @{ @"name": @"A" } ],
+           @"itemTemplate": @{ @"component": @"button.text",
+                               @"label": @{ @"text": @"删" },
+                               @"action": @"evil.delete" } };
+    error = nil;
+    ok(ParseWithHost(badTemplateAction, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"list.itemTemplate 里的非白名单动作拒装");
+
+    NSMutableDictionary *unknownListField = ImageAndListManifest();
+    ((NSMutableDictionary *)unknownListField[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"list", @"items": @[ @{ @"name": @"A" } ],
+           @"itemTemplate": @{ @"component": @"text.label", @"binding": @"item.name" },
+           @"source": @"remote.json" };
+    error = nil;
+    ok(ParseWithHost(unknownListField, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"list 出现 source 等未知字段拒装");
+
+    NSMutableDictionary *duplicateNodeID = ImageAndListManifest();
+    ((NSMutableDictionary *)duplicateNodeID[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"column", @"children": @[
+            @{ @"component": @"text.label", @"id": @"same", @"label": @{ @"text": @"A" } },
+            @{ @"component": @"text.caption", @"id": @"same", @"label": @{ @"text": @"B" } },
+        ] };
+    error = nil;
+    ok(ParseWithHost(duplicateNodeID, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"页面内重复节点 id 拒装");
+    expectError(@"E_CONTRIB_DUPLICATE", @"ui.pages[0].root.children[1].id", error,
+                @"重复节点 id 的码与字段");
+}
+
+#pragma mark - v3.4 迁移 / 兼容 / 不静默改写
+
+static void testV3MigrationPolicy(void) {
+    printf("\n--- v3.4：v2 保持 v2 / v3 显式声明 / 不改写输入字节 ---\n");
+    NSError *error = nil;
+    NSMutableDictionary *v2 = BaseManifest();
+    A2PluginContributionSet *v2Set = ParseWithHost(v2, @"0.1.0",
+                                                    A2PluginHostMilestoneP3b, &error);
+    ok(v2Set != nil, @"v2 manifest 仍然原样可用（不强制迁移）");
+    eqInt((NSInteger)v2Set.pages.count, 0, @"v2 不会被静默补出 v3 页面");
+
+    NSMutableDictionary *v2WithPages = BaseManifest();
+    v2WithPages[@"ui"] = @{ @"pages": @[] };
+    error = nil;
+    ok(ParseWithHost(v2WithPages, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"v2 里出现 v3 pages 仍然拒装（不做静默升级）");
+    expectError(@"E_FORMAT_VERSION", @"ui.pages", error, @"v2→v3 字段升级的拒装码");
+
+    NSMutableDictionary *v3 = ImageAndListManifest();
+    NSData *raw = [NSJSONSerialization dataWithJSONObject:v3 options:0 error:nil];
+    NSData *before = [raw copy];
+    error = nil;
+    A2PluginContributionSet *v3Set =
+        [A2PluginContributionSet setWithManifestData:raw
+                                         hostVersion:@"0.1.0"
+                                           milestone:A2PluginHostMilestoneP3b
+                                               error:&error];
+    ok(v3Set != nil, @"v3 manifest 走显式格式声明并通过");
+    ok([raw isEqualToData:before], @"安装期校验不改写 manifest 原始字节");
+
+    NSMutableDictionary *v3Dynamic = ImageAndListManifest();
+    ((NSMutableDictionary *)v3Dynamic[@"ui"][@"pages"][0])[@"mode"] = @"dynamic";
+    error = nil;
+    ok(ParseWithHost(v3Dynamic, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"v3 dynamic 不能通过自动迁移获得（明确拒装）");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -1036,6 +1212,8 @@ int main(void) {
         testRemovalRestoresState();
         testV3StaticPages();
         testV3NavigationActionsAndBinding();
+        testV3ImagesAndStaticList();
+        testV3MigrationPolicy();
         printf("\n--- 合计 ---\n");
         printf("PASS=%d FAIL=%d\n", gPass, gFail);
     }

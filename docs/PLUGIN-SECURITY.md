@@ -16,8 +16,9 @@
 > 决策见 ADR-024，改动摘要见 `P0-V3-CHANGELOG.md`。
 >
 > **P3c 变更（2026-11-29）**：权限目录新增低风险 `settings.write`（插件页面动作
-> `host.setSetting` 只能写本插件声明过的 `settings.section` 布尔开关）。当前目录共
-> **25 项**；本文第二节、§3.2.1 分组、§9 对照表与 `plugin.schema.json` 已同步。
+> `host.setSetting` 只能写本插件声明过的 `settings.section` 布尔开关）与 critical
+> `launch.args.advanced`（普通 `launch.args` 之外再授权，才允许白名单内的高级 JVM flag）。
+> 当前目录共 **26 项**；本文第二节、§3.2.1 分组、§9 对照表与 `plugin.schema.json` 已同步。
 
 ---
 
@@ -66,7 +67,8 @@
 |---|---|---|---|---|---|
 | `launch.tuning` | 中 | ios | P3a | 结构化调优：内存上下限、GC 选择、渲染开关 | 只能取宿主枚举内的键值；`-Xmx` 上限受设备物理内存约束（宿主 clamp） |
 | `launch.properties` | 中 | ios | P3a | `-D<name>=<value>` | `name` 必须命中前缀白名单：`fml.` / `forge.` / `neoforge.` / `mixin.` / `fabric.` / `quilt.` / `iris.` / `sodium.`；白名单外**只能**走 `launch.args` |
-| `launch.args` | **critical** | ios | P3a | 追加裸 JVM 参数，逐条展示 | 受保护参数与 `-Dminecraft.api.*.host` 仍然禁止（见 `PLUGIN-API.md` 5.2）；`-javaagent` / `-agentlib` / `-agentpath` / `-Xrunjdwp` 另需 `java.agent`；`-Xbootclasspath*` / `--patch-module` / `-cp` 另需 `launch.classpath`；`-Djava.library.path` 需 `launch.libraryPath` |
+| `launch.args` | **critical** | ios | P3a | 追加 JVM 参数；P3c-2 只接 `-Dname=value` | 受保护参数与 `-Dminecraft.api.*.host` 仍然禁止（见 `PLUGIN-API.md` 5.2）；其它裸 flag 另需 `launch.args.advanced`；agent / classpath 必须走各自的结构化 API |
+| `launch.args.advanced` | **critical** | ios | P3b | 追加白名单内的高级 JVM flag（`-ea` / `-verbose:gc` / `-Xcheck:jni` 等） | 必须同时持有 `launch.args`；不能写 `-Xmx` / `-Xms` / `-Xss` / `-XX:`、agent、classpath、`-Xbootclasspath*` / `--patch-module` 或宿主保留 `-D` 键 |
 | `launch.env` | 中 | ios | P3a | 设置进程环境变量（静态值，manifest 内声明） | 名字不能是宿主保留变量（`HOME` / `TMPDIR` / `JAVA_HOME` / `DYLD_*` / `JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` / `JDK_JAVA_OPTIONS`）；值长度 ≤ 4 KB |
 | `launch.env.code` | **critical** | ios | P3a | 启动时由插件代码计算环境变量 | 每次启动重新计算 → 每次启动都写一条诊断日志（值脱敏后前 64 字节）；保留变量同样禁止 |
 | `launch.classpath` | **critical** | ios | P3a | `-cp` 追加条目（插件自带 jar 或游戏目录内已存在文件） | 条目必须落在插件目录或游戏目录内；不允许绝对路径指向沙箱外 |
@@ -223,7 +225,7 @@
 2. 包哈希显示前 8 位 + 后 4 位，点击可看完整 64 位；复制按钮复制完整值。
 3. 每个权限必须显示**人话后果**（取自第九节对照表，如「能改启动参数（可注入 javaagent）」），
    而不是权限 id；权限 id 只作为可展开的次要信息。同时标注风险级与生效阶段。
-4. 权限按 3.2.1 的 5 个后果组折叠展示，**不允许**把 25 项平铺成一列。
+4. 权限按 3.2.1 的 5 个后果组折叠展示，**不允许**把 26 项平铺成一列。
 5. 未到当前宿主里程碑的权限显示「当前版本不可用」，开关禁用。
 6. 「安装」按钮在 critical 未授权时仍可点；文案变为「安装（2 项高危未授权）」。
 7. 组合风险命中硬拒装时，这一页直接变成失败页，列出两个权限 id 与原因（见第四节）。
@@ -238,10 +240,10 @@
 | **改游戏文件** —— 能修改游戏内容（等同直接装 mod，可执行代码） | `files.game.write.content`、`files.game.write.config`、`version.patch` |
 | **联网** —— 能把数据发到网上 / 从网上下载东西 | `network.http`、`download.source`、`download.fetch`、`ui.web` |
 | **读你的数据** —— 能查看你的游戏文件与配置 | `files.game.read`、`files.export` |
-| **启动参数** —— 能改游戏如何启动（可注入代码） | `launch.args`、`launch.gameArgs`、`launch.classpath`、`launch.libraryPath`、`launch.env`、`launch.env.code`、`launch.properties`、`launch.tuning`、`java.agent`、`native.module` |
+| **启动参数** —— 能改游戏如何启动（可注入代码） | `launch.args`、`launch.args.advanced`、`launch.gameArgs`、`launch.classpath`、`launch.libraryPath`、`launch.env`、`launch.env.code`、`launch.properties`、`launch.tuning`、`java.agent`、`native.module` |
 | **改界面** —— 能改启动器看起来的样子 | `ui.contribute`、`ui.override`、`settings.write`、`version.decorate`、`version.filter`、`instance.guard` |
 
-25 项权限的归属是**全覆盖且互斥**的（3 + 4 + 2 + 10 + 6 = 25），新增权限 id 必须落进其中一组，
+26 项权限的归属是**全覆盖且互斥**的（3 + 4 + 2 + 11 + 6 = 26），新增权限 id 必须落进其中一组，
 不允许出现「其它」组。`instance.guard` 归「改界面」是因为它只能拦下打开/编辑流程，不改数据。
 
 规则：
@@ -683,6 +685,7 @@ P1 的自动停用只针对**一个**插件（最近启用的那个），不做�
 | `download.fetch` | 能自己下载文件到插件目录 | 安装页·联网组 |
 | `ui.web` | 能在插件页面里打开一个网页（内容来自网络） | 安装页·联网组 / 确认 1·2 |
 | `launch.args` | 能改启动参数（可注入 javaagent） | 安装页·启动参数组 / 确认 1·2 / 组合提示 |
+| `launch.args.advanced` | 能追加白名单内的高级 JVM 开关（可改变 JVM 行为） | 安装页·启动参数组 / 确认 1·2 |
 | `launch.gameArgs` | 能给游戏本身追加启动参数（如连到指定服务器、改窗口大小） | 安装页·启动参数组 / 确认 1·2 |
 | `launch.classpath` | 能替换游戏的 classpath（可注入代码） | 安装页·启动参数组 / 确认 1·2 |
 | `launch.libraryPath` | 能改原生库搜索路径（可加载被替换的动态库） | 安装页·启动参数组 / 确认 1·2 |

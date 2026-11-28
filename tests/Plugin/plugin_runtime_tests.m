@@ -657,7 +657,8 @@ static void testWriteAPIs(void) {
         @"      addGameArg: typeof air2.launch.addGameArg\n"
         @"    };\n"
         @"    out.prop = attempt(function () { air2.launch.setProperty('fabric.demo', '1'); });\n"
-        @"    out.arg = attempt(function () { air2.launch.addArg('-Xmx1G'); });\n"
+        @"    out.arg = attempt(function () { air2.launch.addArg('-Ddemo.arg=1'); });\n"
+        @"    out.memoryArg = attempt(function () { air2.launch.addArg('-Xmx1G'); });\n"
         @"    out.game = attempt(function () { air2.launch.addGameArg('--server=example.com'); });\n"
         @"    out.badPrefix = attempt(function () { air2.launch.setProperty('java.class.path', 'x'); });\n"
         @"    out.badValue = attempt(function () {\n"
@@ -701,6 +702,8 @@ static void testWriteAPIs(void) {
           @"launch.gameArgs ⇒ addGameArg 注入");
     ok([json[@"prop"] isEqualToString:@"ok"], @"合法属性写入成功");
     ok([json[@"arg"] isEqualToString:@"ok"], @"合法 JVM 参数写入成功");
+    ok([json[@"memoryArg"] isEqualToString:@"E_FORBIDDEN_ARG"],
+       @"普通 addArg 的裸 -Xmx 被拒（高级参数走独立权限）");
     ok([json[@"game"] isEqualToString:@"ok"], @"合法游戏参数写入成功");
     ok([json[@"badPrefix"] isEqualToString:@"E_FORBIDDEN_ARG"],
        @"属性前缀不在白名单 ⇒ E_FORBIDDEN_ARG");
@@ -733,6 +736,53 @@ static void testWriteAPIs(void) {
     ok([shape[@"addArg"] isEqualToString:@"undefined"], @"没有 launch.args 时 addArg 不存在");
     ok([shape[@"addGameArg"] isEqualToString:@"undefined"],
        @"没有 launch.gameArgs 时 addGameArg 不存在");
+}
+
+static void testAdvancedLaunchAPIs(void) {
+    printf("\n--- P3c-3：addAdvancedArg / addAgent / addClassPathEntry 权限与白名单 ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *script =
+        @"definePlugin({\n"
+        @"  render: function () {\n"
+        @"    var out = { adv: typeof air2.launch.addAdvancedArg,\n"
+        @"                agentApi: typeof air2.launch.addAgent,\n"
+        @"                cpApi: typeof air2.launch.addClassPathEntry };\n"
+        @"    try { air2.launch.addAdvancedArg('-ea'); out.ea = 'ok'; }\n"
+        @"    catch (e) { out.ea = e.code; }\n"
+        @"    try { air2.launch.addAdvancedArg('-Xmx2048m'); out.mx = 'ok'; }\n"
+        @"    catch (e) { out.mx = e.code; }\n"
+        @"    try { air2.launch.addArg('-ea'); out.plain = 'ok'; }\n"
+        @"    catch (e) { out.plain = e.code; }\n"
+        @"    try { air2.launch.addAgent('plugin:missing.jar', ''); out.agent = 'ok'; }\n"
+        @"    catch (e) { out.agent = e.code; }\n"
+        @"    try { air2.launch.addClassPathEntry('game:mods/game.jar'); out.cp = 'ok'; }\n"
+        @"    catch (e) { out.cp = e.code; }\n"
+        @"    return JSON.stringify(out);\n"
+        @"  }\n"
+        @"});\n";
+    NSSet *granted = [NSSet setWithArray:@[ @"launch.args", @"launch.args.advanced",
+                                            @"java.agent", @"launch.classpath" ]];
+    A2PluginJSRuntime *runtime = MakeRuntime(script,
+                                             @[ @"launch.args", @"launch.args.advanced",
+                                                @"java.agent", @"launch.classpath" ],
+                                             granted, nil, NULL);
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"高级启动参数插件载入");
+    NSDictionary *json = RenderJSON(runtime, &error);
+    ok([json[@"adv"] isEqualToString:@"function"], @"双权限 ⇒ addAdvancedArg 注入");
+    ok([json[@"agentApi"] isEqualToString:@"function"], @"java.agent ⇒ addAgent 注入");
+    ok([json[@"cpApi"] isEqualToString:@"function"], @"launch.classpath ⇒ addClassPathEntry 注入");
+    ok([json[@"ea"] isEqualToString:@"ok"], @"白名单高级 flag 写入成功");
+    ok([json[@"mx"] isEqualToString:@"E_FORBIDDEN_ARG"], @"-Xmx 在高级参数里仍被拒");
+    ok([json[@"plain"] isEqualToString:@"E_FORBIDDEN_ARG"], @"普通 addArg 仍只接受 -D");
+    ok(![json[@"agent"] isEqualToString:@"ok"], @"agent 文件缺失 ⇒ 拒绝（不是静默成功）");
+    ok([json[@"cp"] isEqualToString:@"ok"], @"game: classpath 条目写入成功");
+    NSDictionary *pending = runtime.pendingLaunchState;
+    eqInt((NSInteger)[pending[@"advancedArgs"] count], 1, @"快照里有 1 条高级 flag");
+    eqInt((NSInteger)[pending[@"classPathEntries"] count], 1, @"快照里有 1 条 game classpath");
 }
 
 static void testToastSink(void) {
@@ -965,6 +1015,7 @@ int main(void) {
         testTimeoutBudget();
         testTrueInterruptAndRecovery();
         testWriteAPIs();
+        testAdvancedLaunchAPIs();
         testToastSink();
         testSettingsProvider();
         testManagerPhaseB();

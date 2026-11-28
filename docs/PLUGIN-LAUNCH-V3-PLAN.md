@@ -1,11 +1,13 @@
 # 插件启动参数与 v3 页面规划（P3c）
 
-> 状态：**部分实现**（2026-11-29）。
-> 已落地：P3c-1 合并器 / 快照 / 详情只读预览；P3c-2 启动链消费（`A2PluginLaunchArgsEnabled` 默认
-> OFF，插件管理页有真实开关）；v3.1 `home.page` + 多页导航 + `host.openPage`；v3.2 只读绑定 +
-> `host.toast` / `host.setSetting`（`settings.write`）。
-> 未开始并保留：P3c-3（advanced/agent/classpath critical）、P3c-4（真机验证后默认开启）、
-> v3.3（包内图片 / 静态 list）、v3.4（v2→v3 迁移与文档收尾）。
+> 状态：**已实现，默认关闭**（2026-11-29）。
+> 已落地：P3c-1 合并器 / 快照 / 详情只读预览；P3c-2 启动链消费；P3c-3 高级 JVM 参数
+> （独立 `launch.args.advanced`）+ agent / classpath critical 结构化 API；P3c-4 默认值
+> 收敛到单一常量 `A2PluginLaunchArgsDefaultEnabled`（当前 **OFF**，真机验证 + 26.2
+> 基线回归通过后才切换）；v3.1 `home.page` + 多页导航 + `host.openPage`；v3.2 只读绑定 +
+> `host.toast` / `host.setSetting`（`settings.write`）；v3.3 包内 `image.asset` + 静态
+> `list`；v3.4 严格安装期校验 + v2→v3「不静默改写」迁移规则。
+> 仍未做：把默认值切成 ON（需真机验证）、动态页面 / 远程 source / `ui.overrides`。
 > 起点：P3b 已经提供 `air2.launch.setProperty / addArg / addGameArg`，但只做「权限校验 + 暂存 + 通知」；
 > `A2LaunchSession` 还没有消费 `pendingLaunchState`，所以插件目前**不能**真正改变启动命令。
 

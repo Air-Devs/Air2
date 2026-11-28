@@ -1093,20 +1093,28 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (state == nil) return nil;
 
     A2PluginMergedLaunch *merged =
-        [A2PluginLaunchMerge mergeStates:@[ state ]
-                       hostPropertyNames:[NSSet set]
-                        hostJVMArguments:@[]
-                       hostGameArguments:@[]];
+        [[A2PluginLaunchStateStore sharedStore] mergedLaunchWithRegistry:self.registry
+                                                                installer:self.installer
+                                                                  gameDir:nil
+                                                        hostPropertyNames:[NSSet set]
+                                                         hostJVMArguments:@[]
+                                                        hostGameArguments:@[]
+                                                      hostClassPathEntries:@[]];
+    merged = [merged mergedLaunchFilteredForPluginId:entry.pluginId];
     NSUInteger total = merged.propertyArguments.count + merged.jvmArguments.count +
-                       merged.gameArguments.count;
+                       merged.advancedJVMArguments.count + merged.agentArguments.count +
+                       merged.classPathEntries.count + merged.gameArguments.count;
     if (total == 0 && merged.rejections.count == 0) return nil;
 
     A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"启动参数（只读）"];
     NSMutableArray<NSString *> *footer = [NSMutableArray array];
     [footer addObject:[NSString stringWithFormat:
-                       @"暂存：属性 %lu 条 · JVM %lu 条 · 游戏 %lu 条 · 拒绝 %lu 条。",
+                       @"暂存：属性 %lu · JVM %lu · 高级 %lu · agent %lu · classpath %lu · 游戏 %lu · 拒绝 %lu。",
                        (unsigned long)merged.propertyArguments.count,
                        (unsigned long)merged.jvmArguments.count,
+                       (unsigned long)merged.advancedJVMArguments.count,
+                       (unsigned long)merged.agentArguments.count,
+                       (unsigned long)merged.classPathEntries.count,
                        (unsigned long)merged.gameArguments.count,
                        (unsigned long)merged.rejections.count]];
     if (!A2PluginLaunchArgsFeatureEnabled()) {
@@ -1118,10 +1126,13 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     section.footerText = [footer componentsJoinedByString:@"\n"];
 
     NSUInteger shown = 0;
-    NSArray<NSString *> *symbols = @[ @"slider.horizontal.3", @"terminal", @"gamecontroller" ];
+    NSArray<NSString *> *symbols = @[ @"slider.horizontal.3", @"terminal", @"terminal.fill",
+                                      @"puzzlepiece.extension", @"shippingbox", @"gamecontroller" ];
     NSArray<NSArray<A2PluginLaunchArgument *> *> *groups =
-        @[ merged.propertyArguments, merged.jvmArguments, merged.gameArguments ];
-    NSArray<NSString *> *kindNames = @[ @"启动属性", @"JVM 参数", @"游戏参数" ];
+        @[ merged.propertyArguments, merged.jvmArguments, merged.advancedJVMArguments,
+           merged.agentArguments, merged.classPathEntries, merged.gameArguments ];
+    NSArray<NSString *> *kindNames = @[ @"启动属性", @"JVM 参数", @"高级 JVM",
+                                        @"agent", @"classpath", @"游戏参数" ];
     for (NSUInteger groupIndex = 0; groupIndex < groups.count; groupIndex++) {
         NSArray<A2PluginLaunchArgument *> *items = groups[groupIndex];
         NSUInteger limit = MIN(items.count, (NSUInteger)6);

@@ -45,6 +45,7 @@
 #import "A2PluginBootGuard.h"       // ★插件 P1 第⑤块★ 启动看门狗（marker 写在建 VM 之前、首帧到了才清）
 #import "A2PluginLaunchMerge.h"     // ★P3c-2★ 插件启动参数合并结果 / 注入开关（默认 OFF）
 #import "A2PluginLaunchStateStore.h" // ★P3c-1★ launchStateSink 快照 + 启用/权限资格过滤
+#import "A2PluginInstaller.h"       // P3c-3 agent / classpath 文件按已装 manifest 复核
 #import "A2PluginRegistry.h"        // 启动时重新读一次启用集（禁用/卸载/撤权立即排除）
 #import "A2Log.h"
 
@@ -1461,17 +1462,23 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     // 单条非法只丢该条；合并后总量超限由合并器整批拒绝，均不阻断启动。
     // ========================================================================
     A2PluginMergedLaunch *pluginLaunch = nil;
+    NSArray<NSString *> *pluginClassPathEntries = @[];
     BOOL pluginLaunchEnabled = A2PluginLaunchArgsFeatureEnabled();
     if (pluginLaunchEnabled) {
         A2PluginRegistry *pluginRegistry =
             [[A2PluginRegistry alloc] initWithPluginsDirectory:A2PluginRegistry.defaultPluginsDirectory];
+        A2PluginInstaller *pluginInstaller =
+            [[A2PluginInstaller alloc] initWithRegistry:pluginRegistry];
         NSError *pluginRegistryError = nil;
         if ([pluginRegistry loadWithError:&pluginRegistryError]) {
             pluginLaunch = [[A2PluginLaunchStateStore sharedStore]
                 mergedLaunchWithRegistry:pluginRegistry
+                               installer:pluginInstaller
+                                 gameDir:gameDir
                        hostPropertyNames:[A2PluginLaunchMerge hostPropertyNamesFromJVMArguments:jvmOptions]
                         hostJVMArguments:jvmOptions
-                       hostGameArguments:plan.arguments];
+                       hostGameArguments:plan.arguments
+                     hostClassPathEntries:@[]];
         } else {
             [A2Log log:@"[A2-PLUGIN-JS] 启动参数跳过：插件注册表读不出来（%@）",
              pluginRegistryError.localizedDescription ?: @"未知原因"];
@@ -1481,6 +1488,10 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             jvmOptions = [[A2PluginLaunchMerge jvmArgumentsByInjecting:pluginLaunch
                                                               intoHost:jvmOptions
                                                                enabled:YES] mutableCopy];
+            pluginClassPathEntries =
+                [A2PluginLaunchMerge classPathEntriesByInjecting:pluginLaunch
+                                                        intoHost:@[]
+                                                         enabled:YES];
             if (pluginLaunch.gameArgumentStrings.count > 0) {
                 A2LaunchPlan *withGameArgs =
                     [plan planByAppendingProgramArguments:pluginLaunch.gameArgumentStrings];
@@ -1500,6 +1511,18 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             for (A2PluginLaunchArgument *item in pluginLaunch.jvmArguments) {
                 [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=jvm key=%@",
                  item.pluginId, item.key];
+            }
+            for (A2PluginLaunchArgument *item in pluginLaunch.advancedJVMArguments) {
+                [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=jvm.advanced value=%@",
+                 item.pluginId, item.value];
+            }
+            for (A2PluginLaunchArgument *item in pluginLaunch.agentArguments) {
+                [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=agent path=%@",
+                 item.pluginId, item.value];
+            }
+            for (A2PluginLaunchArgument *item in pluginLaunch.classPathEntries) {
+                [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=classpath path=%@",
+                 item.pluginId, item.value];
             }
             for (A2PluginLaunchArgument *item in pluginLaunch.gameArguments) {
                 [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=game", item.pluginId];
@@ -1693,7 +1716,8 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                            frameworksPath:frameworks
                                             rendererDylib:renderer.identifier
                                               renderScale:renderScale
-                                             sfpewCompat:sfpewCompat];
+                                             sfpewCompat:sfpewCompat
+                                   extraClassPathEntries:pluginClassPathEntries];
                 [A2Log log:@"[A2-LAUNCH] ③ 建 VM 返回 rc=%d", vmRC];
                 // ★区域验收快照（建 VM 之后）★：此刻 libjvm 已经发过它自己那发 brk #0x69，
                 //   这一行如实报本模块视角拿到的区（拿不到不追责：libjvm 的 rc 才是结论）。

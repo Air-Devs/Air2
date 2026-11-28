@@ -77,6 +77,7 @@ static NSDictionary<NSString *, NSNumber *> *A2PermissionRiskTable(void) {
             @"launch.tuning": @(A2PluginRiskMedium),
             @"launch.properties": @(A2PluginRiskMedium),
             @"launch.args": @(A2PluginRiskCritical),
+            @"launch.args.advanced": @(A2PluginRiskCritical),
             @"launch.env": @(A2PluginRiskMedium),
             @"launch.env.code": @(A2PluginRiskCritical),
             @"launch.classpath": @(A2PluginRiskCritical),

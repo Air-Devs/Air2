@@ -340,7 +340,8 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
            frameworksPath:(nullable NSString *)frameworksPath
             rendererDylib:(nullable NSString *)rendererDylib
               renderScale:(double)renderScale
-             sfpewCompat:(BOOL)sfpewCompat {
+             sfpewCompat:(BOOL)sfpewCompat
+   extraClassPathEntries:(nullable NSArray<NSString *> *)extraClassPathEntries {
     if (planPath.length == 0 || javaHome.length == 0) {
         [A2Log log:@"[A2-LAUNCH] 组命令行失败：planPath/javaHome 为空"];
         return -8;
@@ -460,6 +461,23 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
         }
     }
     NSString *frontJar = [frontItems componentsJoinedByString:@":"];
+
+    // P3c-3：插件 classpath 只追加，不替换宿主 front / libraries。重复的 front 项跳过。
+    if (extraClassPathEntries.count > 0) {
+        NSMutableOrderedSet<NSString *> *ordered = [NSMutableOrderedSet orderedSetWithArray:frontItems];
+        NSUInteger added = 0;
+        for (NSString *entry in extraClassPathEntries) {
+            if (![entry isKindOfClass:NSString.class] || entry.length == 0) continue;
+            if ([ordered containsObject:entry]) continue;
+            [ordered addObject:entry];
+            added++;
+        }
+        if (added > 0) {
+            frontJar = [[ordered array] componentsJoinedByString:@":"];
+            [A2Log criterion:@"[A2-PLUGIN-JS] classpath 追加 %lu 条（宿主条目在前，插件条目不覆盖宿主）",
+             (unsigned long)added];
+        }
+    }
 
     // ---- R4 唯一拼装点：argv 里的 classpath 与传给 a2_launch 的输入必须是同一份 ----
     NSString *classpath = a2_paths_build_classpath(librariesPath, lwjglDir, frontJar);

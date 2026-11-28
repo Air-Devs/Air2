@@ -200,7 +200,24 @@
         "visibleWhen": { "$ref": "#/definitions/condition" },
         "enabledWhen": { "$ref": "#/definitions/condition" },
         "placeholder": { "$ref": "#/definitions/localizedText" },
-        "items": { "$ref": "#/definitions/binding" },
+        "items": {
+          "description": "仅 list：静态数组（P3b 当前实现）或动态页面绑定到数组。静态项是标量对象，最多 64 项 / 16 KB。",
+          "oneOf": [
+            { "$ref": "#/definitions/binding" },
+            {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 16,
+                "additionalProperties": {
+                  "type": ["string", "number", "boolean", "null"]
+                }
+              }
+            }
+          ]
+        },
         "itemTemplate": { "$ref": "#/definitions/node" },
         "columns": { "type": "integer", "minimum": 1, "maximum": 4 },
         "style": {
@@ -441,6 +458,7 @@
           "launch.tuning",
           "launch.properties",
           "launch.args",
+          "launch.args.advanced",
           "launch.env",
           "launch.env.code",
           "launch.classpath",

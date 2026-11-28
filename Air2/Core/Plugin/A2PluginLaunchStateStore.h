@@ -17,6 +17,7 @@
 #import "A2PluginLaunchMerge.h"
 
 @class A2PluginRegistry;
+@class A2PluginInstaller;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -47,6 +48,15 @@ NS_ASSUME_NONNULL_BEGIN
                                  hostPropertyNames:(NSSet<NSString *> *)hostPropertyNames
                                   hostJVMArguments:(NSArray<NSString *> *)hostJVMArguments
                                  hostGameArguments:(NSArray<NSString *> *)hostGameArguments;
+
+/// P3c-3：带 installer（解析 plugin: 文件）与 gameDir（校验 game: 文件）。
+- (A2PluginMergedLaunch *)mergedLaunchWithRegistry:(A2PluginRegistry *)registry
+                                          installer:(nullable A2PluginInstaller *)installer
+                                            gameDir:(nullable NSString *)gameDir
+                                  hostPropertyNames:(NSSet<NSString *> *)hostPropertyNames
+                                   hostJVMArguments:(NSArray<NSString *> *)hostJVMArguments
+                                  hostGameArguments:(NSArray<NSString *> *)hostGameArguments
+                                hostClassPathEntries:(NSArray<NSString *> *)hostClassPathEntries;
 
 @end
 

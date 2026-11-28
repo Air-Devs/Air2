@@ -28,6 +28,8 @@
 
 #import "A2PluginJSRuntime.h"
 
+#import "A2PluginLaunchFileResolver.h"
+
 #if __has_include(<JavaScriptCore/JavaScriptCore.h>)
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -61,6 +63,12 @@ static const NSUInteger kA2PluginJSLaunchPropertyMaxCount = 64;
 static const NSUInteger kA2PluginJSLaunchArgsMaxCount = 64;
 static const NSUInteger kA2PluginJSLaunchArgMaxBytes = 2 * 1024;
 static const NSUInteger kA2PluginJSLaunchTotalMaxBytes = 16 * 1024;
+static const NSUInteger kA2PluginJSLaunchAdvancedArgMaxBytes = 1024;
+static const NSUInteger kA2PluginJSLaunchAdvancedMaxCount = 16;
+static const NSUInteger kA2PluginJSLaunchAgentMaxCount = 8;
+static const NSUInteger kA2PluginJSLaunchAgentOptionsMaxBytes = 256;
+static const NSUInteger kA2PluginJSLaunchClassPathMaxCount = 32;
+static const unsigned long long kA2PluginJSLaunchFileMaxBytes = 32ULL * 1024ULL * 1024ULL;
 static const NSUInteger kA2PluginJSToastMaxBytes = 512;
 
 /// 入口脚本自身也必须有硬时限：顶层死循环同样不能卡住宿主队列。
@@ -400,6 +408,19 @@ static NSString *const kA2PluginJSBootstrap =
     "    if (caps.launchArgs) {\n"
     "      launch.addArg = function (arg) { invoke('launch.addArg', { arg: String(arg) }); };\n"
     "    }\n"
+    "    if (caps.launchArgsAdvanced) {\n"
+    "      launch.addAdvancedArg = function (arg) { invoke('launch.addAdvancedArg', { arg: String(arg) }); };\n"
+    "    }\n"
+    "    if (caps.javaAgent) {\n"
+    "      launch.addAgent = function (path, options) {\n"
+    "        invoke('launch.addAgent', { path: String(path), options: options == null ? '' : String(options) });\n"
+    "      };\n"
+    "    }\n"
+    "    if (caps.launchClasspath) {\n"
+    "      launch.addClassPathEntry = function (path) {\n"
+    "        invoke('launch.addClassPathEntry', { path: String(path) });\n"
+    "      };\n"
+    "    }\n"
     "    if (caps.launchGameArgs) {\n"
     "      launch.addGameArg = function (arg) { invoke('launch.addGameArg', { arg: String(arg) }); };\n"
     "    }\n"
@@ -507,6 +528,9 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *pendingProperties;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingJVMArgs;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingGameArgs;
+@property (nonatomic, strong) NSMutableArray<NSString *> *pendingAdvancedArgs;
+@property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, id> *> *pendingAgents;
+@property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, id> *> *pendingClassPathEntries;
 #if A2_PLUGIN_HAS_JSCORE
 @property (nonatomic, strong) A2JSExecutionLimitState *executionLimitState;
 #endif
@@ -546,13 +570,16 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
                         kind:(NSString *)kind
                  destination:(NSMutableArray<NSString *> *)destination
                    error:(NSError **)error;
+- (BOOL)appendAdvancedLaunchArgument:(id)argumentValue error:(NSError **)error;
+- (BOOL)appendAgentAtPath:(id)pathValue options:(id)optionsValue error:(NSError **)error;
+- (BOOL)appendClassPathEntry:(id)pathValue error:(NSError **)error;
+- (NSUInteger)launchStateBytes;
 - (BOOL)applyLaunchPropertyNamed:(id)nameValue
                            value:(id)valueValue
                            error:(NSError **)error;
 - (NSDictionary<NSString *, id> *)launchStateSnapshot;
 - (void)publishLaunchState;
 - (BOOL)toastMessage:(id)messageValue error:(NSError **)error;
-
 #if A2_PLUGIN_HAS_JSCORE
 - (nullable NSError *)evaluateScript:(NSString *)script
                              context:(JSContext *)context
@@ -597,6 +624,9 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
         _pendingProperties = [NSMutableDictionary dictionary];
         _pendingJVMArgs = [NSMutableArray array];
         _pendingGameArgs = [NSMutableArray array];
+        _pendingAdvancedArgs = [NSMutableArray array];
+        _pendingAgents = [NSMutableArray array];
+        _pendingClassPathEntries = [NSMutableArray array];
 #if A2_PLUGIN_HAS_JSCORE
         _executionLimitState = [A2JSExecutionLimitState new];
 #endif
@@ -885,7 +915,12 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
     caps[@"launch"] = @([self hasLaunchPermission]);
     caps[@"launchProperties"] = @([self hasAnyPermission:@[ @"launch.properties" ]]);
     caps[@"launchArgs"] = @([self hasAnyPermission:@[ @"launch.args" ]]);
+    caps[@"launchArgsAdvanced"] =
+        @([self.grantedPermissions containsObject:@"launch.args"] &&
+          [self.grantedPermissions containsObject:@"launch.args.advanced"]);
     caps[@"launchGameArgs"] = @([self hasAnyPermission:@[ @"launch.gameArgs" ]]);
+    caps[@"javaAgent"] = @([self hasAnyPermission:@[ @"java.agent" ]]);
+    caps[@"launchClasspath"] = @([self hasAnyPermission:@[ @"launch.classpath" ]]);
     caps[@"uiContribute"] = @([self hasAnyPermission:@[ @"ui.contribute" ]]);
     caps[@"uiOverride"] = @([self hasAnyPermission:@[ @"ui.override" ]]);
     caps[@"instanceGuard"] = @([self hasAnyPermission:@[ @"instance.guard" ]]);
@@ -1242,6 +1277,9 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
             @"properties": [self.pendingProperties copy] ?: @{},
             @"jvmArgs": [self.pendingJVMArgs copy] ?: @[],
             @"gameArgs": [self.pendingGameArgs copy] ?: @[],
+            @"advancedArgs": [self.pendingAdvancedArgs copy] ?: @[],
+            @"agents": [self.pendingAgents copy] ?: @[],
+            @"classPathEntries": [self.pendingClassPathEntries copy] ?: @[],
             @"env": @{},
         };
     }
@@ -1382,6 +1420,13 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
         return NO;
     }
     if ([kind isEqualToString:@"jvm"]) {
+        if (![argument hasPrefix:@"-D"] || [argument rangeOfString:@"="].location == NSNotFound) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                   @"普通 addArg 只接受 -Dname=value；其它 flag 走 addAdvancedArg");
+            }
+            return NO;
+        }
         if ([lower rangeOfString:@"-xbootclasspath"].location != NSNotFound ||
             [lower rangeOfString:@"--patch-module"].location != NSNotFound) {
             if (error) {
@@ -1437,6 +1482,266 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
             return NO;
         }
         [destination addObject:argument];
+    }
+    return YES;
+}
+
+- (NSUInteger)launchStateBytes {
+    NSUInteger total = 0;
+    for (NSString *key in self.pendingProperties) {
+        total += [key dataUsingEncoding:NSUTF8StringEncoding].length;
+        total += [self.pendingProperties[key] dataUsingEncoding:NSUTF8StringEncoding].length;
+    }
+    for (NSArray<NSString *> *list in @[ self.pendingJVMArgs, self.pendingGameArgs,
+                                          self.pendingAdvancedArgs ]) {
+        for (NSString *item in list) {
+            total += [item dataUsingEncoding:NSUTF8StringEncoding].length;
+        }
+    }
+    for (NSDictionary<NSString *, id> *item in self.pendingAgents) {
+        total += [item[@"path"] dataUsingEncoding:NSUTF8StringEncoding].length;
+        total += [item[@"options"] dataUsingEncoding:NSUTF8StringEncoding].length;
+    }
+    for (NSDictionary<NSString *, id> *item in self.pendingClassPathEntries) {
+        total += [item[@"path"] dataUsingEncoding:NSUTF8StringEncoding].length;
+    }
+    return total;
+}
+
+- (BOOL)appendAdvancedLaunchArgument:(id)argumentValue error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"launch.args"] ||
+        ![self.grantedPermissions containsObject:@"launch.args.advanced"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_GRANTED",
+                               @"高级 JVM 参数需要同时具备 launch.args 与 launch.args.advanced");
+        }
+        return NO;
+    }
+
+    NSString *argument = A2JSSafeString(argumentValue);
+    NSData *data = [argument dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    if (argument.length == 0 || data.length > kA2PluginJSLaunchAdvancedArgMaxBytes ||
+        [argument containsString:@"\0"] ||
+        [argument rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"高级 JVM 参数必须非空、≤ 1 KB，且不能含空白 / NUL");
+        }
+        return NO;
+    }
+
+    static NSSet<NSString *> *allowed = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        allowed = [NSSet setWithArray:@[
+            @"-ea", @"-enableassertions", @"-da", @"-disableassertions",
+            @"-verbose:class", @"-verbose:gc", @"-verbose:jni",
+            @"-Xcheck:jni", @"-Xrs", @"-Xshare:off", @"-Xshare:auto",
+        ]];
+    });
+    if (![allowed containsObject:argument]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"高级 JVM 参数只接受宿主白名单内的诊断 / 断言开关：%@", argument);
+        }
+        return NO;
+    }
+
+    @synchronized(self) {
+        if (self.pendingAdvancedArgs.count >= kA2PluginJSLaunchAdvancedMaxCount) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"高级 JVM 参数最多 %lu 条",
+                                   (unsigned long)kA2PluginJSLaunchAdvancedMaxCount);
+            }
+            return NO;
+        }
+        if ([self.pendingAdvancedArgs containsObject:argument]) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                   @"高级 JVM 参数重复：%@", argument);
+            }
+            return NO;
+        }
+        if ([self launchStateBytes] + data.length > kA2PluginJSLaunchTotalMaxBytes) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"启动参数总量超过 16 KB");
+            }
+            return NO;
+        }
+        [self.pendingAdvancedArgs addObject:argument];
+    }
+    return YES;
+}
+
+- (BOOL)appendAgentAtPath:(id)pathValue options:(id)optionsValue error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"java.agent"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_GRANTED",
+                               @"没有 java.agent 权限");
+        }
+        return NO;
+    }
+    NSString *scopedPath = A2JSSafeString(pathValue);
+    if (![scopedPath hasPrefix:@"plugin:"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"agent 只能引用本插件包内文件（plugin: 前缀）");
+        }
+        return NO;
+    }
+    NSString *options = A2JSSafeString(optionsValue) ?: @"";
+    NSData *optionsData = [options dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    if (optionsData.length > kA2PluginJSLaunchAgentOptionsMaxBytes ||
+        [options containsString:@"\0"] ||
+        [options rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                               @"agent 选项必须 ≤ 256 字节，且不能含换行 / NUL");
+        }
+        return NO;
+    }
+
+    NSError *fileError = nil;
+    NSDictionary *resolved = [A2PluginLaunchFileResolver resolveScopedPath:scopedPath
+                                                               pluginRoot:self.rootDirectory
+                                                                  gameDir:nil
+                                                                 manifest:self.manifest
+                                                           expectedSHA256:nil
+                                                             expectedSize:nil
+                                                       allowedExtensions:@[ @"jar" ]
+                                                                maxBytes:kA2PluginJSLaunchFileMaxBytes
+                                                                   error:&fileError];
+    if (resolved == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"agent 文件校验失败：%@", fileError.localizedDescription ?: @"未知原因");
+        }
+        return NO;
+    }
+
+    @synchronized(self) {
+        if (self.pendingAgents.count >= kA2PluginJSLaunchAgentMaxCount) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"agent 最多 %lu 个",
+                                   (unsigned long)kA2PluginJSLaunchAgentMaxCount);
+            }
+            return NO;
+        }
+        for (NSDictionary *item in self.pendingAgents) {
+            if ([item[@"path"] isEqualToString:resolved[@"path"]]) {
+                if (error) {
+                    *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                       @"agent 重复：%@", resolved[@"path"]);
+                }
+                return NO;
+            }
+        }
+        NSUInteger delta = [resolved[@"path"] dataUsingEncoding:NSUTF8StringEncoding].length +
+                           optionsData.length;
+        if ([self launchStateBytes] + delta > kA2PluginJSLaunchTotalMaxBytes) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"启动参数总量超过 16 KB");
+            }
+            return NO;
+        }
+        [self.pendingAgents addObject:@{
+            @"path": resolved[@"path"],
+            @"scope": resolved[@"scope"],
+            @"sha256": resolved[@"sha256"],
+            @"size": resolved[@"size"],
+            @"options": options,
+        }];
+    }
+    return YES;
+}
+
+- (BOOL)appendClassPathEntry:(id)pathValue error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"launch.classpath"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_GRANTED",
+                               @"没有 launch.classpath 权限");
+        }
+        return NO;
+    }
+    NSString *scopedPath = A2JSSafeString(pathValue);
+    if (![A2PluginLaunchFileResolver isSafeScopedPath:scopedPath]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"classpath 条目必须是 plugin: 或 game: 下的安全相对路径");
+        }
+        return NO;
+    }
+
+    NSDictionary *resolved = nil;
+    if ([scopedPath hasPrefix:@"plugin:"]) {
+        NSError *fileError = nil;
+        resolved = [A2PluginLaunchFileResolver resolveScopedPath:scopedPath
+                                                      pluginRoot:self.rootDirectory
+                                                         gameDir:nil
+                                                        manifest:self.manifest
+                                                  expectedSHA256:nil
+                                                    expectedSize:nil
+                                              allowedExtensions:@[ @"jar" ]
+                                                       maxBytes:kA2PluginJSLaunchFileMaxBytes
+                                                          error:&fileError];
+        if (resolved == nil) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                   @"classpath 文件校验失败：%@",
+                                   fileError.localizedDescription ?: @"未知原因");
+            }
+            return NO;
+        }
+    } else {
+        NSString *relative = [scopedPath substringFromIndex:5];
+        if (![[relative.pathExtension lowercaseString] isEqualToString:@"jar"]) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                   @"classpath 条目只接受 .jar 文件");
+            }
+            return NO;
+        }
+        // 游戏目录由启动链在消费快照时重新校验；运行时只固定 scope/path 形状。
+        resolved = @{ @"scope": @"game", @"path": relative, @"sha256": @"", @"size": @0 };
+    }
+
+    @synchronized(self) {
+        if (self.pendingClassPathEntries.count >= kA2PluginJSLaunchClassPathMaxCount) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"classpath 条目最多 %lu 条",
+                                   (unsigned long)kA2PluginJSLaunchClassPathMaxCount);
+            }
+            return NO;
+        }
+        for (NSDictionary *item in self.pendingClassPathEntries) {
+            if ([item[@"scope"] isEqualToString:resolved[@"scope"]] &&
+                [item[@"path"] isEqualToString:resolved[@"path"]]) {
+                if (error) {
+                    *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                       @"classpath 条目重复：%@", scopedPath);
+                }
+                return NO;
+            }
+        }
+        NSUInteger delta = [resolved[@"path"] dataUsingEncoding:NSUTF8StringEncoding].length;
+        if ([self launchStateBytes] + delta > kA2PluginJSLaunchTotalMaxBytes) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"启动参数总量超过 16 KB");
+            }
+            return NO;
+        }
+        [self.pendingClassPathEntries addObject:@{
+            @"path": resolved[@"path"],
+            @"scope": resolved[@"scope"],
+            @"sha256": resolved[@"sha256"] ?: @"",
+            @"size": resolved[@"size"] ?: @0,
+        }];
     }
     return YES;
 }
@@ -1610,6 +1915,9 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
                 @"properties": pending[@"properties"] ?: @{},
                 @"jvmArgs": pending[@"jvmArgs"] ?: @[],
                 @"gameArgs": pending[@"gameArgs"] ?: @[],
+                @"advancedArgs": pending[@"advancedArgs"] ?: @[],
+                @"agents": pending[@"agents"] ?: @[],
+                @"classPathEntries": pending[@"classPathEntries"] ?: @[],
                 @"env": @{},
             },
         };
@@ -1638,6 +1946,29 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
                                    kind:@"game"
                             destination:self.pendingGameArgs
                                   error:error]) {
+            return nil;
+        }
+        [self publishLaunchState];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"launch.addAdvancedArg"]) {
+        if (![self appendAdvancedLaunchArgument:arguments[@"arg"] error:error]) {
+            return nil;
+        }
+        [self publishLaunchState];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"launch.addAgent"]) {
+        if (![self appendAgentAtPath:arguments[@"path"]
+                             options:arguments[@"options"]
+                               error:error]) {
+            return nil;
+        }
+        [self publishLaunchState];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"launch.addClassPathEntry"]) {
+        if (![self appendClassPathEntry:arguments[@"path"] error:error]) {
             return nil;
         }
         [self publishLaunchState];

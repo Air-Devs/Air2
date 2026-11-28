@@ -300,18 +300,28 @@ NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void) {
              A2PluginReservedHomeLayoutBoundary()],
             @[])];
 
-        // ---- 启动参数（10 项，6 项高危）----
+        // ---- 启动参数（11 项，7 项高危）----
         [items addObject:A2PermissionEntry(
             @"launch.args", A2PluginPermissionGroupLaunch,
             A2PluginMilestoneP3a, @"追加 JVM 参数",
             @"能改启动参数（可注入 javaagent）",
-            @"能在游戏主类之前追加裸 JVM 参数。",
-            @[@"追加 -X 类参数", @"追加 -D 属性", @"追加 -javaagent（另需注入 agent 权限）",
-              @"追加 -cp（另需 classpath 权限）"],
+            @"能在游戏主类之前追加 JVM 参数。P3c-2 只接 -Dname=value；其它裸 flag 另需「高级 JVM 参数」。",
+            @[@"追加 -D 属性", @"追加高级 JVM 开关（另需高级 JVM 参数权限）"],
             @"不能写受保护参数（账号 token、--username 等），也不能写 -Dminecraft.api.*.host；"
-             "同时申请注入 agent、classpath、环境变量代码任一项时，本权限会被直接拒装。",
-            @[@"插件可以往 JVM 追加调试端口，让同一网络内的调试器接管游戏进程。",
-              @"插件可以改内存参数，让游戏在你的设备上频繁闪退。"])];
+             "agent / classpath 必须走各自的结构化 API。",
+            @[@"插件可以改 JVM 诊断开关，让启动行为和你预期的不一样。",
+              @"插件可以追加 -D 属性，影响游戏或 mod 的加载路径。"])];
+
+        [items addObject:A2PermissionEntry(
+            @"launch.args.advanced", A2PluginPermissionGroupLaunch,
+            A2PluginMilestoneP3b, @"追加高级 JVM 参数",
+            @"能追加高级 JVM 开关（可改变 JVM 行为，但不含 agent / classpath / 内存）",
+            @"能在主类之前追加宿主白名单内的高级 JVM flag（如 -ea / -verbose:gc / -Xcheck:jni）。",
+            @[@"追加白名单内的高级 JVM 开关"],
+            @"不能写 -Xmx / -Xms / -Xss / -XX:，不能写 -javaagent / -agentlib / -agentpath / -Xrunjdwp，"
+             "不能写 -cp / -classpath，也不能写宿主保留的 -D 键；这些各有独立权限或永远禁止。",
+            @[@"插件可以打开 JVM 断言或诊断开关，改变启动期的校验与日志行为。",
+              @"插件可以利用 JVM 的高级开关让游戏表现异常，而普通用户很难从界面看出原因。"])];
 
         [items addObject:A2PermissionEntry(
             @"launch.gameArgs", A2PluginPermissionGroupLaunch,

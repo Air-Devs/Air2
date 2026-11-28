@@ -11,22 +11,23 @@
 > **决策**：ADR-022。复杂页面走**原生 JSON 页面模型**，不用 WebView 兜底。
 > `ui.web` 是 P5 的独立能力，不参与本模型。
 
-### P3b 最小版边界（2026-11-28）
+### P3b/P3c 静态页边界（2026-11-29）
 
 - **安全不冲突**：v3 页面是包内原生 JSON 组件树，由宿主用 UIKit 画；没有远程页面源、
   没有 HTML、没有脚本执行、没有网络。与「只允许内置页面」的边界一致。
 - 已实现：`formatVersion 3` 安装链、`ui.pages` 的 `mode: "static"` + 内联 `root`，
-  容器 `column` / `row` / `card` / `section` / `scroll`，叶子 `text.*` / `button.*` /
-  `badge.status` / `icon.glyph` / `divider` / `spacer`；按钮动作 `host.close` /
+  容器 `column` / `row` / `card` / `section` / `scroll` / `list.row`，叶子 `text.*` /
+  `button.*` / `badge.status` / `icon.glyph` / `divider` / `spacer` / `image.asset`；
+  静态 `list`（安装期写死的 `items` + `itemTemplate`）；按钮动作 `host.close` /
   `host.openPage` / `host.toast` / `host.setSetting`。
 - 页面入口：插件详情页「插件页面（v3）」逐页打开；`home.page` 已接入主页顶栏入口
   （单页直接打开，多页先弹选择；同一个「插件页面」按钮聚合，不按页面数膨胀）。
 - v3.2 只读绑定：`text.*` 可用 `air2.settings.get(key)` / `air2.plugin.version` /
-  `air2.currentVersion.name`；不执行 JS，也不接受任意表达式。
+  `air2.currentVersion.name`；v3.3 模板内可用 `item.*`；不执行 JS，也不接受任意表达式。
 - 明确拒装：`mode: "dynamic"`（render 动态树）、`source` 外部页面文件、`ui.overrides`、
-  任意表达式 / JS 生成的绑定、列表 / 输入 / 图片 / 远程资源。**不静默忽略**，
-  错误信息会说明最小版边界。
-- 组件树限制在安装期校验：单页 ≤500 节点、深度 ≤12、容器子节点 ≤64（row ≤16）、
+  远程图片 / 任意 URL、动态生成组件树、输入组件。**不静默忽略**，错误信息会说明边界。
+- 组件树限制在安装期校验：单页 ≤500 节点、深度 ≤12、容器子节点 ≤64（row ≤16、
+  list.row ≤8）、静态 list ≤64 项 / 16 KB、itemTemplate ≤50 节点 / 深度 ≤6。
   文本 ≤256 字符、页面 ≤32 个、单插件页面 id 去重。
 
 ---
@@ -159,12 +160,12 @@
 | `visibleWhen` | — | 单条条件；不满足时不渲染（不占位） |
 | `enabledWhen` | — | 单条条件；不满足时渲染为禁用态 |
 | `placeholder` | 视组件 | 输入类占位文案 |
-| `items` | `list` 必填 | 绑定到数组的路径 |
-| `itemTemplate` | `list` 必填 | 单项模板；模板内用 `item.*` 绑定 |
+| `items` | `list` 必填 | P3b 静态页面：安装期写死的标量对象数组（≤64 项 / 16 KB）；动态页面才用 `binding` |
+| `itemTemplate` | `list` 必填 | 单项模板；模板内用 `item.*` 绑定；≤50 节点 / 深度 ≤6 |
 | `columns` | `grid` | 1–4，默认 1 |
 | `style` | — | `plain` / `card` / `tonal` / `danger` |
 | `maxLines` | 文本类 | 1–8 |
-| `asset` | `image.asset` 必填 | `assets/**` 相对路径 |
+| `asset` | `image.asset` 必填 | 包内 `assets/**` 的 png / jpg / jpeg 相对路径；必须同时在 `manifest.files` 且声明大小 ≤8 MB |
 | `options` | `select.menu` 必填 | `[{ value, label }]`，≤32 |
 
 ### 3.2 容器
@@ -176,7 +177,8 @@
 | `card` | 卡片容器 | 宿主画 MD3 surface / elevation；子节点 ≤32 |
 | `section` | 带标题分区 | 必须有 `label`；子节点 ≤32 |
 | `scroll` | 可滚动容器 | 只能有一个子节点；用于长页面 |
-| `list` | 数据列表 | `items` + `itemTemplate`；虚拟化渲染；模板内的动作必须声明 `itemKey` |
+| `list` | 静态数据列表 | `items` + `itemTemplate`；P3b 只接静态数组（≤64 项 / 16 KB），不接远程 source / 动态树 |
+| `list.row` | 列表行容器 | 子节点 ≤8；`itemTemplate` 内使用；动作仍只允许 `host.*` 白名单 |
 | `grid` | 网格 | `columns` 1–4；子节点等宽 |
 
 容器可以嵌套，但总深度 ≤12。`scroll` 里不要再放 `scroll`（宿主只保留外层滚动）。
@@ -192,13 +194,13 @@
 | `button.secondary` | `label` | 次按钮 |
 | `button.text` | `label` | 文字按钮，低优先级 |
 | `switch.toggle` | `label` + `binding` | 开关；切换时发 `onAction(actionId, { value }, state)` |
-| `list.row` | `label` | 一行；可带 `icon` / `action`；用于 `itemTemplate` |
+| `list.row` | 子节点 | 一行容器；子节点 ≤8；用于 `itemTemplate` |
 | `badge.status` | `label` | 徽标；文字 ≤12 字符 |
 | `icon.glyph` | `icon` | 纯图标，无语义 |
 | `divider` | — | 分隔线 |
 | `spacer` | `value` | 间距；值只允许 8 / 16 / 24 |
 | `progress.linear` | `binding` | 进度 0–1；可选 `label` |
-| `image.asset` | `asset` | 包内图片；`label` 作为无障碍替代文本 |
+| `image.asset` | `asset` | 包内图片；只允许 `assets/**` 的 png / jpg / jpeg；加载失败显示「图片不可用」占位，不崩 |
 | `text.field` | `label` + `binding` | 单行文本输入；**不允许密码模式** |
 | `select.menu` | `label` + `options` | 下拉选择；当前值走 `binding` |
 
@@ -231,12 +233,23 @@
 |---|---|---|
 | 单页节点数 | 500 | 页面错误态（`E_PAGE_LIMIT`） |
 | 树深度 | 12 | 页面错误态 |
-| 单容器子节点 | 64（`row` 16） | 页面错误态 |
-| `list` 单次渲染项 | 200 | 只渲染前 200，滚动时再取；插件应分页 |
+| 单容器子节点 | 64（`row` 16、`list.row` 8） | 页面错误态 |
+| 静态 `list` 项 | 64 项 / 16 KB | 安装期拒装 |
+| `itemTemplate` | 50 节点 / 深度 6 | 安装期拒装 |
+| 页面内节点 id | 同页唯一 | 安装期 `E_CONTRIB_DUPLICATE` |
 | 动作数 / 页 | 128 | 多余动作被忽略 + 诊断 |
 | state | 64 KB | `E_QUOTA`，动作作废 |
 | 返回树 | 512 KB | 页面错误态 |
 | 文本长度 | 256 字符 | 截断 + 诊断 |
+| `image.asset` | 1 B～8 MB | 安装期拒装；运行时加载失败显示占位 |
+
+### 3.5 v2 → v3 迁移（P3c/v3.4）
+
+- **不静默改写用户包**：安装器与贡献点校验只读 manifest 字节，不修改 `formatVersion`、不补字段、不重写 `files`。
+- v2 包继续按 v2 安装 / 运行；v2 包里的 `ui.pages`、`image.asset`、静态 `list` 等 v3 字段一律按 `E_FORMAT_VERSION` 拒装并说明原因。
+- 要使用 v3 页面（含 `list` / `image.asset`），作者必须显式重新打包为 `formatVersion: 3`，并把图片加入 `manifest.files`。
+- 本版没有「自动从 v2 升到 v3」的路径；`dynamic` / 远程 `source` / `ui.overrides` 也不会借迁移获得。
+- 同一份 v3 manifest 通过校验后，原始字节保持不变（包哈希与授权绑定不被迁移过程破坏）。
 | 图片 | 单张 4 MB / 总 16 MB | 加载失败占位，不崩 |
 
 ---

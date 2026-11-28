@@ -85,6 +85,7 @@ UPDATE_SERVICE_SRC = os.path.join(PLUGIN_DIR, "A2PluginUpdateService.m")
 # ★P3c-1★ 插件启动参数：纯函数合并器 + 快照 / 资格过滤
 LAUNCH_MERGE_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchMerge.m")
 LAUNCH_STATE_STORE_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchStateStore.m")
+LAUNCH_FILE_RESOLVER_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchFileResolver.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -101,7 +102,7 @@ TARGETS = [
         # 不把 CONTRIBUTION_SRC 编进来链接就会失败（undefined _OBJC_CLASS_$_A2PluginContributionSet）。
         "sources": [MANIFEST_SRC, REGISTRY_SRC, EXTRACTOR_SRC, INSTALLER_SRC,
                     CONTRIBUTION_SRC, PAGE_BINDING_SRC, UPDATE_SERVICE_SRC,
-                    LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC,
+                    LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC, LAUNCH_FILE_RESOLVER_SRC,
                     ZIP_READER_SRC, LAUNCH_RISK_SRC, PERMISSION_STORE_SRC, LOG_SRC],
         "libraries": ["-lz"],       # A2ZipReader 的 deflate 走 zlib
     },
@@ -128,7 +129,8 @@ TARGETS = [
         # P3c-1：启动参数合并器 + 快照存储。纯 Foundation，无 UIKit。
         "name": "plugin_launch_merge_tests",
         "test": os.path.join(HERE, "plugin_launch_merge_tests.m"),
-        "sources": [LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC, REGISTRY_SRC, MANIFEST_SRC],
+        "sources": [LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC, LAUNCH_FILE_RESOLVER_SRC,
+                    REGISTRY_SRC, MANIFEST_SRC],
         "libraries": [],
     },
     {
@@ -144,7 +146,8 @@ TARGETS = [
         # JavaScriptCore 是 Apple 系统框架；Linux 上只做类型检查，运行时用例会标 skip。
         "name": "plugin_runtime_tests",
         "test": os.path.join(HERE, "plugin_runtime_tests.m"),
-        "sources": [MANIFEST_SRC, JS_RUNTIME_SRC, JS_RUNTIME_MANAGER_SRC],
+        "sources": [MANIFEST_SRC, JS_RUNTIME_SRC, JS_RUNTIME_MANAGER_SRC,
+                    LAUNCH_FILE_RESOLVER_SRC],
         "libraries": ["-framework", "JavaScriptCore", "-framework", "Security"],
     },
     {

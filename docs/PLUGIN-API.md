@@ -321,7 +321,10 @@ onDownloadComplete(jobId, result) {
 | 方法 | 需要的权限 | 写什么 |
 |---|---|---|
 | `launch.setProperty(name, value)` | `launch.properties` | `-D<name>=<value>`，`name` 必须以 `fml.` / `forge.` / `neoforge.` / `mixin.` / `fabric.` / `quilt.` / `iris.` / `sodium.` 开头（**前缀白名单**） |
-| `launch.addArg(arg)` | `launch.args`（**critical**） | 追加一条裸 JVM 参数（主类之前） |
+| `launch.addArg(arg)` | `launch.args`（**critical**） | 追加一条 `-Dname=value`（主类之前）；普通 API 不再接受裸 flag |
+| `launch.addAdvancedArg(arg)` | `launch.args` + `launch.args.advanced`（**双 critical**） | 追加白名单内的高级 JVM flag（`-ea` / `-verbose:gc` / `-Xcheck:jni` 等）；`-Xmx` / `-XX:` / agent / classpath 永远拒绝 |
+| `launch.addAgent(path, options)` | `java.agent`（**critical**） | `path` 必须是 `plugin:<相对路径>.jar`，且在该插件 `manifest.files` 内、大小与 SHA-256 复核通过；追加 `-javaagent:<绝对路径>=<options>` |
+| `launch.addClassPathEntry(path)` | `launch.classpath`（**critical**） | `plugin:<相对>.jar`（manifest + 哈希复核）或 `game:<相对>.jar`（启动时复核在游戏目录内）；只追加，不替换宿主 classpath |
 | `launch.addGameArg(arg)` | `launch.gameArgs`（**critical**） | 追加一条游戏参数（主类之后） |
 | `launch.addEnv(name, value)` | `launch.env` | 一条进程环境变量（静态值） |
 | `launch.addEnvFromCode(fn)` | `launch.env.code`（**critical**） | 由插件代码在启动时计算出的环境变量 |
@@ -330,15 +333,23 @@ onDownloadComplete(jobId, result) {
 | `launch.setLibraryPath(p)` | `launch.libraryPath`（critical） | `-Djava.library.path` |
 | `launch.addAgent(...)` | `java.agent`（critical） | `-javaagent` / `-agentlib` / `-agentpath` / `-Xrunjdwp` |
 
+> **P3c-3 实现状态（2026-11-29）**：`launch.addArg` 固定只接受 `-Dname=value`；
+> 高级 flag 走独立的 `launch.addAdvancedArg`（必须同时有 `launch.args` 与
+> `launch.args.advanced`，只接受宿主白名单）。agent / classpath 走结构化
+> `launch.addAgent` / `launch.addClassPathEntry`，不接受原始 `-javaagent` / `-cp` 字符串：
+> `plugin:` 文件必须在 `manifest.files` 内并通过大小 + SHA-256 复核；`game:` 文件在
+> 启动时复核必须落在游戏目录内。任何一条非法只丢该条；关闭总开关时 argv 逐字不变。
+>
 > **P3c-2 实现状态（2026-11-29）**：`launch.setProperty` / `addArg` / `addGameArg`
 > 已由 `A2LaunchSession` 消费快照。总开关 `A2PluginLaunchArgsEnabled` **默认 OFF**：
 > 关闭时 argv 与改造前逐字一致；打开时只合并「仍启用且仍有对应权限」的插件，
 > host 属性 / `-D` 键优先。入口：设置 → 插件 →「插件启动参数（实验）」开关；
 > 自动化 / 命令行调试可直接写 `NSUserDefaults` 键 `A2PluginLaunchArgsEnabled`（布尔，
-> 缺省/NO 即关闭）。P3c-2 只接受 `-Dname=value` 形式的 JVM 参数；裸 flag /
-> agent / classpath 的高级流程留到 P3c-3。属性单条 2 KB、插件级 16 KB；
-> game 参数单条 1 KB、单插件 32 条、合并 8 KB；合并后总量 32 KB / 128 条。
-> 任意一条非法只丢该条；超过合并上限则整批拒绝，均不阻断启动。
+> 默认值由单一常量 `A2PluginLaunchArgsDefaultEnabled` 决定，当前 NO）。
+> 属性单条 2 KB、插件级 16 KB；game 参数单条 1 KB、单插件 32 条、合并 8 KB；
+> 合并后总量 32 KB / 128 条。任意一条非法只丢该条；超过合并上限则整批拒绝，
+> 均不阻断启动。**默认 OFF 的收口点**：P3c-3 真机验证 + 26.2 基线回归通过后，
+> 只改 `A2PluginLaunchArgsDefaultEnabled` 一处再切默认值。
 
 ### 5.2 无论什么权限都禁止的
 

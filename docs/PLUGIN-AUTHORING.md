@@ -144,7 +144,8 @@ critical 默认关闭，用户必须逐项走三次 5 秒确认。没有「签�
 | `ui.override` | 中 | 隐藏 / 替换宿主界面、整页替换、`launch.overlay` 扩展（P3b） |
 | `settings.write` | 低 | 从插件页面动作 `host.setSetting` 写本插件 `settings.section` 的布尔开关 |
 | `instance.guard` | 中 | 打开/编辑实例前做检查（P4） |
-| `launch.args` | **critical** | 追加裸 JVM 参数 |
+| `launch.args` | **critical** | 追加 `-Dname=value`（普通 JVM 参数） |
+| `launch.args.advanced` | **critical** | 追加白名单内的高级 JVM flag（必须同时有 `launch.args`） |
 | `launch.gameArgs` | **critical** | 追加游戏主类之后的参数（`--server` / `--width` 等） |
 | `launch.env.code` | **critical** | 启动时用代码算环境变量 |
 | `launch.classpath` | **critical** | 往 `-cp` 里加东西 |
@@ -337,6 +338,7 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 | 能做到 | 怎么做到 | 阶段 |
 |---|---|---|
 | 静态展示：图标、标题、副标题、徽标、主题色、组件布局 | `ui.slots`（叶子组件）/ `ui.theme` / `pages/*.json` 的静态树 | P2（页面 P3b） |
+| 静态列表与包内图片 | `list`（`items` + `itemTemplate`，安装期写死）/ `image.asset`（`assets/` 内的 png/jpg，需在 `manifest.files`） | P3b / P3c |
 | 声明式动作：关页面、打开本插件另一个页面、轻提示、写本插件设置 | 页面节点上的 `action`，只能用 `host.*`（`host.close` / `host.openPage` / `host.toast` / `host.setSetting`） | P3b / P3c |
 | 只读数据绑定：本插件设置值、插件版本、当前版本名 | 静态页面 `text.*` 的 `binding`：`air2.settings.get(key)` / `air2.plugin.version` / `air2.currentVersion.name` | P3b / P3c |
 | 静态过滤：按**固定字符串规则**隐藏 / 置顶版本 | `contributes.versionFilter` 的 `hidePatterns` / `pinPatterns`（各 ≤ 32 条字符串模式） | P4 |
@@ -350,7 +352,7 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 | 做不到 | 为什么 | 需要什么 |
 |---|---|---|
 | 动态计算（拼字符串、算百分比、求和、格式化日期） | 没有表达式求值器；JSON 里没有运算节点 | `type: js`（P3a） |
-| 循环 / 按数据展开列表 | 组件树是静态写死的，没有循环节点 | `type: js` + `render`（P3b） |
+| 循环 / 按数据展开列表 | 静态 `list` 的 `items` 是安装期写死的数组，不能由宿主数据动态生成 | `type: js` + `render`（P3b） |
 | 异步（网络请求、等回调、定时器） | 没有执行环境，JSON 不能持有回调 | `type: js`（P3a） |
 | 状态机（多步流程、记住上次点击、撤销） | 变量在页面里，JSON 没有可变状态 | `type: js`（P3a） |
 | 按数据条件显隐 | `visibleWhen` 读的是 binding，纯 JSON 页面的 binding 恒为空值，条件永远按「不满足」处理 | `type: js`（P3a/P3b） |
@@ -602,14 +604,14 @@ air2.files.export(zip, { suggestedName: "MyPack.zip", mime: "application/zip" })
 
 ### 9.3 权限会怎么分组显示
 
-安装页不会把你申请的 25 项权限平铺成一列，而是按**后果**归为 5 组，**默认折叠**：
+安装页不会把你申请的 26 项权限平铺成一列，而是按**后果**归为 5 组，**默认折叠**：
 
 | 组标题（用户看到的） | 收纳的权限 |
 |---|---|
 | **改游戏文件** —— 能修改游戏内容（等同直接装 mod，可执行代码） | `files.game.write.content`、`files.game.write.config`、`version.patch` |
 | **联网** —— 能把数据发到网上 / 从网上下载东西 | `network.http`、`download.source`、`download.fetch`、`ui.web` |
 | **读你的数据** —— 能查看你的游戏文件与配置 | `files.game.read`、`files.export` |
-| **启动参数** —— 能改游戏如何启动（可注入代码） | `launch.args`、`launch.gameArgs`、`launch.classpath`、`launch.libraryPath`、`launch.env`、`launch.env.code`、`launch.properties`、`launch.tuning`、`java.agent`、`native.module` |
+| **启动参数** —— 能改游戏如何启动（可注入代码） | `launch.args`、`launch.args.advanced`、`launch.gameArgs`、`launch.classpath`、`launch.libraryPath`、`launch.env`、`launch.env.code`、`launch.properties`、`launch.tuning`、`java.agent`、`native.module` |
 | **改界面** —— 能改启动器看起来的样子 | `ui.contribute`、`ui.override`、`settings.write`、`version.decorate`、`version.filter`、`instance.guard` |
 
 对你的影响：

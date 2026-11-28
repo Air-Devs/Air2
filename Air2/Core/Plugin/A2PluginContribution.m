@@ -467,7 +467,8 @@ static NSSet<NSString *> *A2CPageContainers(void) {
     static NSSet *set = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        set = [NSSet setWithArray:@[ @"column", @"row", @"card", @"section", @"scroll" ]];
+        set = [NSSet setWithArray:@[ @"column", @"row", @"card", @"section", @"scroll",
+                                     @"list.row" ]];
     });
     return set;
 }
@@ -478,7 +479,8 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
     dispatch_once(&once, ^{
         set = [NSSet setWithArray:@[ @"text.label", @"text.caption", @"text.heading",
                                      @"button.primary", @"button.secondary", @"button.text",
-                                     @"badge.status", @"icon.glyph", @"divider", @"spacer" ]];
+                                     @"badge.status", @"icon.glyph", @"divider", @"spacer",
+                                     @"image.asset" ]];
     });
     return set;
 }
@@ -540,6 +542,14 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                           pageIds:(NSSet<NSString *> *)pageIds
                      settingsKeys:(NSSet<NSString *> *)settingsKeys
                             error:(NSError **)error;
++ (BOOL)validatePageAssets:(id)rawNode
+                     field:(NSString *)field
+             declaredFiles:(NSDictionary<NSString *, NSNumber *> *)declaredFiles
+                     error:(NSError **)error;
++ (BOOL)validatePageNodeIDs:(id)rawNode
+                      field:(NSString *)field
+                       seen:(NSMutableSet<NSString *> *)seen
+                      error:(NSError **)error;
 @end
 
 @implementation A2PluginContributionSet
@@ -742,6 +752,11 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         for (id key in ui) {
             if ([key isEqual:@"priority"] || [key isEqual:@"slots"] || [key isEqual:@"theme"]) continue;
             if ([key isEqual:@"pages"]) {
+                if (formatVersion < 3) {
+                    *error = A2PluginErrorMake(A2PluginErrorFormatVersion, @"ui.pages",
+                                               @"ui.pages 是 formatVersion 3 的字段；v2 包不能声明页面（不做静默升级）");
+                    return nil;
+                }
                 if (milestone < A2PluginHostMilestoneP3b) {
                     A2CFail(error, A2PluginContributionErrorContribUnknown, @"ui.pages",
                             @"ui.pages 是 formatVersion 3 的页面贡献点，本宿主阶段（P3a）不支持");
@@ -854,6 +869,11 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         // ⑥a.2 v3 页面（P3b 最小版：static + 内联 root）
         id pagesValue = [ui objectForKey:@"pages"];
         if (pagesValue != nil) {
+            if (formatVersion < 3) {
+                *error = A2PluginErrorMake(A2PluginErrorFormatVersion, @"ui.pages",
+                                           @"ui.pages 是 formatVersion 3 的字段；v2 包不能声明页面（不做静默升级）");
+                return nil;
+            }
             if (!A2CIsArray(pagesValue)) {
                 A2CFail(error, A2PluginContributionErrorField, @"ui.pages",
                         @"ui.pages 必须是数组");
@@ -910,6 +930,38 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                                              pageIds:pageIds
                                         settingsKeys:settingsKeys
                                                error:error]) {
+                    return nil;
+                }
+                validationIndex++;
+            }
+
+            // v3.3：image.asset 必须在 manifest.files 里，且声明大小 ≤8 MB。
+            NSMutableDictionary<NSString *, NSNumber *> *declaredFiles = [NSMutableDictionary dictionary];
+            id filesValue = dictionary[@"files"];
+            if (A2CIsArray(filesValue)) {
+                for (id item in (NSArray *)filesValue) {
+                    if (!A2CIsDictionary(item)) continue;
+                    NSDictionary *file = (NSDictionary *)item;
+                    NSString *path = A2CIsString(file[@"path"]) ? file[@"path"] : nil;
+                    NSNumber *size = [file[@"size"] isKindOfClass:NSNumber.class] ? file[@"size"] : nil;
+                    if (path.length > 0 && size != nil) declaredFiles[path] = size;
+                }
+            }
+            validationIndex = 0;
+            for (A2PluginPageDescriptor *page in pages) {
+                NSString *pageField = [NSString stringWithFormat:@"ui.pages[%lu].root",
+                                       (unsigned long)validationIndex];
+                if (![self validatePageAssets:page.root
+                                        field:pageField
+                                declaredFiles:declaredFiles
+                                        error:error]) {
+                    return nil;
+                }
+                NSMutableSet<NSString *> *seenNodeIDs = [NSMutableSet set];
+                if (![self validatePageNodeIDs:page.root
+                                         field:pageField
+                                          seen:seenNodeIDs
+                                         error:error]) {
                     return nil;
                 }
                 validationIndex++;
@@ -1432,12 +1484,12 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
     NSDictionary *node = (NSDictionary *)rawNode;
     NSSet *allowedKeys = [NSSet setWithArray:@[
         @"component", @"id", @"label", @"icon", @"action", @"children", @"value", @"maxLines",
-        @"binding",
+        @"binding", @"asset", @"items", @"itemTemplate",
     ]];
     for (id key in node) {
         if (![key isKindOfClass:NSString.class] || ![allowedKeys containsObject:key]) {
             A2CFail(error, A2PluginContributionErrorField, field,
-                    @"%@ 出现未知字段「%@」：P3b 最小版不支持绑定 / 样式 / 图片字段",
+                    @"%@ 出现未知字段「%@」：静态页只允许已声明的组件字段（image.asset / list 也走同一白名单）",
                     field, key);
             return NO;
         }
@@ -1452,7 +1504,8 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
     NSString *component = (NSString *)componentValue;
     BOOL container = [A2CPageContainers() containsObject:component];
     BOOL leaf = [A2CPageLeaves() containsObject:component];
-    if (!container && !leaf) {
+    BOOL listComponent = [component isEqualToString:@"list"];
+    if (!container && !leaf && !listComponent) {
         A2CFail(error, A2PluginContributionErrorComponentUnknown,
                 [field stringByAppendingString:@".component"],
                 @"%@.component「%@」不在 P3b 静态页词表内", field, component);
@@ -1469,6 +1522,103 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         return NO;
     }
 
+    // v3.3：静态 list —— items 是安装期写死的数组，itemTemplate 是同一套组件树。
+    if (listComponent) {
+        if (node[@"children"] != nil || node[@"label"] != nil || node[@"action"] != nil ||
+            node[@"binding"] != nil) {
+            A2CFail(error, A2PluginContributionErrorField, field,
+                    @"list 只允许 id / items / itemTemplate（不接受 children / label / action / binding）");
+            return NO;
+        }
+        id itemsValue = node[@"items"];
+        if (!A2CIsArray(itemsValue) || [(NSArray *)itemsValue count] == 0 ||
+            [(NSArray *)itemsValue count] > 64) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".items"],
+                    @"list.items 必须是 1～64 项的静态数组");
+            return NO;
+        }
+        NSArray *items = (NSArray *)itemsValue;
+        for (NSUInteger itemIndex = 0; itemIndex < items.count; itemIndex++) {
+            id rawItem = items[itemIndex];
+            if (!A2CIsDictionary(rawItem) || [(NSDictionary *)rawItem count] == 0 ||
+                [(NSDictionary *)rawItem count] > 16) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [NSString stringWithFormat:@"%@.items[%lu]", field,
+                         (unsigned long)itemIndex],
+                        @"list.items 的每一项必须是非空对象，最多 16 个键");
+                return NO;
+            }
+            for (id key in (NSDictionary *)rawItem) {
+                if (!A2CIsString(key) || !A2CIsScalar(((NSDictionary *)rawItem)[key])) {
+                    A2CFail(error, A2PluginContributionErrorField,
+                            [NSString stringWithFormat:@"%@.items[%lu].%@", field,
+                             (unsigned long)itemIndex, key],
+                            @"list.items 的字段名必须是字符串、值只能是标量");
+                    return NO;
+                }
+            }
+        }
+        NSData *itemsData = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+        if (itemsData.length > 16 * 1024) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".items"],
+                    @"list.items 序列化后不能超过 16 KB");
+            return NO;
+        }
+        id templateValue = node[@"itemTemplate"];
+        if (!A2CIsDictionary(templateValue)) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".itemTemplate"],
+                    @"list.itemTemplate 必须是组件对象");
+            return NO;
+        }
+        NSUInteger templateNodes = 0;
+        if (![self validatePageNode:templateValue
+                              field:[field stringByAppendingString:@".itemTemplate"]
+                              depth:7
+                          nodeCount:&templateNodes
+                              error:error]) {
+            return NO;
+        }
+        if (templateNodes > 50) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".itemTemplate"],
+                    @"list.itemTemplate 最多 50 个节点");
+            return NO;
+        }
+        return YES;
+    }
+
+    // v3.3：包内静态图片。路径形状在这里校验；manifest.files 的存在性/大小在
+    // setWithManifestDictionary 的后置扫描里核对（两份清单必须同时成立）。
+    if ([component isEqualToString:@"image.asset"]) {
+        for (id key in node) {
+            if (![key isEqual:@"component"] && ![key isEqual:@"id"] && ![key isEqual:@"asset"]) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingFormat:@".%@", key],
+                        @"image.asset 只允许 component / id / asset");
+                return NO;
+            }
+        }
+        id assetValue = node[@"asset"];
+        NSString *asset = A2CIsString(assetValue) ? (NSString *)assetValue : nil;
+        NSString *extension = asset.pathExtension.lowercaseString;
+        BOOL safe = asset.length > 0 && asset.length <= 255 &&
+                    [asset hasPrefix:@"assets/"] && ![asset containsString:@"\\"] &&
+                    ![asset containsString:@".."] &&
+                    ([extension isEqualToString:@"png"] ||
+                     [extension isEqualToString:@"jpg"] ||
+                     [extension isEqualToString:@"jpeg"]);
+        if (!safe) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".asset"],
+                    @"image.asset 只接受 assets/ 下的 png / jpg / jpeg 相对路径（禁止远程 / 绝对路径 / ..）");
+            return NO;
+        }
+        return YES;
+    }
+
     if (container) {
         id childrenValue = node[@"children"];
         if (!A2CIsArray(childrenValue)) {
@@ -1478,7 +1628,8 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
             return NO;
         }
         NSArray *children = (NSArray *)childrenValue;
-        NSUInteger limit = [component isEqualToString:@"row"] ? 16 : 64;
+        NSUInteger limit = [component isEqualToString:@"row"] ? 16 :
+                           ([component isEqualToString:@"list.row"] ? 8 : 64);
         if (children.count > limit) {
             A2CFail(error, A2PluginContributionErrorField,
                     [field stringByAppendingString:@".children"],
@@ -1746,6 +1897,105 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                                            error:error]) {
                 return NO;
             }
+        }
+    }
+
+    id template = node[@"itemTemplate"];
+    if (A2CIsDictionary(template)) {
+        if (![self validatePageActionTargets:template
+                                       field:[field stringByAppendingString:@".itemTemplate"]
+                                     pageIds:pageIds
+                                settingsKeys:settingsKeys
+                                       error:error]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
++ (BOOL)validatePageAssets:(id)rawNode
+                     field:(NSString *)field
+             declaredFiles:(NSDictionary<NSString *, NSNumber *> *)declaredFiles
+                     error:(NSError **)error {
+    if (!A2CIsDictionary(rawNode)) return YES;
+    NSDictionary *node = (NSDictionary *)rawNode;
+    if ([node[@"component"] isEqual:@"image.asset"]) {
+        NSString *asset = A2CIsString(node[@"asset"]) ? node[@"asset"] : @"";
+        NSNumber *size = declaredFiles[asset];
+        if (asset.length == 0 || size == nil) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".asset"],
+                    @"image.asset 的文件「%@」不在 manifest.files 清单内", asset);
+            return NO;
+        }
+        if (size.unsignedLongLongValue == 0 || size.unsignedLongLongValue > 8ULL * 1024ULL * 1024ULL) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".asset"],
+                    @"image.asset 声明大小必须在 1 B～8 MB 之间");
+            return NO;
+        }
+    }
+    id children = node[@"children"];
+    if (A2CIsArray(children)) {
+        NSArray *array = (NSArray *)children;
+        for (NSUInteger index = 0; index < array.count; index++) {
+            if (![self validatePageAssets:array[index]
+                                   field:[NSString stringWithFormat:@"%@.children[%lu]",
+                                          field, (unsigned long)index]
+                           declaredFiles:declaredFiles
+                                   error:error]) {
+                return NO;
+            }
+        }
+    }
+    id template = node[@"itemTemplate"];
+    if (A2CIsDictionary(template)) {
+        if (![self validatePageAssets:template
+                                field:[field stringByAppendingString:@".itemTemplate"]
+                        declaredFiles:declaredFiles
+                                error:error]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
++ (BOOL)validatePageNodeIDs:(id)rawNode
+                      field:(NSString *)field
+                       seen:(NSMutableSet<NSString *> *)seen
+                      error:(NSError **)error {
+    if (!A2CIsDictionary(rawNode)) return YES;
+    NSDictionary *node = (NSDictionary *)rawNode;
+    NSString *identifier = A2CIsString(node[@"id"]) ? node[@"id"] : nil;
+    if (identifier.length > 0) {
+        if ([seen containsObject:identifier]) {
+            A2CFail(error, A2PluginContributionErrorDuplicate,
+                    [field stringByAppendingString:@".id"],
+                    @"页面节点 id「%@」在同一个页面内重复", identifier);
+            return NO;
+        }
+        [seen addObject:identifier];
+    }
+    id children = node[@"children"];
+    if (A2CIsArray(children)) {
+        NSArray *array = (NSArray *)children;
+        for (NSUInteger index = 0; index < array.count; index++) {
+            if (![self validatePageNodeIDs:array[index]
+                                     field:[NSString stringWithFormat:@"%@.children[%lu]",
+                                            field, (unsigned long)index]
+                                      seen:seen
+                                     error:error]) {
+                return NO;
+            }
+        }
+    }
+    id template = node[@"itemTemplate"];
+    if (A2CIsDictionary(template)) {
+        if (![self validatePageNodeIDs:template
+                                 field:[field stringByAppendingString:@".itemTemplate"]
+                                  seen:seen
+                                 error:error]) {
+            return NO;
         }
     }
     return YES;

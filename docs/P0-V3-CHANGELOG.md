@@ -6,8 +6,8 @@
 > `plugin.schema.json` 为准。
 >
 > **本版不动业务代码，不改 `plugin.schema.json`**（本版发布时权限枚举 24 项未变；
-> 后续 P3c（2026-11-29）新增低风险 `settings.write`，当前权限目录为 **25 项**，
-> 以 `PLUGIN-SECURITY.md` / `plugin.schema.json` 为准）。
+> 后续 P3c（2026-11-29）新增低风险 `settings.write` 与 critical `launch.args.advanced`，
+> 当前权限目录为 **26 项**，以 `PLUGIN-SECURITY.md` / `plugin.schema.json` 为准）。
 
 ---
 

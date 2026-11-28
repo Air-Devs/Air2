@@ -46,12 +46,19 @@ NS_ASSUME_NONNULL_BEGIN
 /// P3c-2 默认 **OFF**：关闭时 `A2LaunchSession` 生成的 argv 与改造前逐字一致。
 extern NSString *const A2PluginLaunchArgsEnabledDefaultsKey;
 
-/// 读总开关；未设置 = OFF。只有显式写入 YES 才开启。
+/// P3c-4：总开关的**唯一默认值**。当前固定 OFF；P3c-3 真机验证 + 26.2 基线回归通过后，
+/// 只改这一处即可切换默认值（不要在各调用点各写一份）。
+FOUNDATION_EXPORT BOOL const A2PluginLaunchArgsDefaultEnabled;
+
+/// 读总开关；未设置时使用 `A2PluginLaunchArgsDefaultEnabled`（当前 OFF）。
 FOUNDATION_EXPORT BOOL A2PluginLaunchArgsFeatureEnabled(void);
 
 typedef NS_ENUM(NSInteger, A2PluginLaunchArgumentKind) {
     A2PluginLaunchArgumentKindProperty = 1,
     A2PluginLaunchArgumentKindJVM,
+    A2PluginLaunchArgumentKindAdvancedJVM,
+    A2PluginLaunchArgumentKindAgent,
+    A2PluginLaunchArgumentKindClassPath,
     A2PluginLaunchArgumentKindGame,
 };
 
@@ -82,12 +89,21 @@ FOUNDATION_EXPORT NSString *A2PluginLaunchKindName(A2PluginLaunchArgumentKind ki
 @interface A2PluginMergedLaunch : NSObject
 @property (nonatomic, copy, readonly) NSArray<A2PluginLaunchArgument *> *propertyArguments;
 @property (nonatomic, copy, readonly) NSArray<A2PluginLaunchArgument *> *jvmArguments;
+@property (nonatomic, copy, readonly) NSArray<A2PluginLaunchArgument *> *advancedJVMArguments;
+@property (nonatomic, copy, readonly) NSArray<A2PluginLaunchArgument *> *agentArguments;
+/// 已解析的 classpath 绝对路径（只追加，不含宿主条目）。
+@property (nonatomic, copy, readonly) NSArray<A2PluginLaunchArgument *> *classPathEntries;
 @property (nonatomic, copy, readonly) NSArray<A2PluginLaunchArgument *> *gameArguments;
 @property (nonatomic, copy, readonly) NSArray<A2PluginLaunchRejection *> *rejections;
 /// properties 的 argv 形式：`-Dkey=value`（按接受顺序）。
 @property (nonatomic, copy, readonly) NSArray<NSString *> *propertyOptionStrings;
 /// JVM 参数的 argv 形式（按接受顺序）。
 @property (nonatomic, copy, readonly) NSArray<NSString *> *jvmOptionStrings;
+/// 高级 JVM / agent 的 argv 形式（主类之前）。
+@property (nonatomic, copy, readonly) NSArray<NSString *> *advancedJVMOptionStrings;
+@property (nonatomic, copy, readonly) NSArray<NSString *> *agentOptionStrings;
+/// classpath 追加项（绝对路径，按接受顺序）。
+@property (nonatomic, copy, readonly) NSArray<NSString *> *classPathOptionStrings;
 /// game 参数的 argv / plan 形式（按接受顺序）。
 @property (nonatomic, copy, readonly) NSArray<NSString *> *gameArgumentStrings;
 /// 已接受参数的总字节数（UTF-8，不含分隔符）。
@@ -95,6 +111,9 @@ FOUNDATION_EXPORT NSString *A2PluginLaunchKindName(A2PluginLaunchArgumentKind ki
 
 /// 在保留已接受参数的同时追加拒绝记录（注册表资格过滤用）。
 - (A2PluginMergedLaunch *)mergedLaunchByAddingRejections:(NSArray<A2PluginLaunchRejection *> *)rejections;
+
+/// 只保留某个插件的接受项 / 拒绝项（详情页只读预览用）。
+- (A2PluginMergedLaunch *)mergedLaunchFilteredForPluginId:(NSString *)pluginId;
 @end
 
 @interface A2PluginLaunchMerge : NSObject
@@ -115,6 +134,13 @@ FOUNDATION_EXPORT NSString *A2PluginLaunchKindName(A2PluginLaunchArgumentKind ki
                     hostPropertyNames:(NSSet<NSString *> *)hostPropertyNames
                      hostJVMArguments:(NSArray<NSString *> *)hostJVMArguments
                     hostGameArguments:(NSArray<NSString *> *)hostGameArguments;
+
+/// P3c-3：同上，并带上宿主 classpath 条目用于重复校验（只用于拒绝重复，不参与排序）。
++ (A2PluginMergedLaunch *)mergeStates:(NSArray<NSDictionary<NSString *, id> *> *)states
+                    hostPropertyNames:(NSSet<NSString *> *)hostPropertyNames
+                     hostJVMArguments:(NSArray<NSString *> *)hostJVMArguments
+                    hostGameArguments:(NSArray<NSString *> *)hostGameArguments
+                  hostClassPathEntries:(NSArray<NSString *> *)hostClassPathEntries;
 
 /// 从宿主 JVM 参数里抽出 `-Dkey=value` 的 key（只认第一个 `=` 前的部分）。
 + (NSSet<NSString *> *)hostPropertyNamesFromJVMArguments:(NSArray<NSString *> *)arguments;
@@ -137,6 +163,11 @@ FOUNDATION_EXPORT NSString *A2PluginLaunchKindName(A2PluginLaunchArgumentKind ki
 
 /// game 参数追加到宿主程序参数之后；关闭时原样返回 host。
 + (NSArray<NSString *> *)programArgumentsByInjecting:(nullable A2PluginMergedLaunch *)merged
+                                            intoHost:(NSArray<NSString *> *)host
+                                             enabled:(BOOL)enabled;
+
+/// classpath 追加：关闭 / nil 时原样返回 host；打开时 host 在前、插件条目在后。
++ (NSArray<NSString *> *)classPathEntriesByInjecting:(nullable A2PluginMergedLaunch *)merged
                                             intoHost:(NSArray<NSString *> *)host
                                              enabled:(BOOL)enabled;
 

@@ -9,18 +9,23 @@
 #import "A2PluginLaunchMerge.h"
 
 NSString *const A2PluginLaunchArgsEnabledDefaultsKey = @"A2PluginLaunchArgsEnabled";
+BOOL const A2PluginLaunchArgsDefaultEnabled = NO;
 
 BOOL A2PluginLaunchArgsFeatureEnabled(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    // 未设置 = OFF；只有显式 YES 才开启（P3c-2 的默认行为）。
-    return [defaults objectForKey:A2PluginLaunchArgsEnabledDefaultsKey] != nil &&
-           [defaults boolForKey:A2PluginLaunchArgsEnabledDefaultsKey];
+    // 唯一默认值；只有显式写入布尔值才覆盖（P3c-4 收口点）。
+    id stored = [defaults objectForKey:A2PluginLaunchArgsEnabledDefaultsKey];
+    if (stored == nil) return A2PluginLaunchArgsDefaultEnabled;
+    return [defaults boolForKey:A2PluginLaunchArgsEnabledDefaultsKey];
 }
 
 NSString *A2PluginLaunchKindName(A2PluginLaunchArgumentKind kind) {
     switch (kind) {
         case A2PluginLaunchArgumentKindProperty: return @"property";
         case A2PluginLaunchArgumentKindJVM: return @"jvm";
+        case A2PluginLaunchArgumentKindAdvancedJVM: return @"jvm.advanced";
+        case A2PluginLaunchArgumentKindAgent: return @"agent";
+        case A2PluginLaunchArgumentKindClassPath: return @"classpath";
         case A2PluginLaunchArgumentKindGame: return @"game";
     }
     return @"unknown";
@@ -31,6 +36,11 @@ static const NSUInteger kA2PluginLaunchPropertyPerPluginMaxBytes = 16 * 1024;
 static const NSUInteger kA2PluginLaunchPropertyPerPluginMaxCount = 64;
 static const NSUInteger kA2PluginLaunchJVMArgMaxBytes = 2 * 1024;
 static const NSUInteger kA2PluginLaunchJVMArgsPerPluginMaxCount = 64;
+static const NSUInteger kA2PluginLaunchAdvancedArgMaxBytes = 1024;
+static const NSUInteger kA2PluginLaunchAdvancedArgsPerPluginMaxCount = 16;
+static const NSUInteger kA2PluginLaunchAgentsPerPluginMaxCount = 8;
+static const NSUInteger kA2PluginLaunchAgentOptionsMaxBytes = 256;
+static const NSUInteger kA2PluginLaunchClassPathPerPluginMaxCount = 32;
 static const NSUInteger kA2PluginLaunchGameArgMaxBytes = 1024;
 static const NSUInteger kA2PluginLaunchGameArgsPerPluginMaxCount = 32;
 static const NSUInteger kA2PluginLaunchGameMergedMaxBytes = 8 * 1024;
@@ -88,10 +98,16 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
 @interface A2PluginMergedLaunch ()
 @property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchArgument *> *propertyArguments;
 @property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchArgument *> *jvmArguments;
+@property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchArgument *> *advancedJVMArguments;
+@property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchArgument *> *agentArguments;
+@property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchArgument *> *classPathEntries;
 @property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchArgument *> *gameArguments;
 @property (nonatomic, copy, readwrite) NSArray<A2PluginLaunchRejection *> *rejections;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *propertyOptionStrings;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *jvmOptionStrings;
+@property (nonatomic, copy, readwrite) NSArray<NSString *> *advancedJVMOptionStrings;
+@property (nonatomic, copy, readwrite) NSArray<NSString *> *agentOptionStrings;
+@property (nonatomic, copy, readwrite) NSArray<NSString *> *classPathOptionStrings;
 @property (nonatomic, copy, readwrite) NSArray<NSString *> *gameArgumentStrings;
 @property (nonatomic, assign, readwrite) NSUInteger byteCount;
 @end
@@ -100,6 +116,9 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
 
 - (instancetype)initWithPropertyArguments:(NSArray<A2PluginLaunchArgument *> *)properties
                             jvmArguments:(NSArray<A2PluginLaunchArgument *> *)jvm
+                   advancedJVMArguments:(NSArray<A2PluginLaunchArgument *> *)advanced
+                           agentArguments:(NSArray<A2PluginLaunchArgument *> *)agents
+                         classPathEntries:(NSArray<A2PluginLaunchArgument *> *)classpath
                             gameArguments:(NSArray<A2PluginLaunchArgument *> *)game
                                rejections:(NSArray<A2PluginLaunchRejection *> *)rejections
                                 byteCount:(NSUInteger)byteCount {
@@ -107,6 +126,9 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
     if (self) {
         _propertyArguments = [properties copy] ?: @[];
         _jvmArguments = [jvm copy] ?: @[];
+        _advancedJVMArguments = [advanced copy] ?: @[];
+        _agentArguments = [agents copy] ?: @[];
+        _classPathEntries = [classpath copy] ?: @[];
         _gameArguments = [game copy] ?: @[];
         _rejections = [rejections copy] ?: @[];
         _byteCount = byteCount;
@@ -124,6 +146,24 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
         }
         _jvmOptionStrings = [jvmOptions copy];
 
+        NSMutableArray<NSString *> *advancedOptions = [NSMutableArray array];
+        for (A2PluginLaunchArgument *item in _advancedJVMArguments) {
+            [advancedOptions addObject:item.value ?: @""];
+        }
+        _advancedJVMOptionStrings = [advancedOptions copy];
+
+        NSMutableArray<NSString *> *agentOptions = [NSMutableArray array];
+        for (A2PluginLaunchArgument *item in _agentArguments) {
+            [agentOptions addObject:item.value ?: @""];
+        }
+        _agentOptionStrings = [agentOptions copy];
+
+        NSMutableArray<NSString *> *classpathOptions = [NSMutableArray array];
+        for (A2PluginLaunchArgument *item in _classPathEntries) {
+            [classpathOptions addObject:item.value ?: @""];
+        }
+        _classPathOptionStrings = [classpathOptions copy];
+
         NSMutableArray<NSString *> *gameOptions = [NSMutableArray array];
         for (A2PluginLaunchArgument *item in _gameArguments) {
             [gameOptions addObject:item.value ?: @""];
@@ -138,9 +178,50 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
     [combined addObjectsFromArray:rejections ?: @[]];
     return [[A2PluginMergedLaunch alloc] initWithPropertyArguments:self.propertyArguments
                                                       jvmArguments:self.jvmArguments
+                                             advancedJVMArguments:self.advancedJVMArguments
+                                                     agentArguments:self.agentArguments
+                                                   classPathEntries:self.classPathEntries
                                                       gameArguments:self.gameArguments
                                                          rejections:combined
                                                           byteCount:self.byteCount];
+}
+
+- (A2PluginMergedLaunch *)mergedLaunchFilteredForPluginId:(NSString *)pluginId {
+    NSString *wanted = pluginId ?: @"";
+    NSPredicate *predicate = [NSPredicate predicateWithBlock:^BOOL(A2PluginLaunchArgument *item,
+                                                                  NSDictionary *bindings) {
+        (void)bindings;
+        return [item.pluginId isEqualToString:wanted];
+    }];
+    NSMutableArray<A2PluginLaunchRejection *> *keptRejections = [NSMutableArray array];
+    for (A2PluginLaunchRejection *rejection in self.rejections) {
+        if ([rejection.pluginId isEqualToString:wanted]) [keptRejections addObject:rejection];
+    }
+    NSArray<A2PluginLaunchArgument *> *props = [self.propertyArguments filteredArrayUsingPredicate:predicate];
+    NSArray<A2PluginLaunchArgument *> *jvm = [self.jvmArguments filteredArrayUsingPredicate:predicate];
+    NSArray<A2PluginLaunchArgument *> *advanced =
+        [self.advancedJVMArguments filteredArrayUsingPredicate:predicate];
+    NSArray<A2PluginLaunchArgument *> *agents = [self.agentArguments filteredArrayUsingPredicate:predicate];
+    NSArray<A2PluginLaunchArgument *> *classpath =
+        [self.classPathEntries filteredArrayUsingPredicate:predicate];
+    NSArray<A2PluginLaunchArgument *> *game = [self.gameArguments filteredArrayUsingPredicate:predicate];
+    NSUInteger bytes = 0;
+    for (A2PluginLaunchArgument *item in props) {
+        bytes += A2PluginLaunchBytes(item.key) + A2PluginLaunchBytes(item.value);
+    }
+    for (NSArray<A2PluginLaunchArgument *> *list in @[ jvm, advanced, agents, classpath, game ]) {
+        for (A2PluginLaunchArgument *item in list) {
+            bytes += A2PluginLaunchBytes(item.value);
+        }
+    }
+    return [[A2PluginMergedLaunch alloc] initWithPropertyArguments:props
+                                                      jvmArguments:jvm
+                                             advancedJVMArguments:advanced
+                                                     agentArguments:agents
+                                                   classPathEntries:classpath
+                                                      gameArguments:game
+                                                         rejections:keptRejections
+                                                          byteCount:bytes];
 }
 
 @end
@@ -228,6 +309,18 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
     NSMutableArray<NSString *> *result = [base mutableCopy] ?: [NSMutableArray array];
     [result addObjectsFromArray:merged.propertyOptionStrings];
     [result addObjectsFromArray:merged.jvmOptionStrings];
+    [result addObjectsFromArray:merged.advancedJVMOptionStrings];
+    [result addObjectsFromArray:merged.agentOptionStrings];
+    return result;
+}
+
++ (NSArray<NSString *> *)classPathEntriesByInjecting:(A2PluginMergedLaunch *)merged
+                                            intoHost:(NSArray<NSString *> *)host
+                                             enabled:(BOOL)enabled {
+    NSArray<NSString *> *base = host ?: @[];
+    if (!enabled || merged == nil) return base;
+    NSMutableArray<NSString *> *result = [base mutableCopy] ?: [NSMutableArray array];
+    [result addObjectsFromArray:merged.classPathOptionStrings];
     return result;
 }
 
@@ -273,12 +366,37 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
                     hostPropertyNames:(NSSet<NSString *> *)hostPropertyNames
                      hostJVMArguments:(NSArray<NSString *> *)hostJVMArguments
                     hostGameArguments:(NSArray<NSString *> *)hostGameArguments {
+    return [self mergeStates:states
+           hostPropertyNames:hostPropertyNames
+            hostJVMArguments:hostJVMArguments
+           hostGameArguments:hostGameArguments
+         hostClassPathEntries:@[]];
+}
+
++ (A2PluginMergedLaunch *)mergeStates:(NSArray<NSDictionary<NSString *, id> *> *)states
+                    hostPropertyNames:(NSSet<NSString *> *)hostPropertyNames
+                     hostJVMArguments:(NSArray<NSString *> *)hostJVMArguments
+                    hostGameArguments:(NSArray<NSString *> *)hostGameArguments
+                  hostClassPathEntries:(NSArray<NSString *> *)hostClassPathEntries {
     (void)hostGameArguments;   // 游戏参数没有「同名覆盖」概念；保留参数是为了调用点口径统一。
 
     NSMutableArray<A2PluginLaunchArgument *> *properties = [NSMutableArray array];
     NSMutableArray<A2PluginLaunchArgument *> *jvmArguments = [NSMutableArray array];
+    NSMutableArray<A2PluginLaunchArgument *> *advancedArguments = [NSMutableArray array];
+    NSMutableArray<A2PluginLaunchArgument *> *agentArguments = [NSMutableArray array];
+    NSMutableArray<A2PluginLaunchArgument *> *classPathEntries = [NSMutableArray array];
     NSMutableArray<A2PluginLaunchArgument *> *gameArguments = [NSMutableArray array];
     NSMutableArray<A2PluginLaunchRejection *> *rejections = [NSMutableArray array];
+    NSMutableSet<NSString *> *hostClassPath = [NSMutableSet setWithArray:hostClassPathEntries ?: @[]];
+    NSMutableSet<NSString *> *hostAgentPaths = [NSMutableSet set];
+    for (NSString *argument in hostJVMArguments ?: @[]) {
+        if (![argument isKindOfClass:NSString.class]) continue;
+        if (![argument hasPrefix:@"-javaagent:"]) continue;
+        NSString *path = [argument substringFromIndex:11];
+        NSRange equals = [path rangeOfString:@"="];
+        if (equals.location != NSNotFound) path = [path substringToIndex:equals.location];
+        if (path.length > 0) [hostAgentPaths addObject:path];
+    }
 
     NSMutableSet<NSString *> *hostNames = [NSMutableSet setWithSet:hostPropertyNames ?: [NSSet set]];
     [hostNames unionSet:[self hostPropertyNamesFromJVMArguments:hostJVMArguments]];
@@ -323,6 +441,9 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
 
         id propertiesValue = state[@"properties"];
         id jvmValue = state[@"jvmArgs"];
+        id advancedValue = state[@"advancedArgs"];
+        id agentsValue = state[@"agents"];
+        id classPathValue = state[@"classPathEntries"];
         id gameValue = state[@"gameArgs"];
         if (propertiesValue != nil && ![propertiesValue isKindOfClass:NSDictionary.class]) {
             [rejections addObject:[self rejectionWithPluginId:pluginId
@@ -347,6 +468,30 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
                                                        value:@""
                                                       reason:@"gameArgs 不是字符串数组"]];
             gameValue = nil;
+        }
+        if (advancedValue != nil && !A2PluginLaunchIsArrayOfStrings(advancedValue)) {
+            [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                        kind:A2PluginLaunchArgumentKindAdvancedJVM
+                                                        code:@"E_STATE_FORMAT"
+                                                       value:@""
+                                                      reason:@"advancedArgs 不是字符串数组"]];
+            advancedValue = nil;
+        }
+        if (agentsValue != nil && ![agentsValue isKindOfClass:NSArray.class]) {
+            [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                        kind:A2PluginLaunchArgumentKindAgent
+                                                        code:@"E_STATE_FORMAT"
+                                                       value:@""
+                                                      reason:@"agents 不是数组"]];
+            agentsValue = nil;
+        }
+        if (classPathValue != nil && ![classPathValue isKindOfClass:NSArray.class]) {
+            [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                        kind:A2PluginLaunchArgumentKindClassPath
+                                                        code:@"E_STATE_FORMAT"
+                                                       value:@""
+                                                      reason:@"classPathEntries 不是数组"]];
+            classPathValue = nil;
         }
 
         // ---- properties：按 key 字典序，先到先得 ----
@@ -540,6 +685,213 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
         }
         if (batchExceeded) break;
 
+        // ---- 高级 JVM 参数：独立 critical 能力，只接受宿主白名单 ----
+        static NSSet<NSString *> *advancedAllowed = nil;
+        static dispatch_once_t advancedOnce;
+        dispatch_once(&advancedOnce, ^{
+            advancedAllowed = [NSSet setWithArray:@[
+                @"-ea", @"-enableassertions", @"-da", @"-disableassertions",
+                @"-verbose:class", @"-verbose:gc", @"-verbose:jni",
+                @"-Xcheck:jni", @"-Xrs", @"-Xshare:off", @"-Xshare:auto",
+            ]];
+        });
+        NSArray<NSString *> *advancedList = advancedValue ?: @[];
+        if (advancedList.count > kA2PluginLaunchAdvancedArgsPerPluginMaxCount) {
+            [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                        kind:A2PluginLaunchArgumentKindAdvancedJVM
+                                                        code:@"E_PLUGIN_BUDGET"
+                                                       value:@""
+                                                      reason:@"插件级高级 JVM 参数超过 16 条"]];
+            advancedList = [advancedList subarrayWithRange:
+                            NSMakeRange(0, kA2PluginLaunchAdvancedArgsPerPluginMaxCount)];
+        }
+        NSMutableSet<NSString *> *seenAdvanced = [NSMutableSet set];
+        for (NSString *argument in advancedList) {
+            NSString *value = argument ?: @"";
+            if (value.length == 0 || A2PluginLaunchBytes(value) > kA2PluginLaunchAdvancedArgMaxBytes ||
+                A2PluginLaunchHasNewlineOrNUL(value) ||
+                [value rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAdvancedJVM
+                                                            code:@"E_INVALID_ADVANCED_ARG"
+                                                           value:value
+                                                          reason:@"高级 JVM 参数为空、超过 1 KB 或含空白 / NUL"]];
+                continue;
+            }
+            if (![advancedAllowed containsObject:value]) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAdvancedJVM
+                                                            code:@"E_FORBIDDEN_ARG"
+                                                           value:value
+                                                          reason:@"高级 JVM 参数不在宿主白名单内"]];
+                continue;
+            }
+            if ([seenAdvanced containsObject:value]) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAdvancedJVM
+                                                            code:@"E_DUPLICATE_ADVANCED_ARG"
+                                                           value:value
+                                                          reason:@"高级 JVM 参数重复"]];
+                continue;
+            }
+            NSUInteger itemBytes = A2PluginLaunchBytes(value);
+            if (totalCount + 1 > kA2PluginLaunchMergedMaxCount ||
+                totalBytes + itemBytes > kA2PluginLaunchMergedMaxBytes) {
+                batchExceeded = YES;
+                batchPluginId = pluginId;
+                break;
+            }
+            [advancedArguments addObject:[self argumentWithPluginId:pluginId
+                                                               kind:A2PluginLaunchArgumentKindAdvancedJVM
+                                                                key:@""
+                                                              value:value]];
+            [seenAdvanced addObject:value];
+            totalCount += 1;
+            totalBytes += itemBytes;
+        }
+        if (batchExceeded) break;
+
+        // ---- agents：只接受已由 store / 启动链接线解析过的绝对路径 ----
+        NSArray *agentList = agentsValue ?: @[];
+        if (agentList.count > kA2PluginLaunchAgentsPerPluginMaxCount) {
+            [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                        kind:A2PluginLaunchArgumentKindAgent
+                                                        code:@"E_PLUGIN_BUDGET"
+                                                       value:@""
+                                                      reason:@"插件级 agent 超过 8 个"]];
+            agentList = [agentList subarrayWithRange:
+                         NSMakeRange(0, kA2PluginLaunchAgentsPerPluginMaxCount)];
+        }
+        NSMutableSet<NSString *> *seenAgents = [NSMutableSet set];
+        for (id rawAgent in agentList) {
+            if (![rawAgent isKindOfClass:NSDictionary.class]) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAgent
+                                                            code:@"E_STATE_FORMAT"
+                                                           value:@""
+                                                          reason:@"agent 条目不是对象"]];
+                continue;
+            }
+            NSDictionary *agent = rawAgent;
+            NSString *resolvedPath = [agent[@"resolvedPath"] isKindOfClass:NSString.class]
+                ? agent[@"resolvedPath"] : @"";
+            NSString *options = [agent[@"options"] isKindOfClass:NSString.class]
+                ? agent[@"options"] : @"";
+            if (resolvedPath.length == 0 || ![resolvedPath hasPrefix:@"/"] ||
+                A2PluginLaunchHasNewlineOrNUL(resolvedPath)) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAgent
+                                                            code:@"E_UNRESOLVED_FILE"
+                                                           value:resolvedPath
+                                                          reason:@"agent 文件尚未解析为插件/游戏目录内的绝对路径"]];
+                continue;
+            }
+            if (A2PluginLaunchBytes(options) > kA2PluginLaunchAgentOptionsMaxBytes ||
+                A2PluginLaunchHasNewlineOrNUL(options)) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAgent
+                                                            code:@"E_INVALID_AGENT"
+                                                           value:resolvedPath
+                                                          reason:@"agent 选项超过 256 字节或含换行 / NUL"]];
+                continue;
+            }
+            if ([hostAgentPaths containsObject:resolvedPath] ||
+                [seenAgents containsObject:resolvedPath]) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAgent
+                                                            code:@"E_DUPLICATE_AGENT"
+                                                           value:resolvedPath
+                                                          reason:@"agent 路径重复（host 或前一个插件）"]];
+                continue;
+            }
+            NSString *argument = options.length > 0
+                ? [NSString stringWithFormat:@"-javaagent:%@=%@", resolvedPath, options]
+                : [NSString stringWithFormat:@"-javaagent:%@", resolvedPath];
+            NSUInteger itemBytes = A2PluginLaunchBytes(argument);
+            if (itemBytes > kA2PluginLaunchJVMArgMaxBytes) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAgent
+                                                            code:@"E_INVALID_AGENT"
+                                                           value:resolvedPath
+                                                          reason:@"agent 参数超过 2 KB"]];
+                continue;
+            }
+            if (totalCount + 1 > kA2PluginLaunchMergedMaxCount ||
+                totalBytes + itemBytes > kA2PluginLaunchMergedMaxBytes) {
+                batchExceeded = YES;
+                batchPluginId = pluginId;
+                break;
+            }
+            [agentArguments addObject:[self argumentWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindAgent
+                                                             key:@""
+                                                           value:argument]];
+            [seenAgents addObject:resolvedPath];
+            totalCount += 1;
+            totalBytes += itemBytes;
+        }
+        if (batchExceeded) break;
+
+        // ---- classpath：只追加；绝对路径、.jar、host 已有的条目拒绝 ----
+        NSArray *classpathList = classPathValue ?: @[];
+        if (classpathList.count > kA2PluginLaunchClassPathPerPluginMaxCount) {
+            [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                        kind:A2PluginLaunchArgumentKindClassPath
+                                                        code:@"E_PLUGIN_BUDGET"
+                                                       value:@""
+                                                      reason:@"插件级 classpath 条目超过 32 条"]];
+            classpathList = [classpathList subarrayWithRange:
+                             NSMakeRange(0, kA2PluginLaunchClassPathPerPluginMaxCount)];
+        }
+        NSMutableSet<NSString *> *seenClassPath = [NSMutableSet set];
+        for (id rawEntry in classpathList) {
+            if (![rawEntry isKindOfClass:NSDictionary.class]) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindClassPath
+                                                            code:@"E_STATE_FORMAT"
+                                                           value:@""
+                                                          reason:@"classpath 条目不是对象"]];
+                continue;
+            }
+            NSDictionary *entry = rawEntry;
+            NSString *resolvedPath = [entry[@"resolvedPath"] isKindOfClass:NSString.class]
+                ? entry[@"resolvedPath"] : @"";
+            if (resolvedPath.length == 0 || ![resolvedPath hasPrefix:@"/"] ||
+                ![[resolvedPath.pathExtension lowercaseString] isEqualToString:@"jar"] ||
+                A2PluginLaunchHasNewlineOrNUL(resolvedPath)) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindClassPath
+                                                            code:@"E_UNRESOLVED_FILE"
+                                                           value:resolvedPath
+                                                          reason:@"classpath 文件尚未解析为 .jar 绝对路径"]];
+                continue;
+            }
+            if ([hostClassPath containsObject:resolvedPath] ||
+                [seenClassPath containsObject:resolvedPath]) {
+                [rejections addObject:[self rejectionWithPluginId:pluginId
+                                                            kind:A2PluginLaunchArgumentKindClassPath
+                                                            code:@"E_DUPLICATE_CLASSPATH"
+                                                           value:resolvedPath
+                                                          reason:@"classpath 条目重复（host 或前一个插件）"]];
+                continue;
+            }
+            NSUInteger itemBytes = A2PluginLaunchBytes(resolvedPath);
+            if (totalCount + 1 > kA2PluginLaunchMergedMaxCount ||
+                totalBytes + itemBytes > kA2PluginLaunchMergedMaxBytes) {
+                batchExceeded = YES;
+                batchPluginId = pluginId;
+                break;
+            }
+            [classPathEntries addObject:[self argumentWithPluginId:pluginId
+                                                              kind:A2PluginLaunchArgumentKindClassPath
+                                                               key:@""
+                                                             value:resolvedPath]];
+            [seenClassPath addObject:resolvedPath];
+            totalCount += 1;
+            totalBytes += itemBytes;
+        }
+        if (batchExceeded) break;
+
         // ---- 游戏参数：追加，受保护 flag 拒绝 ----
         NSArray<NSString *> *gameList = gameValue ?: @[];
         if (gameList.count > kA2PluginLaunchGameArgsPerPluginMaxCount) {
@@ -599,6 +951,9 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
         // 文档口径：合并后总量（32 KB / 128 条）超限 ⇒ 拒绝整批，一条都不注入。
         [properties removeAllObjects];
         [jvmArguments removeAllObjects];
+        [advancedArguments removeAllObjects];
+        [agentArguments removeAllObjects];
+        [classPathEntries removeAllObjects];
         [gameArguments removeAllObjects];
         totalBytes = 0;
         totalCount = 0;
@@ -611,6 +966,9 @@ static BOOL A2PluginLaunchIsArrayOfStrings(id value) {
 
     return [[A2PluginMergedLaunch alloc] initWithPropertyArguments:properties
                                                       jvmArguments:jvmArguments
+                                             advancedJVMArguments:advancedArguments
+                                                     agentArguments:agentArguments
+                                                   classPathEntries:classPathEntries
                                                       gameArguments:gameArguments
                                                          rejections:rejections
                                                           byteCount:totalBytes];

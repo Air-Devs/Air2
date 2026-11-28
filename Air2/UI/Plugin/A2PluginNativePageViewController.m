@@ -26,6 +26,9 @@
 #import "A2Log.h"
 #import "A2Metrics.h"
 #import "A2PluginContributionHost.h"
+#import "A2PluginInstaller.h"
+#import "A2PluginLaunchFileResolver.h"
+#import "A2PluginManifest.h"
 #import "A2PluginPageBinding.h"
 #import "A2PluginRegistry.h"
 #import "A2PluginSettingsStore.h"
@@ -40,8 +43,14 @@
 @property (nonatomic, copy, nullable) NSString *pluginName;
 
 - (UIView *)viewForNode:(NSDictionary<NSString *, id> *)node;
+- (UIView *)viewForNode:(NSDictionary<NSString *, id> *)node
+            itemContext:(nullable NSDictionary<NSString *, id> *)itemContext;
+- (UIView *)imageViewForAsset:(NSString *)asset;
+- (nullable id)itemValueForBinding:(NSString *)binding
+                       itemContext:(nullable NSDictionary<NSString *, id> *)itemContext;
 - (NSString *)textForLabel:(NSDictionary<NSString *, id> *)label;
-- (NSString *)textForTextNode:(NSDictionary<NSString *, id> *)node;
+- (NSString *)textForTextNode:(NSDictionary<NSString *, id> *)node
+                  itemContext:(nullable NSDictionary<NSString *, id> *)itemContext;
 - (void)handleActionValue:(id)actionValue;
 - (void)openPageId:(NSString *)pageId;
 - (void)performSetSetting:(NSDictionary<NSString *, id> *)payload;
@@ -100,10 +109,49 @@
 }
 
 - (UIView *)viewForNode:(NSDictionary<NSString *, id> *)node {
+    return [self viewForNode:node itemContext:nil];
+}
+
+- (UIView *)viewForNode:(NSDictionary<NSString *, id> *)node
+            itemContext:(NSDictionary<NSString *, id> *)itemContext {
     if (![node isKindOfClass:NSDictionary.class]) return nil;
     NSString *component = node[@"component"];
     if (![component isKindOfClass:NSString.class]) return nil;
     A2ColorScheme *theme = A2ThemeManager.shared.scheme;
+
+    if ([component isEqualToString:@"list"]) {
+        UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = A2SpaceS;
+        NSArray *items = node[@"items"] ?: @[];
+        NSDictionary *template = node[@"itemTemplate"];
+        if ([items isKindOfClass:NSArray.class] && [template isKindOfClass:NSDictionary.class]) {
+            for (NSDictionary *item in items) {
+                UIView *row = [self viewForNode:template
+                                    itemContext:[item isKindOfClass:NSDictionary.class] ? item : nil];
+                if (row != nil) [stack addArrangedSubview:row];
+            }
+        }
+        return stack;
+    }
+
+    if ([component isEqualToString:@"image.asset"]) {
+        NSString *asset = node[@"asset"];
+        return [self imageViewForAsset:[asset isKindOfClass:NSString.class] ? asset : @""];
+    }
+
+    if ([component isEqualToString:@"list.row"]) {
+        UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+        stack.axis = UILayoutConstraintAxisHorizontal;
+        stack.spacing = A2SpaceS;
+        stack.alignment = UIStackViewAlignmentCenter;
+        stack.distribution = UIStackViewDistributionFill;
+        for (NSDictionary *child in node[@"children"] ?: @[]) {
+            UIView *childView = [self viewForNode:child itemContext:itemContext];
+            if (childView != nil) [stack addArrangedSubview:childView];
+        }
+        return stack;
+    }
 
     if ([component isEqualToString:@"column"] ||
         [component isEqualToString:@"row"] ||
@@ -115,7 +163,7 @@
         stack.alignment = UIStackViewAlignmentFill;
         stack.distribution = UIStackViewDistributionFill;
         for (NSDictionary *child in node[@"children"] ?: @[]) {
-            UIView *childView = [self viewForNode:child];
+            UIView *childView = [self viewForNode:child itemContext:itemContext];
             if (childView != nil) [stack addArrangedSubview:childView];
         }
         return stack;
@@ -131,7 +179,7 @@
         stack.axis = UILayoutConstraintAxisVertical;
         stack.spacing = A2SpaceS;
         for (NSDictionary *child in node[@"children"] ?: @[]) {
-            UIView *childView = [self viewForNode:child];
+            UIView *childView = [self viewForNode:child itemContext:itemContext];
             if (childView != nil) [stack addArrangedSubview:childView];
         }
         [card addSubview:stack];
@@ -158,7 +206,7 @@
             [stack addArrangedSubview:label];
         }
         for (NSDictionary *child in node[@"children"] ?: @[]) {
-            UIView *childView = [self viewForNode:child];
+            UIView *childView = [self viewForNode:child itemContext:itemContext];
             if (childView != nil) [stack addArrangedSubview:childView];
         }
         return stack;
@@ -168,7 +216,7 @@
         [component isEqualToString:@"text.caption"] ||
         [component isEqualToString:@"text.heading"]) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
-        label.text = [self textForTextNode:node];
+        label.text = [self textForTextNode:node itemContext:itemContext];
         label.textColor = [component isEqualToString:@"text.caption"]
             ? theme.cOnSurfaceVariant : theme.cOnSurface;
         label.font = [component isEqualToString:@"text.heading"]
@@ -270,9 +318,24 @@
     return @"";
 }
 
-- (NSString *)textForTextNode:(NSDictionary<NSString *, id> *)node {
+- (nullable id)itemValueForBinding:(NSString *)binding
+                       itemContext:(NSDictionary<NSString *, id> *)itemContext {
+    if (![binding hasPrefix:@"item."] || itemContext == nil) return nil;
+    NSString *path = [binding substringFromIndex:5];
+    id current = itemContext;
+    for (NSString *segment in [path componentsSeparatedByString:@"."]) {
+        if (![current isKindOfClass:NSDictionary.class]) return nil;
+        current = ((NSDictionary *)current)[segment];
+    }
+    return current;
+}
+
+- (NSString *)textForTextNode:(NSDictionary<NSString *, id> *)node
+                  itemContext:(NSDictionary<NSString *, id> *)itemContext {
     id binding = node[@"binding"];
     if (![binding isKindOfClass:NSString.class]) return [self textForLabel:node[@"label"]];
+    id itemValue = [self itemValueForBinding:(NSString *)binding itemContext:itemContext];
+    if (itemValue != nil) return [A2PluginPageBinding displayStringForValue:itemValue];
     A2PluginSettingsStore *store = [A2PluginContributionHost settingsStore];
     id value = [A2PluginPageBinding resolveBinding:(NSString *)binding
                                           pluginId:self.page.pluginId
@@ -282,6 +345,71 @@
     }
                                  currentVersionName:A2VersionManager.shared.currentVersion.name];
     return [A2PluginPageBinding displayStringForValue:value];
+}
+
+- (UIView *)imageViewForAsset:(NSString *)asset {
+    A2ColorScheme *theme = A2ThemeManager.shared.scheme;
+    UIImage *image = nil;
+    if (asset.length > 0) {
+        A2PluginInstaller *installer = [A2PluginContributionHost installer];
+        NSString *root = [installer installedDirectoryForPluginId:self.page.pluginId error:NULL];
+        A2PluginManifest *manifest = [installer installedManifestForPluginId:self.page.pluginId
+                                                                      error:NULL];
+        NSError *error = nil;
+        NSDictionary *resolved =
+            [A2PluginLaunchFileResolver resolveScopedPath:
+                [@"plugin:" stringByAppendingString:asset]
+                                                pluginRoot:root
+                                                   gameDir:nil
+                                                  manifest:manifest
+                                            expectedSHA256:nil
+                                              expectedSize:nil
+                                        allowedExtensions:@[ @"png", @"jpg", @"jpeg" ]
+                                                 maxBytes:8ULL * 1024ULL * 1024ULL
+                                                    error:&error];
+        if (resolved != nil) {
+            image = [UIImage imageWithContentsOfFile:resolved[@"resolvedPath"]];
+        } else {
+            [A2Log log:@"[A2-PLUGIN-PAGE] image.asset 加载失败 plugin=%@ asset=%@：%@",
+             self.page.pluginId, asset, error.localizedDescription ?: @"未知原因"];
+        }
+    }
+    if (image != nil) {
+        UIImageView *imageView = [[UIImageView alloc] initWithImage:image];
+        imageView.contentMode = UIViewContentModeScaleAspectFit;
+        imageView.translatesAutoresizingMaskIntoConstraints = NO;
+        [imageView.heightAnchor constraintLessThanOrEqualToConstant:240].active = YES;
+        [imageView.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+        return imageView;
+    }
+
+    UIView *placeholder = [[UIView alloc] initWithFrame:CGRectZero];
+    placeholder.backgroundColor = theme.cSurfaceContainerLow;
+    placeholder.layer.cornerRadius = A2RadiusM;
+    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = A2SpaceXS;
+    UIImageView *icon = [[UIImageView alloc] initWithImage:
+        [UIImage systemImageNamed:@"photo"]];
+    icon.tintColor = theme.cOnSurfaceVariant;
+    icon.contentMode = UIViewContentModeCenter;
+    [stack addArrangedSubview:icon];
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.text = @"图片不可用";
+    label.font = [A2Typography caption];
+    label.textColor = theme.cOnSurfaceVariant;
+    label.textAlignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:label];
+    [placeholder addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:placeholder.topAnchor constant:A2SpaceM],
+        [stack.bottomAnchor constraintEqualToAnchor:placeholder.bottomAnchor constant:-A2SpaceM],
+        [stack.leadingAnchor constraintEqualToAnchor:placeholder.leadingAnchor constant:A2SpaceM],
+        [stack.trailingAnchor constraintEqualToAnchor:placeholder.trailingAnchor constant:-A2SpaceM],
+    ]];
+    return placeholder;
 }
 
 #pragma mark - 动作

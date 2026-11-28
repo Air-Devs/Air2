@@ -146,7 +146,7 @@ manifest 里的 `component` 字段写**语义名**，不写控件类名：
 |---|---|
 | `id` | 页面内唯一，供动作 / 测试定位；≤ 64 字符 |
 | `binding` | 只读绑定。动态页面：`state.*` / `item.*`；P3b 静态页面另有宿主来源 `air2.settings.get(key)` / `air2.plugin.version` / `air2.currentVersion.name`。插件不能通过它写宿主状态 |
-| `itemKey` | `list.itemTemplate` 内动作的当前项标量绑定；宿主作为 `payload.itemKey` 传给 `onAction` |
+| `itemKey` | `list.itemTemplate` 内动作的当前项标量绑定；宿主作为 `payload.itemKey` 传给 `onAction`（当前静态 `items` 只做模板渲染，动作不接受动态 itemKey） |
 | `action` | 字符串或 `{ id, payload }`；宿主交给 `onAction` |
 | `visibleWhen` / `enabledWhen` | 单条比较条件；复杂逻辑在 `render` 里算好 |
 | `style` | `plain` / `card` / `tonal` / `danger`；不是任意 CSS |

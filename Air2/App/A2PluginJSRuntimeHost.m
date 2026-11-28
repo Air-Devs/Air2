@@ -312,10 +312,14 @@ static UIViewController *A2PluginJSTopViewController(void) {
 
 + (A2PluginMergedLaunch *)mergedLaunchStateForEnabledPlugins {
     A2PluginRegistry *registry = [A2PluginContributionHost packageRegistry];
+    A2PluginInstaller *installer = [A2PluginContributionHost installer];
     return [[A2PluginLaunchStateStore sharedStore] mergedLaunchWithRegistry:registry
-                                                        hostPropertyNames:[NSSet set]
-                                                         hostJVMArguments:@[]
-                                                        hostGameArguments:@[]];
+                                                                 installer:installer
+                                                                   gameDir:nil
+                                                         hostPropertyNames:[NSSet set]
+                                                          hostJVMArguments:@[]
+                                                         hostGameArguments:@[]
+                                                       hostClassPathEntries:@[]];
 }
 
 + (void)clearLaunchStateForPluginId:(NSString *)pluginId {

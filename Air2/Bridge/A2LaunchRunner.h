@@ -89,6 +89,8 @@ NS_ASSUME_NONNULL_BEGIN
 ///        （三重闸门都在 Player：渲染器自带固定管线 / FPE 模组 / 已选独立档位）——
 ///        Bridge 只把它下发成 Natives 的开关位；★NO 时 Natives 不加载 SFPEW、不写 env★。
 ///        本层不读偏好、不判闸门（与 rendererDylib / renderScale 同一约定）。
+/// @param extraClassPathEntries P3c-3 插件 classpath 追加项（已由 Player / Core 校验过的
+///        绝对 .jar 路径）。只追加在宿主 front 项之后，不替换宿主 classpath；为空等价旧行为。
 /// @return `a2_launch_jvm_with_argv` 的返回码（0 成功；负值见 a2_launch.h 契约）；
 ///         ★-10 = 所选渲染后端未内置/加载失败 ⇒ 未进 VM，如实阻断（不静默回退）★；
 ///         ★-12 = 所选渲染后端是 EGL/GL 系但未能建出 GL 上下文（缺库/无表面/EGL 失败）
@@ -106,7 +108,8 @@ NS_ASSUME_NONNULL_BEGIN
            frameworksPath:(nullable NSString *)frameworksPath
             rendererDylib:(nullable NSString *)rendererDylib
               renderScale:(double)renderScale
-             sfpewCompat:(BOOL)sfpewCompat;
+             sfpewCompat:(BOOL)sfpewCompat
+   extraClassPathEntries:(nullable NSArray<NSString *> *)extraClassPathEntries;
 
 @end
 
