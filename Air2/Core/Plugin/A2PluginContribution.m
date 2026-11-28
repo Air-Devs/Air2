@@ -550,15 +550,18 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
     }
 
     // ② type：P2 宿主没有 JSCore ⇒ js 包拒装（ADR-019）。码必须与 P1 逐字相同。
+    //    Step 8 的 html 只承载包内静态页面，不需要 JSCore，P2 起允许。
     id typeValue = [dictionary objectForKey:@"type"];
     if (!A2CIsString(typeValue)) {
-        A2CFail(error, A2PluginContributionErrorField, @"type", @"type 必填且必须是字符串 json / js");
+        A2CFail(error, A2PluginContributionErrorField, @"type",
+                @"type 必填且必须是字符串 json / js / html");
         return nil;
     }
     NSString *typeString = (NSString *)typeValue;
-    if (![typeString isEqualToString:@"json"] && ![typeString isEqualToString:@"js"]) {
+    if (![typeString isEqualToString:@"json"] && ![typeString isEqualToString:@"js"] &&
+        ![typeString isEqualToString:@"html"]) {
         *error = A2PluginErrorMake(A2PluginErrorTypeUnsupported, @"type",
-                                   @"type「%@」不受支持：当前只接受 json / js", typeString);
+                                   @"type「%@」不受支持：当前只接受 json / js / html", typeString);
         return nil;
     }
     if ([typeString isEqualToString:@"js"] && milestone < A2PluginHostMilestoneP3a) {

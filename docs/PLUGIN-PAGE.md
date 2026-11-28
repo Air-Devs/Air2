@@ -3,6 +3,8 @@
 > **状态**：P0 契约，P3b 实现。本文是 v3 `ui.pages` / `ui.overrides` 的**唯一权威定义**。
 > **范围**：复杂插件页面（下载器、版本管理、整合包导出、设置面板等）。
 > **不是**：WebView、HTML、远程页面、游戏内 UI。
+> （Step 8 的内置 HTML 页面是**独立附加能力**，不走本文件的原生 JSON 页面模型；
+> 见 `PLUGIN-HOME-STATUS.md` 的 Step 8。本文的 `ui.pages` 契约不变。）
 >
 > **决策**：ADR-022。复杂页面走**原生 JSON 页面模型**，不用 WebView 兜底。
 > `ui.web` 是 P5 的独立能力，不参与本模型。

@@ -361,8 +361,8 @@
       "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"
     },
     "type": {
-      "description": "json = 只有声明；js = 声明 + entry.js。native 属 P5 附加字段，不是 type 值。",
-      "enum": ["json", "js"]
+      "description": "json = 只有声明；js = 声明 + entry.js；html = 内置 HTML 页面（entry 必须是包内 html/ 下的 .html，不接远程 URL）。native 属 P5 附加字段，不是 type 值。",
+      "enum": ["json", "js", "html"]
     },
     "description": {
       "description": "一句话说明，管理页展示。",
@@ -491,7 +491,7 @@
       }
     },
     "entry": {
-      "description": "type=js 时必填：入口脚本在包内的相对路径。",
+      "description": "type=js / type=html 时必填：入口在包内的相对路径。js 是脚本；html 必须位于 html/ 目录且以 .html 结尾，不允许远程 URL。",
       "type": "string",
       "maxLength": 255,
       "pattern": "^(?!\\.)(?!.*\\.\\.)(?!/)[A-Za-z0-9._/-]+$"
@@ -682,8 +682,29 @@
       },
       "then": {
         "required": ["entry"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "html" } },
+        "required": ["type"]
       },
-      "else": {
+      "then": {
+        "required": ["entry"],
+        "properties": {
+          "entry": {
+            "description": "内置页面入口：html/ 下的 .html 文件，不允许远程 URL。",
+            "pattern": "^html/(?!.*\\.\\.)(?!.*//)(?!.*/\\.)[A-Za-z0-9._/-]+\\.html$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "json" } },
+        "required": ["type"]
+      },
+      "then": {
         "not": { "required": ["entry"] }
       }
     },

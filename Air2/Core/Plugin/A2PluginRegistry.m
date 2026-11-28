@@ -231,6 +231,8 @@ static BOOL A2AtomicWriteData(NSString *path, NSData *data, NSError **error) {
         _approvedHashes = @[];
         _grantRevision = 0;
         _enabled = YES;
+        // Step 8：内置页面默认禁网。旧 registry 没有这个字段，读出来也是 NO。
+        _networkAllowed = NO;
         // 第⑤块：新条目从来没有失败过，也没有被谁自动停用过。
         _failureCount = 0;
         _lastAutoDisabledReason = nil;
@@ -398,6 +400,11 @@ static BOOL A2AtomicWriteData(NSString *path, NSData *data, NSError **error) {
     if ([enabled isKindOfClass:NSNumber.class]) {
         entry.enabled = [(NSNumber *)enabled boolValue];
     }
+    // Step 8：缺字段 = 默认禁网。只有明确的 true 才放行，字符串 "true" 之类一律当 NO。
+    id networkAllowed = dictionary[@"networkAllowed"];
+    if ([networkAllowed isKindOfClass:NSNumber.class]) {
+        entry.networkAllowed = [(NSNumber *)networkAllowed boolValue];
+    }
 
     // 第⑤块的字段：旧表里没有它们（= 这个功能上线前写的表），按 0 / nil 读，
     // 不报「结构不符」—— 否则用户升级一次 App 就变成「注册表损坏」。
@@ -444,6 +451,8 @@ static BOOL A2AtomicWriteData(NSString *path, NSData *data, NSError **error) {
         @"approvedHashes": self.approvedHashes ?: @[],
         @"grantRevision": @(self.grantRevision),
         @"enabled": @(self.enabled),
+        // Step 8：总是写；默认 NO 也写，让「默认关」在磁盘上可核对。
+        @"networkAllowed": @(self.networkAllowed),
         // 第⑤块：计数总是写（0 也有人读）；原因只在真的被自动停用过时写，
         // 免得给每个正常插件挂一个空字符串。
         @"failureCount": @(self.failureCount),

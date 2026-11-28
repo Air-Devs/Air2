@@ -184,6 +184,9 @@ manifest 里的 `component` 字段写**语义名**，不写控件类名：
 
 v3 页面（`ui.pages`）是**原生 JSON 组件树**，不是 HTML、不是 WebView：
 
+> Step 8 的 `type: "html"` 内置页面是**另一条独立能力**（iOS 宿主，包内 `html/**.html`，
+> 默认禁网），不参与 `ui.pages` 的跨端承诺；其它端可以拒装 `type: html` 的包。
+
 1. 同一棵组件树在 iOS / Android / desktop 上映射到各自设计语言的等价组件；
    不承诺像素级一致，承诺**语义与交互一致**。
 2. 页面 chrome（标题、返回、插件名、「插件页面」横幅）由宿主绘制，插件不能覆盖。
@@ -353,4 +356,4 @@ air2.files.writeGame("/var/mobile/…/config/x.json", bytes);         // ❌ E_I
 | 桌面端的窗口/多实例语义 | `desktop` 是占位，v1 不定义 |
 | 游戏内 hook 的跨端 | v1 非目标（`PLUGIN-SYSTEM.md` 1.2） |
 | 页面在两端有相同动画曲线 | 只承诺语义动效（入场/强调/错误），曲线由各端设计系统决定 |
-| 插件页面能嵌 HTML | 不能；v3 页面是 JSON 组件树，`ui.web` 是 P5 的独立能力 |
+| 插件页面能嵌 HTML | v3 页面不能（JSON 组件树）；Step 8 的 `type: html` 是独立的内置页面类型，默认禁网，其它端可不实现 |

@@ -865,6 +865,65 @@ static void testSourceValidation(void) {
     ok(source.installedAt.length > 0, @"来源带上了安装时间");
 }
 
+#pragma mark - 用例：内置 HTML 页面（Step 8）
+
+static void testHTMLPagePackage(void) {
+    NSString *pluginsDirectory = TempDirectory();
+    A2PluginRegistry *registry = nil;
+    A2PluginInstaller *installer = MakeInstaller(pluginsDirectory, &registry);
+
+    NSDictionary<NSString *, NSData *> *files =
+        @{@"html/index.html": UTF8(@"<html><body>帮助</body></html>")};
+    NSMutableDictionary *manifest = PluginManifest(@"top.example.htmlpage", @"1.0.0");
+    manifest[@"type"] = @"html";
+    manifest[@"entry"] = @"html/index.html";
+    manifest[@"permissions"] = @[@"network.http"];
+    DeclareFiles(manifest, files);
+    NSURL *url = WritePackage(Package(manifest, files), @"htmlpage.air2plugin");
+
+    NSError *error = nil;
+    A2PluginInstallResult *installed = [installer installPackageAtURL:url
+                                                               source:LocalSource()
+                                                                error:&error];
+    ok(installed != nil, [NSString stringWithFormat:@"type=html 的包能安装（错误：%@）",
+                          error.localizedDescription ?: @"无"]);
+    A2PluginRegistryEntry *entry = [registry entryForPluginId:@"top.example.htmlpage"];
+    ok(entry.networkAllowed == NO, @"新装 HTML 插件默认禁止联网");
+    ok([installer installedDirectoryForPluginId:@"top.example.htmlpage" error:NULL] != nil,
+       @"安装器能给出页面宿主需要的插件根目录");
+
+    // 用户打开联网后再升级到「不再申请 network.http」的版本：旧同意必须自动回落到关。
+    A2PluginRegistryEntry *updated =
+        [A2PluginRegistryEntry entryWithDictionary:[entry dictionaryRepresentation] error:NULL];
+    updated.networkAllowed = YES;
+    ok([registry upsertEntry:updated error:NULL], @"把联网开关写成开启（模拟用户同意）");
+
+    NSMutableDictionary *next = PluginManifest(@"top.example.htmlpage", @"2.0.0");
+    next[@"type"] = @"html";
+    next[@"entry"] = @"html/index.html";
+    DeclareFiles(next, files);
+    NSURL *nextURL = WritePackage(Package(next, files), @"htmlpage2.air2plugin");
+    error = nil;
+    ok([installer installPackageAtURL:nextURL source:LocalSource() error:&error] != nil,
+       @"HTML 插件可以升级");
+    A2PluginRegistryEntry *upgraded = [registry entryForPluginId:@"top.example.htmlpage"];
+    ok(upgraded.networkAllowed == NO,
+       @"新版本不再申请联网权限时，旧的联网同意自动回落为关");
+
+    // entry 声明了但包里没有：完整性校验必须拒装（不是等到打开页面才 404）。
+    NSMutableDictionary *ghost = PluginManifest(@"top.example.htmlghost", @"1.0.0");
+    ghost[@"type"] = @"html";
+    ghost[@"entry"] = @"html/ghost.html";
+    ghost[@"files"] = @[];
+    NSURL *ghostURL = WritePackage(Package(ghost, @{}), @"htmlghost.air2plugin");
+    error = nil;
+    A2PluginInstallResult *ghostResult = [installer installPackageAtURL:ghostURL
+                                                                 source:LocalSource()
+                                                                  error:&error];
+    ok(ghostResult == nil, @"入口页面不在包里的 html 插件被拒装");
+    expectReject(@"html 入口缺失给 E_FILE_SET_MISMATCH", error, @"E_FILE_SET_MISMATCH");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -878,6 +937,7 @@ int main(void) {
         testIntegrityTwoWayStrictness();
         testLaunchChainConfirmGate();
         testSourceValidation();
+        testHTMLPagePackage();
 
         printf("\n---- %d passed, %d failed ----\n", gPass, gFail);
     }

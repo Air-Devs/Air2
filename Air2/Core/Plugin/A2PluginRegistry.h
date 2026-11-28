@@ -135,6 +135,10 @@ FOUNDATION_EXPORT const NSInteger A2PluginRegistryFormatVersion;
 /// 用户开关。
 @property (nonatomic, assign, getter=isEnabled) BOOL enabled;
 
+/// 该插件的内置页面是否允许联网（Step 8）。默认 **NO**；旧表缺这个字段时也读成 NO。
+/// 它只对申请了 `network.http` / `ui.web` 的插件有意义，真正拦截在页面宿主里。
+@property (nonatomic, assign) BOOL networkAllowed;
+
 /// 连续「启动后没走到首帧」的次数（P1 第⑤块：boot marker 累计）。
 /// 启动成功跨过首帧时归零；旧 registry 缺这个字段 ⇒ 读成 0。
 @property (nonatomic, assign) NSInteger failureCount;

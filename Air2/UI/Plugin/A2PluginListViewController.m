@@ -39,6 +39,8 @@
 #import "A2PluginInstaller.h"
 #import "A2PluginLaunchChainConfirm.h"
 #import "A2PluginManifest.h"
+#import "A2PluginNetworkPolicy.h"
+#import "A2PluginPageViewController.h"
 #import "A2PluginPermissionSheet.h"
 #import "A2PluginRegistry.h"
 #import "A2PrimaryButton.h"
@@ -724,6 +726,10 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                                            manifest:manifest
                                       manifestError:manifestError]];
     [self addSection:[self sourceSectionWithEntry:entry]];
+    A2SettingsSection *pageSection = [self pageSectionWithEntry:entry manifest:manifest];
+    if (pageSection) [self addSection:pageSection];
+    A2SettingsSection *networkSection = [self networkSectionWithEntry:entry manifest:manifest];
+    if (networkSection) [self addSection:networkSection];
     for (A2SettingsSection *section in [self permissionSectionsWithManifest:manifest
                                                                 manifestError:manifestError]) {
         [self addSection:section];
@@ -800,6 +806,102 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                                      value:A2PluginDisplayDate(entry.sourceInstalledAt)]];
     return section;
 }
+
+#pragma mark 页面与联网（Step 8）
+
+/// 只有 manifest 真的是 type=html 且 entry 是合法 `html/**.html` 时才画这一行。
+/// 没有页面就不留「点了没反应」的死入口。
+- (nullable A2SettingsSection *)pageSectionWithEntry:(A2PluginRegistryEntry *)entry
+                                            manifest:(nullable A2PluginManifest *)manifest {
+    if (![A2PluginPageViewController manifestHasBuiltinPage:manifest]) return nil;
+
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"插件页面"];
+    section.footerText = @"页面只能读取插件包内 html/ 下的资源；联网还要另外打开下面的开关。";
+
+    A2SettingsRow *row = [[A2SettingsRow alloc] init];
+    row.symbolName = @"doc.text";
+    row.title = @"打开插件页面";
+    row.subtitle = manifest.entry;
+    if (entry.isEnabled) {
+        row.accessory = A2SettingsRowAccessoryDisclosure;
+        __weak typeof(self) weakSelf = self;
+        row.onTap = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self openPluginPageWithManifest:manifest];
+        };
+    } else {
+        // 不留死入口：说明为什么现在不能点。
+        row.subtitle = @"插件已停用，启用后才能打开页面";
+        row.accessory = A2SettingsRowAccessoryNone;
+    }
+    [section addRow:row];
+    return section;
+}
+
+/// 联网开关默认关；只有 manifest 申请了 network.http / ui.web 才显示。
+- (nullable A2SettingsSection *)networkSectionWithEntry:(A2PluginRegistryEntry *)entry
+                                                manifest:(nullable A2PluginManifest *)manifest {
+    if (!manifest || ![A2PluginNetworkPolicy manifestRequestsNetwork:manifest]) return nil;
+
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"插件设置"];
+    section.footerText = @"默认禁止联网。关闭后页面的 http/https 导航与图片、样式等子资源都会被拦截。"
+                         @"权限页里的「当前版本不可用」指插件 JS 的网络 API；本开关只控制这个内置 HTML 页面。";
+
+    A2PluginNetworkPolicy *policy =
+        [[A2PluginNetworkPolicy alloc] initWithRegistry:self.registry];
+    BOOL allowed = [policy isNetworkAllowedForPluginId:entry.pluginId manifest:manifest];
+
+    A2SettingsRow *row = [[A2SettingsRow alloc] init];
+    row.symbolName = @"network";
+    row.title = @"允许联网";
+    row.subtitle = allowed ? @"页面可以访问网络（明文 http 仍受系统策略限制）；关闭后立即生效"
+                           : @"页面只能读取包内 html/ 资源";
+    row.accessory = A2SettingsRowAccessorySwitch;
+    row.on = allowed;
+    row.accessibilityIdentifier = @"plugin.network.allowed";
+    __weak typeof(self) weakSelf = self;
+    row.onToggle = ^(BOOL isOn) {
+        __strong typeof(weakSelf) self = weakSelf;
+        [self applyNetworkAllowed:isOn manifest:manifest];
+    };
+    [section addRow:row];
+    return section;
+}
+
+- (void)applyNetworkAllowed:(BOOL)allowed manifest:(A2PluginManifest *)manifest {
+    A2PluginNetworkPolicy *policy =
+        [[A2PluginNetworkPolicy alloc] initWithRegistry:self.registry];
+    NSError *error = nil;
+    if (![policy updateNetworkAllowed:allowed
+                         forPluginId:self.pluginId
+                            manifest:manifest
+                               error:&error]) {
+        [A2Toast show:(error.localizedDescription ?: @"保存联网开关失败") inView:self.view];
+    }
+    // 与其它开关一致：重画放到下一轮 runloop，避免在开关自己的回调里把行拆掉。
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        [self rebuildSections];
+    });
+}
+
+- (void)openPluginPageWithManifest:(A2PluginManifest *)manifest {
+    NSError *error = nil;
+    NSString *root = [self.installer installedDirectoryForPluginId:self.pluginId error:&error];
+    if (!root) {
+        [A2Toast show:(error.localizedDescription ?: @"读不到插件目录") inView:self.view];
+        return;
+    }
+    A2PluginPageViewController *page =
+        [[A2PluginPageViewController alloc] initWithPluginId:self.pluginId
+                                                    manifest:manifest
+                                               rootDirectory:root
+                                                   installer:self.installer];
+    [self.navigationController pushViewController:page animated:YES];
+}
+
+#pragma mark 操作
 
 - (A2SettingsSection *)actionSectionWithEntry:(A2PluginRegistryEntry *)entry
                                      manifest:(nullable A2PluginManifest *)manifest {

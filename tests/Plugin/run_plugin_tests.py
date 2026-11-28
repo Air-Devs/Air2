@@ -69,6 +69,9 @@ LOG_SRC = os.path.join(UTILS_DIR, "A2Log.m")
 BOOT_GUARD_SRC = os.path.join(PLUGIN_DIR, "A2PluginBootGuard.m")
 # ★P2★ 贡献点深校验 + 注册表。只依赖 A2PluginManifest 的 C 导出（版本比较 / id 判定 / 错误构造）。
 CONTRIBUTION_SRC = os.path.join(PLUGIN_DIR, "A2PluginContribution.m")
+# ★Step 8★ 内置 HTML 页面：联网开关（registry networkAllowed）+ 只读资源解析。
+NETWORK_POLICY_SRC = os.path.join(PLUGIN_DIR, "A2PluginNetworkPolicy.m")
+PAGE_RESOURCE_SRC = os.path.join(PLUGIN_DIR, "A2PluginPageResource.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -95,6 +98,16 @@ TARGETS = [
         "name": "plugin_boot_guard_tests",
         "test": os.path.join(HERE, "plugin_boot_guard_tests.m"),
         "sources": [BOOT_GUARD_SRC, REGISTRY_SRC, MANIFEST_SRC],
+        "libraries": [],
+    },
+    {
+        # Step 8：内置 HTML 页面（manifest entry / 默认禁网 / 路径穿越）。
+        # 放在贡献点用例之前：Step 8 自己必须能独立跑完，不被别的目标的既有失败挡住。
+        # 页面宿主本身依赖 WebKit，不在这里编译；这里只测可以静态判定的三块：
+        # manifest 的 html 入口、registry 的 networkAllowed 持久化、air2plugin 资源解析。
+        "name": "plugin_page_tests",
+        "test": os.path.join(HERE, "plugin_page_tests.m"),
+        "sources": [MANIFEST_SRC, REGISTRY_SRC, NETWORK_POLICY_SRC, PAGE_RESOURCE_SRC, LOG_SRC],
         "libraries": [],
     },
     {

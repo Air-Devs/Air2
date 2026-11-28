@@ -139,7 +139,7 @@
 | Step 5 | `card.badge` 加 target 绑定（兼容旧插件：未指定 = 挂首张卡） | 待做 |
 | Step 6 | 插件卡（`kind=plugin`）可拖拽、可删 | 待做 |
 | Step 7 | 主页 P1/P2：自由布局、每卡设置、多方案入口、iPhone 单列 | 待做 |
-| Step 8（新增） | 插件页面能力：**只做内置 HTML 页面** + 网络总开关 | 规划中（未实现） |
+| Step 8（新增） | 插件页面能力：**只做内置 HTML 页面** + 网络总开关 | ✅ 完成（2026-11-28，见下） |
 
 ### Step 8 插件页面（2026-11-07 阿帅拍板，先入规划、以后再做）
 
@@ -165,6 +165,22 @@
 
 已知代价：一个 WKWebView 约 50~100MB 内存；与 MD3 / 液态玻璃观感不一致，
 因此只建议给「信息展示类」页面用（帮助、统计、图表），不要拿它做设置页。
+
+#### Step 8 落地（2026-11-28）
+
+- manifest 新增 `type: "html"`，`entry` 必须是包内 `html/**.html`（远程 URL、`..`、
+  绝对路径、隐藏文件一律拒装）；`plugin.schema.json` 同步。
+- 页面只通过 `air2plugin://<pluginId>/html/...` 读取本插件目录，scheme handler 只读、
+  拦截路径穿越与跨插件 host，并在每个响应注入 CSP（禁网时 `connect-src 'none'`）。
+- 默认禁网：顶层 http/https 由 `WKNavigationDelegate` 拦，子资源由
+  `WKContentRuleList` 拦；联网要求 manifest 申请 `network.http` / `ui.web`，且用户在
+  插件详情打开「允许联网」（registry `networkAllowed`，默认 NO、按插件独立、立即生效）。
+- 入口：插件详情页只在 `type=html` 且有合法 entry 时显示「打开插件页面」，
+  没有页面不画死入口。
+- 新增文件：`A2PluginPageResource.{h,m}`（只读路径解析）、
+  `A2PluginNetworkPolicy.{h,m}`（联网开关）、`A2PluginPageViewController.{h,m}`
+  （WKWebView 宿主 + 横幅 + scheme handler）；单测 `tests/Plugin/plugin_page_tests.m`。
+- 本次不做：JSCore / `type: js` 运行时、native、远程页面源、JSON 页面模型（v3 `ui.pages`）。
 
 ### 4.2 插件侧后续
 
@@ -302,5 +318,5 @@
 ### 未做（不阻塞 P2 出包，但要在发布说明里写清）
 
 - [ ] 插件 `type:js` / JSCore（P3a）。
-- [ ] 插件内置 HTML 页面 + 网络总开关（Step 8，仅规划）。
+- [x] 插件内置 HTML 页面 + 网络总开关（Step 8，2026-11-28 落地；真机页面交互仍待验收）。
 - [ ] iPhone 单列策略（当前窄屏按列宽公式算 2 列，不是强制 1 列）。

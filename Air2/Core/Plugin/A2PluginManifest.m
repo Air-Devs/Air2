@@ -453,6 +453,18 @@ A2PluginPathVerdict A2PluginInspectPackagePath(NSString *path, NSUInteger maxLen
     return A2PluginPathVerdictOK;
 }
 
+BOOL A2PluginIsValidHTMLEntryPath(NSString *entry) {
+    if (![entry isKindOfClass:NSString.class] || entry.length == 0) return NO;
+    if (A2PluginInspectPackagePath(entry, 255) != A2PluginPathVerdictOK) return NO;
+    // 固定目录 + 固定后缀：不允许把 manifest.json / 任意包内文件当页面源，
+    // 也不允许远程 URL（`://` 已经被路径字符集拒掉，这里只是把口径写清楚）。
+    if (![entry hasPrefix:@"html/"]) return NO;
+    if (![entry hasSuffix:@".html"]) return NO;
+    if ([entry rangeOfString:@"//"].location != NSNotFound) return NO;
+    if ([entry rangeOfString:@"/."].location != NSNotFound) return NO;
+    return entry.length > @"html/.html".length;
+}
+
 /// 包内相对路径的检查，按「哪个环节不通过」返回对应错误码，便于测试与文案分档。
 static A2PluginError A2CheckPackagePath(NSString *path, NSUInteger maxLength) {
     switch (A2PluginInspectPackagePath(path, maxLength)) {
@@ -719,11 +731,13 @@ A2PluginLimits A2PluginDefaultLimits(void) {
         type = A2PluginTypeJSON;
     } else if ([typeString isEqualToString:@"js"]) {
         type = A2PluginTypeJS;
+    } else if ([typeString isEqualToString:@"html"]) {
+        type = A2PluginTypeHTML;
     } else {
         // native 是 P5 的附加字段，不是第三个 type 值：v2 校验器看到它必须拒装
         // 而不是当成已知类型放过（见 PLUGIN-SYSTEM 2.1 的有意失败方向）。
         A2Fail(error, A2PluginErrorTypeUnsupported, @"type",
-               @"type「%@」不受支持：当前只接受 json / js", typeString);
+               @"type「%@」不受支持：当前只接受 json / js / html", typeString);
         return nil;
     }
 
@@ -1005,7 +1019,7 @@ A2PluginLimits A2PluginDefaultLimits(void) {
         }
     }
 
-    // ⑬ entry（js 必填、json 禁止）
+    // ⑬ entry（js / html 必填、json 禁止；html 必须是 html/**.html）
     NSString *entry = nil;
     if (dictionary[@"entry"]) {
         id entryValue = dictionary[@"entry"];
@@ -1022,6 +1036,18 @@ A2PluginLimits A2PluginDefaultLimits(void) {
     }
     if (type == A2PluginTypeJS && !entry) {
         A2Fail(error, A2PluginErrorField, @"entry", @"type 为 js 时必须提供 entry");
+        return nil;
+    }
+    if (type == A2PluginTypeHTML && !entry) {
+        A2Fail(error, A2PluginErrorField, @"entry",
+               @"type 为 html 时必须提供 html/ 下的 .html 页面入口");
+        return nil;
+    }
+    if (type == A2PluginTypeHTML && entry && !A2PluginIsValidHTMLEntryPath(entry)) {
+        // 先让路径安全检查给出 E_PATH；剩下的是「不是 html/ 目录」或「不是 .html」。
+        A2Fail(error, A2PluginErrorField, @"entry",
+               @"entry「%@」不是合法的内置页面入口：必须是包内 html/ 目录下的 .html 文件，"
+               @"不能是远程 URL 或包内其它文件", entry);
         return nil;
     }
     if (type == A2PluginTypeJSON && entry) {
@@ -1314,6 +1340,10 @@ A2PluginLimits A2PluginDefaultLimits(void) {
 - (BOOL)hasPermission:(NSString *)permissionId {
     if (![permissionId isKindOfClass:NSString.class]) return NO;
     return [self.permissions containsObject:permissionId];
+}
+
+- (BOOL)requestsNetworkAccess {
+    return [self hasPermission:@"network.http"] || [self hasPermission:@"ui.web"];
 }
 
 + (NSString *)canonicalPermissionSetForPermissions:(NSArray<NSString *> *)permissions {

@@ -198,6 +198,13 @@ typedef BOOL (^A2PluginLaunchChainGate)(A2PluginManifest *manifest,
 - (nullable A2PluginManifest *)installedManifestForPluginId:(NSString *)pluginId
                                                      error:(NSError **)error;
 
+/// 已安装版本的根目录（`<Plugins>/<pluginId>/<registry.version>`）。
+///
+/// 内置 HTML 页面宿主需要它来读 `html/` 资源；目录布局只在这里拼，View 不自己拼路径。
+/// 目录不存在时返回 nil 并给 `E_IO`（调用方按「插件现在不可用」处理）。
+- (nullable NSString *)installedDirectoryForPluginId:(NSString *)pluginId
+                                               error:(NSError **)error;
+
 /// 写 registry 的 `enabled`（用户开关）。注册表负责原子写，本方法只做两件事：
 /// 改字段、盖 `updatedAt`，写失败时把内存拨回去（失败后 registry 仍是磁盘上的状态）。
 ///

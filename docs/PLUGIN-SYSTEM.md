@@ -68,7 +68,9 @@
 | **JS 插件** | `js` | 上面全部 + 事件回调 + 启动参数 / 文件读写 / 网络 / 页面动作（按权限） | P3a（运行时）/ P3b（页面） |
 | **原生插件** | `native` | 自带 iOS dylib，直连宿主 C 接口 | P5（仅 TrollStore / 越狱，门槛见 ADR-020 修订） |
 
-> 注意：`type` 在 manifest 里只有 `json` / `js` 两个合法值（见 `plugin.schema.json`）。
+> 注意：`type` 在 manifest 里的合法值是 `json` / `js` / `html`（见 `plugin.schema.json`）。
+> `html` 是 Step 8 的**内置静态页面**附加类型：没有插件代码运行时，`entry` 必须是包内
+> `html/**.html`，默认禁网；它不是 v3 `ui.pages` 页面模型，也不代表 JSCore 已实现。
 > `native` 是 P5 才引入的**附加字段**（`native` 对象 + `formatVersion` ≥ 3），
 > 不是 v2 里的第三个枚举值 —— 这样 v2 的校验器看到原生插件会**拒装**而不是**误装**，
 > 属于有意的失败方向。

@@ -14,7 +14,8 @@
 # 清单来源：`grep -rhoE '#import <X/...>' Air2 Natives` 的实际结果（不是猜的）。
 #   Foundation 134 处 / UIKit 73 / Security 8 / UniformTypeIdentifiers 4 /
 #   Network 4 / UserNotifications 1 / SafariServices 1 / QuartzCore 1 /
-#   ImageIO 1 / BackgroundTasks 1 / AVFAudio（属 AVFoundation）/ Metal 18 处。
+#   ImageIO 1 / BackgroundTasks 1 / AVFAudio（属 AVFoundation）/ Metal 18 处 /
+#   WebKit 1 处（Step 8 内置 HTML 页面宿主）。
 #   ★MetalKit 在源码里 0 处引用 ⇒ 不列（避免「为保险起见都加上」的石山）★。
 # 增补规则：链接期报 _OBJC_CLASS_$_<X> / _<sym> 未定义且确属某 framework 时，
 #   才把该 framework 加进 A2_SYSTEM_FRAMEWORKS。
@@ -39,6 +40,7 @@ set(A2_SYSTEM_FRAMEWORKS
     SafariServices
     ImageIO
     BackgroundTasks     # BGTaskScheduler（配对保活）
+    WebKit              # Step 8：内置 HTML 页面（WKWebView / WKURLSchemeHandler）
 )
 
 set(A2_FRAMEWORK_PATHS "")

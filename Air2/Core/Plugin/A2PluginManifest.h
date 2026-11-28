@@ -191,6 +191,11 @@ FOUNDATION_EXPORT NSInteger A2PluginCompareVersions(NSString *a, NSString *b);
 
 #pragma mark - 路径
 
+/// 内置 HTML 页面的入口路径是否合法（Step 8）。
+/// 规则固定为三条：包内相对路径、必须位于 `html/` 目录、必须以 `.html` 结尾。
+/// 远程 URL（`http(s)://`）会先被包内路径规则拒掉，不会走到这里。
+FOUNDATION_EXPORT BOOL A2PluginIsValidHTMLEntryPath(NSString *_Nullable entry);
+
 /// 包内相对路径的判定结果。安装器与 manifest 校验共用这一处规则 ——
 /// 两边各写一套的后果是「zip 放行了、manifest 拒了」这种只有用户才会遇到的怪状态。
 typedef NS_ENUM(NSInteger, A2PluginPathVerdict) {
@@ -270,10 +275,12 @@ FOUNDATION_EXPORT A2PluginLimits A2PluginDefaultLimits(void);
 
 #pragma mark - manifest
 
-/// 包格式版本里 `type` 的两个合法值。`native` 不是 type 值（P5 走 `native` 字段）。
+/// 包格式版本里 `type` 的三个合法值。`native` 不是 type 值（P5 走 `native` 字段）。
+/// `html` 是 Step 8 的内置页面类型：没有插件代码运行时，只承载包内 `html/` 下的静态页面。
 typedef NS_ENUM(NSInteger, A2PluginType) {
     A2PluginTypeJSON = 0,
     A2PluginTypeJS,
+    A2PluginTypeHTML,
 };
 
 /// 解析并校验过的一份 manifest。不可变：构造完就不再改，调用方可以随意传递。
@@ -327,7 +334,8 @@ typedef NS_ENUM(NSInteger, A2PluginType) {
 /// `depends`（已去重）。
 @property (nonatomic, copy, readonly) NSArray<A2PluginDependency *> *dependencies;
 
-/// `type: js` 的入口脚本相对路径；`type: json` 时为 nil。
+/// 入口路径：`type: js` 是入口脚本；`type: html` 是 `html/` 下的 `.html` 页面；
+/// `type: json` 时为 nil（纯声明插件没有入口）。
 @property (nonatomic, copy, readonly, nullable) NSString *entry;
 
 /// 除 manifest.json 外的全部包内文件。
@@ -349,6 +357,10 @@ typedef NS_ENUM(NSInteger, A2PluginType) {
 
 /// 是否申请了某个权限。
 - (BOOL)hasPermission:(NSString *)permissionId;
+
+/// 是否申请了内置页面的联网能力（`network.http` / `ui.web`）。
+/// 这是「作者声明意图」的唯一判据；用户开关与页面拦截都读它，避免两处规则漂移。
+- (BOOL)requestsNetworkAccess;
 
 /// 「权限集」规范串：`id:risk` 按 id 排序后用 `\n` 连接（registry 的 `permissionSet`）。
 - (NSString *)canonicalPermissionSet;

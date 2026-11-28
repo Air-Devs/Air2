@@ -318,6 +318,9 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
     entry.permissionSet = [manifest canonicalPermissionSet];
     entry.grantRevision = existing ? existing.grantRevision + (grantsChanged ? 1 : 0) : 0;
     entry.enabled = existing ? existing.isEnabled : YES;
+    // Step 8：联网同意跟着「申请」走。新装默认关；升级时保留用户选择，但 manifest
+    // 不再申请 network.http / ui.web 就自动回落为关（以后重新申请也不会悄悄复活旧同意）。
+    entry.networkAllowed = existing ? (existing.networkAllowed && manifest.requestsNetworkAccess) : NO;
     entry.installedAt = existing.installedAt.length ? existing.installedAt : A2ISO8601Now();
     entry.updatedAt = A2ISO8601Now();
     [entry noteApprovedHash:packageHash];
@@ -755,6 +758,46 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
 }
 
 #pragma mark 读取已安装 manifest
+
+- (nullable NSString *)installedDirectoryForPluginId:(NSString *)pluginId
+                                               error:(NSError **)error {
+    if (pluginId.length == 0) {
+        if (error) {
+            *error = A2PluginErrorMake(A2PluginErrorField, @"id", @"读取插件目录需要插件 id");
+        }
+        return nil;
+    }
+
+    NSError *loadError = nil;
+    if (![self.registry loadWithError:&loadError]) {
+        if (error) {
+            *error = A2PluginErrorMake(A2PluginErrorIO, nil, @"注册表读不出来：%@",
+                                       loadError.localizedDescription ?: @"未知原因");
+        }
+        return nil;
+    }
+    A2PluginRegistryEntry *entry = [self.registry entryForPluginId:pluginId];
+    if (!entry) {
+        if (error) {
+            *error = A2PluginErrorMake(A2PluginErrorIO, @"id", @"注册表里没有 %@", pluginId);
+        }
+        return nil;
+    }
+
+    NSString *directory =
+        [[self.pluginsDirectory stringByAppendingPathComponent:pluginId]
+            stringByAppendingPathComponent:entry.version];
+    BOOL isDirectory = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:directory isDirectory:&isDirectory] ||
+        !isDirectory) {
+        if (error) {
+            *error = A2PluginErrorMake(A2PluginErrorIO, nil,
+                                       @"插件目录不存在：%@", directory);
+        }
+        return nil;
+    }
+    return directory;
+}
 
 - (nullable A2PluginManifest *)installedManifestForPluginId:(NSString *)pluginId
                                                      error:(NSError **)error {
