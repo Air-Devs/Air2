@@ -148,6 +148,7 @@ BOOL a2jit_debug_hold_before_main(void);
 /// 启动链在建 VM 前 / 建 VM 返回后各打一次 —— 拿不到区**不是错误**
 /// （iOS 26+ 的区由 libjvm 建 VM 时自己发 brk #0x69 取），本接口只如实报数、不拦路。
 + (void)logRegionSnapshot:(NSString *)tag;
++ (void)logJITStateProbe:(NSString *)tag;
 
 /// ★建 VM 之前的唯一闰门（老 Air `JavaLauncher.m` L1384–L1544 原样移植）★
 ///

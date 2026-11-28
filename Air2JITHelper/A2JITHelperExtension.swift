@@ -53,6 +53,21 @@ private enum A2JITHelperWork {
                 return .init(success: true, code: 0, txmPresent: StikJIT.isTXMPresent)
             }
 
+            // ★新进程探针★：installer 跑完主 App 会 kill 本进程再重起一个，然后发这一条
+            //   来证明「JIT 将来用的确实是新进程」。★这行日志就是验收判据★
+            //   （真机 `grep A2-APPEX` 必须看到它，且 pid 与 installer 那个不同）。
+            if request.operation == .ping {
+                NSLog("[A2-APPEX] 新进程 pid=%d（重启后供 JIT 使用；会话已就绪）", getpid())
+                return .init(success: true, code: 50, txmPresent: StikJIT.isTXMPresent,
+                             pid: Int32(getpid()))
+            }
+
+            // ★installer 在【本进程】里跑★（见 A2JITHelperInstallerRunner.h 的为什么）：
+            //   包内四份 JRE 都没有 bin/java，主 App 又只能建一次 JVM，所以借 appex 这个独立进程。
+            if request.operation == .runInstaller {
+                return runInstaller(request)
+            }
+
             guard let pairingData = request.pairingData, !pairingData.isEmpty else {
                 throw NSError(domain: "Air2JITHelper", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "The pairing file was not provided."])
@@ -64,6 +79,24 @@ private enum A2JITHelperWork {
 
             switch request.operation {
             case .prepare:
+                // ★2026-11-13 改口径★ DDI 下载搬到【主进程】做
+                //   （appex 里下载时主 App 拿不到进度；真机表现为干等 75 秒后重试）。
+                //   这里只做缓存统计，方便和主 App 的 [A2-DDI] 日志对照。
+                do {
+                    var count = 0
+                    var bytes = 0
+                    if let en = manager.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
+                        for case let url as URL in en {
+                            if let sz = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                                bytes += sz
+                            }
+                            count += 1
+                        }
+                    }
+                    NSLog("[A2JITHelper] DDI 缓存：%d 个文件 / %d 字节（root=%@）",
+                          count, bytes, root.path)
+                }
+
                 let readiness = StikJIT.prepareDevice(
                     pairingFile: pairingURL, paths: paths, configuration: configuration,
                     progress: { NSLog("[A2JITHelper] prepare: %@", String(describing: $0)) })
@@ -96,12 +129,60 @@ private enum A2JITHelperWork {
                     preparationProgress: { NSLog("[A2JITHelper] prepare: %@", String(describing: $0)) },
                     progress: { NSLog("[A2JITHelper] %@", $0) })
                 return .init(success: true, code: 20, txmPresent: StikJIT.isTXMPresent)
-            case .resetDDI:
+            case .resetDDI, .runInstaller, .ping:
                 preconditionFailure("Handled above")
             }
         } catch {
             return .init(success: false, code: 30, txmPresent: StikJIT.isTXMPresent)
         }
+    }
+
+    /// ★在本 appex 进程内跑 Forge 官方 installer★（JLI_Launch，阻塞到主类 main 结束）。
+    ///
+    /// 调用方：`handle(_:)` 里 `request.operation == .runInstaller` 分支（唯一）。
+    /// 真正的活（预检/抢 stdout/建 VM/读回输出）在 ObjC 侧 `A2JITHelperInstallerRunner.m`，
+    /// 这里只做「载荷 → 调用 → 状态码」的翻译，避免把启动约定写在两处。
+    ///
+    /// 状态码（★与 A2JITHelperBridge.m 的 code→文案表逐条对应★）：
+    ///   40 = installer 已跑完（rc 见 rc 字段；rc != 0 也算「跑完了」）
+    ///   41 = 载荷不全 / 预检失败（jar 不可读、gameHome 不可写、日志建不出来）
+    ///   42 = appex 里 JLI 不可用（libjli 定位不到或 dlopen/dlsym 失败）
+    static func runInstaller(_ request: A2JITHelperRequest) -> A2JITHelperRequest.Response {
+        guard let jar = request.installerJarPath, !jar.isEmpty,
+              let gameHome = request.gameHome, !gameHome.isEmpty,
+              let javaHome = request.javaHome, !javaHome.isEmpty,
+              let mainClass = request.mainClass, !mainClass.isEmpty else {
+            NSLog("[A2-APPEX] runInstaller 载荷不全：jar=%@ gameHome=%@ javaHome=%@ main=%@",
+                  request.installerJarPath ?? "(nil)", request.gameHome ?? "(nil)",
+                  request.javaHome ?? "(nil)", request.mainClass ?? "(nil)")
+            return .init(success: false, code: 41, txmPresent: nil, pid: Int32(getpid()))
+        }
+
+        let tailLines = request.tailLines ?? 200
+        NSLog("[A2-APPEX] runInstaller 开始 pid=%d jar=%@ gameHome=%@ javaHome=%@ main=%@ args=%@",
+              getpid(), jar, gameHome, javaHome, mainClass,
+              (request.programArgs ?? []).joined(separator: " "))
+
+        let result = A2InstallerRunInProcess(javaHome, jar, gameHome, mainClass,
+                                            request.programArgs ?? [],
+                                            UInt(max(0, tailLines)))
+
+        let code: Int
+        switch result.status {
+        case 0:      code = 40   // Finished
+        case 1, 2:   code = 41   // BadArgs / PrecheckFailed
+        default:     code = 42   // JLIUnavailable
+        }
+
+        NSLog("[A2-APPEX] runInstaller 结束 pid=%d status=%d jliRC=%d 输出 %d 行 log=%@",
+              getpid(), result.status, result.jliRC, result.tail.count, result.logPath)
+
+        return .init(success: result.status == 0 && result.jliRC == 0,
+                     code: code, txmPresent: nil,
+                     pid: Int32(getpid()),
+                     rc: result.jliRC,
+                     outputTail: result.tail,
+                     logPath: result.logPath)
     }
 }
 

@@ -20,6 +20,10 @@
 //       否则用户进 StikDebug 一趟回来，120s 预算已经被墙钟吃光了。
 //
 
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#include <sys/proc.h>
+#include <libkern/OSCacheControl.h>
 #import "A2JITEnabler.h"
 
 #import <UIKit/UIKit.h>
@@ -1405,6 +1409,31 @@ static BOOL a2jit_start_preferred_run(A2JITEnablerRun *run,
     a2_log_criterion(@"[A2-JIT-ENABLER] 判据 ready=%d(原因: %@)（ppid=%d）",
                      (int)ok, why ?: @"—", getppid());
     return ok;
+}
+
++ (void)logJITStateProbe:(NSString *)tag {
+    // ★2026-11-13★ 三探针口径统一：ppid / P_TRACED / CS_DEBUGGED 一次全打。
+    //   背景：闸门早期探针报 ready=0，但随后 brk #0x69 握手拿回真指针、
+    //   libjvm 打印 [JIT26] Got JIT mapping … from debugger、累计编译 13s ⇒ 实际 JIT 是开的。
+    //   探针必须一起打才能对上账（老 Air 只打其中一两条，容易误判）。
+    int ppid = 0, traced = 0, dbg = 0;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info;
+    size_t sz = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (sysctl(mib, 4, &info, &sz, NULL, 0) == 0) {
+        ppid = (int)info.kp_eproc.e_ppid;
+        traced = (info.kp_proc.p_flag & P_TRACED) ? 1 : 0;
+    }
+    uint32_t csflags = 0;
+    @try {
+        extern int csops(pid_t, unsigned int, void *, size_t);
+        if (csops(getpid(), 0 /* CS_OPS_STATUS */, &csflags, sizeof(csflags)) == 0) {
+            dbg = (csflags & 0x10000000 /* CS_DEBUGGED */) ? 1 : 0;
+        }
+    } @catch (__unused NSException *e) {}
+    a2_log_criterion(@"[A2-JIT-STATE] tag=%s pid=%d ppid=%d traced=%d cs_debugged=%d",
+                     tag.UTF8String ?: "?", (int)getpid(), ppid, traced, dbg);
 }
 
 + (void)logRegionSnapshot:(NSString *)tag {

@@ -16,7 +16,7 @@
 // ============================================================================
 #import "a2_jli_launch.h"
 #import "a2_log.h"        // 判据行统一出口（J1/J2/J3 默认可见）
-#import "a2_vmloader.h"   // a2_vm_reset_signal_handlers（与 JNI 路径共用同一份复位实现）
+#import "a2_signal_guard.h"   // a2_vm_reset_signal_handlers（与 JNI 路径共用同一份复位实现）
 
 #include <dlfcn.h>
 #include <stdlib.h>

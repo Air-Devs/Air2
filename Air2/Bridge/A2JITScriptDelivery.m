@@ -22,17 +22,24 @@ static NSString *const A2JITScriptDeliveryErrorDomain = @"A2JITScriptDeliveryErr
 @implementation A2JITScriptDelivery
 
 /// 随包脚本路径（探测面宽、返回值窄：找不到就返回 nil，不猜）。
+/// ★文件名有两个来源★：仓库资源叫 Air2JIT69.js，而打包脚本为了 StikDebug 会把它
+/// 同时复制成 UniversalJIT26.js / universal.js。三个名字都认，避免“包里有脚本但
+/// 代码按另一个名字找不到”的假缺失（真机表现：提示没有脚本）。
 + (nullable NSString *)scriptPath {
     NSBundle *b = NSBundle.mainBundle;
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
-    // ① 标准资源查找（collect_resources() 把 Assets/ 下的散落资源平铺进包根）
-    NSString *res = [b pathForResource:@"Air2JIT69" ofType:@"js"];
-    if (res.length) [candidates addObject:res];
-    // ② 包根（不依赖资源注册）
-    [candidates addObject:[b.bundlePath stringByAppendingPathComponent:A2JITScriptFileName]];
-    // ③ Assets/ 子目录布局（若将来改成目录引用）
-    [candidates addObject:[[b.bundlePath stringByAppendingPathComponent:@"Assets"]
-                           stringByAppendingPathComponent:A2JITScriptFileName]];
+    NSArray<NSString *> *names = @[@"Air2JIT69", @"UniversalJIT26", @"universal"];
+    for (NSString *name in names) {
+        // ① 标准资源查找（collect_resources() 把 Assets/ 下的散落资源平铺进包根）
+        NSString *res = [b pathForResource:name ofType:@"js"];
+        if (res.length) [candidates addObject:res];
+        // ② 包根（不依赖资源注册）
+        NSString *file = [name stringByAppendingPathExtension:@"js"];
+        [candidates addObject:[b.bundlePath stringByAppendingPathComponent:file]];
+        // ③ Assets/ 子目录布局（若将来改成目录引用）
+        [candidates addObject:[[b.bundlePath stringByAppendingPathComponent:@"Assets"]
+                               stringByAppendingPathComponent:file]];
+    }
     for (NSString *c in candidates) {
         if ([NSFileManager.defaultManager fileExistsAtPath:c]) {
             return c;
@@ -84,12 +91,23 @@ static NSString *const A2JITScriptDeliveryErrorDomain = @"A2JITScriptDeliveryErr
     // ★照老 Air 的链路★ 再下发一次 Extension：base 里 0x69 只回 legacy 哨兵，
     //   真正的 JIT26PrepareRegionForPatching/0x69 覆盖都在 Extension 里。
     {
-        NSString *extPath = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Air2JIT69Ext.js"];
-        NSData *extData = [NSData dataWithContentsOfFile:extPath];
+        // 同上：仓库名 / 打包别名都认。
+        NSBundle *b = NSBundle.mainBundle;
+        NSArray<NSString *> *extNames = @[@"Air2JIT69Ext", @"UniversalJIT26Extension"];
+        NSString *extPath = nil;
+        for (NSString *name in extNames) {
+            NSString *p = [b.bundlePath stringByAppendingPathComponent:
+                           [name stringByAppendingPathExtension:@"js"]];
+            if ([NSFileManager.defaultManager fileExistsAtPath:p]) {
+                extPath = p;
+                break;
+            }
+        }
+        NSData *extData = extPath.length ? [NSData dataWithContentsOfFile:extPath] : nil;
         if (extData.length > 0) {
             BOOL extOk = a2_jit_send_script_safe((const char *)extData.bytes, (size_t)extData.length);
-            [A2Log log:@"[A2-CHAIN] ① 下发 Extension Air2JIT69Ext.js（%lu B）ok=%d",
-                   (unsigned long)extData.length, (int)extOk];
+            [A2Log log:@"[A2-CHAIN] ① 下发 Extension %@（%lu B）ok=%d",
+                   extPath.lastPathComponent, (unsigned long)extData.length, (int)extOk];
         }
     }
 

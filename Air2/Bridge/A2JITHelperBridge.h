@@ -52,6 +52,11 @@ typedef NS_ENUM(NSInteger, A2JITHelperOperation) {
     A2JITHelperOperationEnable = 1,
     /// 清掉 appex 容器里的 DDI 缓存。
     A2JITHelperOperationResetDDI = 2,
+    /// ★在 appex 进程内跑 Forge 官方 installer★（包内 JRE 没有 bin/java，主 App 又只能建一次 JVM）。
+    /// 请求参数用 `+requestDataForInstallerJarPath:…` 构造；回执带 rc / 输出末 N 行 / appex pid。
+    A2JITHelperOperationRunInstaller = 3,
+    /// ★重启探针★（只回 pid）。`+recycleHelperWithReason:completion:` 在 kill 完旧进程后发这一条。
+    A2JITHelperOperationPing = 4,
 };
 
 /// 错误域。code 见 .m 里 `A2JITHelperError()` 的调用点（1 不可用 / 2 扩展找不到 /
@@ -95,6 +100,33 @@ FOUNDATION_EXPORT NSString *const A2JITHelperResponseTXMPresentKey;
 + (BOOL)startWithRequestData:(NSData *)requestData
                   completion:(void (^)(NSDictionary<NSString *, id> *_Nullable response,
                                        NSError *_Nullable error))completion;
+
+/// ①（installer 专用）写请求：在 appex 进程内跑官方 installer。
+/// 载荷 = jar 绝对路径（同时是 classpath）+ javaHome + gameHome + 主类 + 程序参数 + 回传行数。
+/// 任一必填项为空 ⇒ 返回 nil 并填 error（code 4）。
+/// 调用点：Air2/Core/Addons/A2ModLoaderInstaller.m `-runOfficialInstallerInHelperAtPath:`（唯一）。
++ (nullable NSData *)requestDataForInstallerJarPath:(NSString *)installerJarPath
+                                           javaHome:(NSString *)javaHome
+                                           gameHome:(NSString *)gameHome
+                                          mainClass:(NSString *)mainClass
+                                        programArgs:(nullable NSArray<NSString *> *)programArgs
+                                          tailLines:(NSUInteger)tailLines
+                                              error:(NSError *_Nullable *_Nullable)error;
+
+/// ★杀掉当前跑着的内建 helper 进程（installer 的 JVM 随之销毁）★。
+/// 不重启、不回调：被杀的那条请求会以「被中断」（code 6）走自己的 completion。
+/// 调用点：A2ModLoaderInstaller 的 `-cancel` 与运行超时看门狗（各一次）；`+recycleHelper…` 内部也用它。
++ (void)killActiveHelperProcessesWithReason:(NSString *)reason;
+
+/// ★铁律：installer 装完（成功 / 失败 / 取消）必须换一个干净进程★。
+/// ① kill 掉当前 helper 进程 → ② 等它真死 → ③ 发 `ping` 拉起一个**新**进程并等回执。
+/// completion 只在 ③ 有结果后调用一次；`newPID` = 新进程 pid（= 回执里的 appex pid），
+/// 与 `oldPID` 必然不同（★验收判据★）。installer 进程自己先死掉了（如 System.exit）也算成功。
+/// 调用点：A2ModLoaderInstaller `-recycleHelperThenFinishWithSummary:`（唯一）。
++ (void)recycleHelperWithReason:(NSString *)reason
+                     completion:(void (^)(NSNumber *_Nullable oldPID,
+                                          NSNumber *_Nullable newPID,
+                                          NSError *_Nullable error))completion;
 
 /// ③ 读应答：把 helper 回传的 JSON 解成字典；`success`/`message` 类型不对或载荷为空
 /// ⇒ 返回 nil 并填 error（code 8）。

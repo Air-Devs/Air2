@@ -18,11 +18,8 @@
 NSString *a2_vm_resolve_libjvm(NSString *javaHome);
 
 /// ★[JLI-LAUNCH] 把 App 崩溃兜底装的信号处理器复位为 SIG_DFL★
-/// （SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGPIPE/SIGTRAP）。
-/// 依据：老线 Natives/JavaLauncher.m:2762-2771 在 JLI_Launch 之前显式复位 —— HotSpot 要靠
-/// SIGSEGV 做隐式空指针检查/安全点轮询，被 App 的 handler 占着就会停在 VM 初始化里。
-/// ★两条入口共用本实现★：a2_vm_create（JNI_CreateJavaVM）与 a2_vm_launch_with_jli（libjli）。
-void a2_vm_reset_signal_handlers(void);
+/// 实现与声明已搬到 `Natives/Context/a2_signal_guard.h`（与「温和陷阱守卫」同一模块，
+/// 主 App / helper appex 共用一份）。本头文件不再声明它。
 
 /// dlopen(libjvm, RTLD_NOW|RTLD_LOCAL) → dlsym(JNI_CreateJavaVM) → 版本自适应创建 VM。
 /// options 由调用方（R3）给定；本函数不内建任何参数。

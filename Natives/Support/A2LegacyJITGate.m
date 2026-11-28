@@ -729,8 +729,16 @@ A2LegacyJITGateOutcome A2LegacyJITGateOpen(NSString *_Nullable *_Nullable whyOut
     //   ⇒ EXC_BREAKPOINT/SIGTRAP（ips: BreakGetJITMapping）。
     //   老 Air 可以提前脱离是因为它拿完区就不再要第二发；我们的 JVM 建 VM 时还要。
     //   ⇒ 默认保持 attach；确实要复现老行为时置 A2JITDetachAtGate=YES。
-    BOOL a2GateDetach =
-        [NSUserDefaults.standardUserDefaults boolForKey:@"A2JITDetachAtGate"];
+    // ★2026-11-08 再修正：默认恢复"闸门后脱离"（= 10-31 那版的行为）★
+    //   证据：10-31 的 1.20.1 用同一套 MG/DirectGLES，从 Render thread 到
+    //   "Sound engine started" 只 2 秒（lastlog (1).txt:127450/139288）；
+    //   今天的包 1.16.5/1.20.1 都被拖到 100 秒级 ⇒ 唯一强相关差异是
+    //   "我们让调试器一直挂着"（每页 JIT 都要调试器应答，等于全程序变慢）。
+    //   ⇒ 默认 detach=YES（老行为、跑得快）；要排查建 VM 的第二发 brk 时置
+    //     A2JITDetachAtGate=NO 保持 attach。
+    id a2DetachVal = [NSUserDefaults.standardUserDefaults objectForKey:@"A2JITDetachAtGate"];
+    BOOL a2GateDetach = (a2DetachVal == nil)
+        ? YES : [NSUserDefaults.standardUserDefaults boolForKey:@"A2JITDetachAtGate"];
     if (!a2_jit_set_detach_after_first_br(a2GateDetach)) {
         a2_log_criterion(@"[JIT26] [JIT-NOCRASH] SetDetachAfterFirstBr NOT applied -- "
                          @"continuing in degraded mode");

@@ -18,6 +18,12 @@
 //  ★日志前缀★：所有判据行 `[A2-JIT-BUILTIN]`（真机 grep 这一串即可复盘整条链）。
 //
 
+#include <sys/socket.h>
+#include <dlfcn.h>
+#import "A2JITProgressHUD.h"
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
 #import "A2StikJITProvider.h"
 #import "A2Log.h"
 #include <ifaddrs.h>
@@ -33,6 +39,10 @@
 #import "a2_log.h"
 #import "A2StikJITBridge.h"
 
+// 前置声明（定义在下方；C 需要先声明后使用）
+static void a2jit_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+
+
 /// 端点发现的时间上限（秒）。★上限由这里夹住★：Bonjour 不给结果时不能把
 /// A2JITEnabler 的等待预算（120s）全耗在发现上。
 static const NSTimeInterval kA2StikJITDiscoveryCap = 8.0;
@@ -44,7 +54,7 @@ static BOOL gA2StikJITLoggedNoEndpoint = NO;
 /// 桥的进度日志 → 统一判据出口。★C 函数指针，不许捕获上下文★。
 static void a2stikjit_bridge_log_sink(const char *line) {
     if (line == NULL) return;
-    a2_log_criterion(@"[A2-JIT-BUILTIN] %s", line);
+    a2jit_log(@"[A2-JIT-BUILTIN] %s", line);
 }
 
 #pragma mark - 框架定位 / 加载
@@ -91,6 +101,19 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
 @property (nonatomic, copy) NSString *host;
 @property (nonatomic, assign) uint16_t port;
 @end
+
+// ★a2_log_criterion 不支持 %@★（它是 C 变参，只走 printf 家族）——
+//   真机证据：enableBuiltInJIT 里带 %@ 的那几行直接把进程格式化崩在 CFStringAppendFormat。
+//   这里包一层 ObjC 格式化，再以 %s 交给 C 日志；所有调用点统一走它。
+static void a2jit_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void a2jit_log(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    a2_log_criterion(@"%s", msg.UTF8String ?: "");   // 前缀已由调用点自带，避免重复
+}
+
 @implementation A2StikJITEndpoint
 @end
 
@@ -168,6 +191,80 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
 
 #pragma mark - A2StikJITProvider
 
+
+// ★2026-11-13★ DDI 下载搬到主进程：appex 里下载时主 App 拿不到进度（真机：等 75 秒后重试）。
+//   框架里已经加了 C 入口 a2_ddi_download_start（带 progress 回调），这里直接调它，
+//   进度通过 A2JITProgressHUD 显示给用户。
+typedef void (*A2DDIProgressFn)(double, const char *);
+typedef void (*A2DDIDoneFn)(int32_t);
+typedef void (*A2DDIStartFn)(const char *, A2DDIProgressFn, A2DDIDoneFn);
+typedef int64_t (*A2DDIBytesFn)(const char *);
+
+static dispatch_semaphore_t gA2DDISem = nil;
+static int32_t gA2DDIResult = -99;
+
+static void a2_ddi_progress_cb(double fraction, const char *msg) {
+    NSString *detail = (msg != NULL) ? [NSString stringWithUTF8String:msg] : nil;
+    [[A2JITProgressHUD shared] updateProgress:fraction detail:detail];
+    [A2Log criterion:@"[A2-DDI] %.0f%% %s", fraction * 100, msg ?: ""];
+}
+
+static void a2_ddi_done_cb(int32_t code) {
+    gA2DDIResult = code;
+    if (gA2DDISem != nil) dispatch_semaphore_signal(gA2DDISem);
+}
+
+/// 在主进程内确保 DDI 已下载。返回 0=成功，其它=失败/跳过。
+static int a2_ensure_ddi_inprocess(NSString *rootDir) {
+    // ★2026-11-15★ 用户要求：DDI 下载可以不成功，但目录必须先存在，
+    //   好让他把 StikDebug 下好的 DDI 手动放进去。
+    //   框架真实路径（日志实证）：<root>/StikJIT/DDI/Image.dmg
+    if (rootDir.length) {
+        NSString *ddiDir = [rootDir stringByAppendingPathComponent:@"StikJIT/DDI"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm createDirectoryAtPath:ddiDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *img = [ddiDir stringByAppendingPathComponent:@"Image.dmg"];
+        NSLog(@"[A2-DDI] 目录=%s 已存在=%d 路径: %s", ddiDir.UTF8String,
+              (int)[fm fileExistsAtPath:img], img.UTF8String);
+    }
+    NSString *fw = [[[NSBundle mainBundle] privateFrameworksPath]
+                    stringByAppendingPathComponent:@"StikJIT.framework/StikJIT"];
+    void *h = dlopen(fw.UTF8String, RTLD_NOW);
+    if (h == NULL) {
+        [A2Log criterion:@"[A2-DDI] 框架加载失败：%s", dlerror()];
+        return -1;
+    }
+    A2DDIStartFn start = (A2DDIStartFn)dlsym(h, "a2_ddi_download_start");
+    A2DDIBytesFn bytesFn = (A2DDIBytesFn)dlsym(h, "a2_ddi_cache_bytes");
+    if (start == NULL) {
+        [A2Log criterion:@"[A2-DDI] 框架里没有 a2_ddi_download_start"];
+        return -2;
+    }
+    NSString *root = [rootDir stringByAppendingPathComponent:@"StikJIT"];
+    [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    if (bytesFn != NULL) {
+        int64_t have = bytesFn(root.UTF8String);
+        [A2Log criterion:@"[A2-DDI] 现有缓存 %lld 字节（%@）", (long long)have, root];
+        if (have > 50LL * 1024 * 1024) {
+            [A2Log criterion:@"[A2-DDI] 缓存够大，跳过下载"];
+            return 0;
+        }
+    }
+    gA2DDISem = dispatch_semaphore_create(0);
+    gA2DDIResult = -99;
+    [[A2JITProgressHUD shared] showWithTitle:@"正在准备开发者镜像"];
+    start(root.UTF8String, a2_ddi_progress_cb, a2_ddi_done_cb);
+    long waited = dispatch_semaphore_wait(gA2DDISem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_SEC)));
+    if (waited != 0) {
+        [A2Log criterion:@"[A2-DDI] 等待超时（600 秒）"];
+        [[A2JITProgressHUD shared] hide];
+        return -3;
+    }
+    [A2Log criterion:@"[A2-DDI] 下载结束 code=%d", (int)gA2DDIResult];
+    [[A2JITProgressHUD shared] hide];
+    return (int)gA2DDIResult;
+}
+
 @implementation A2StikJITProvider
 
 + (BOOL)isAvailable {
@@ -222,7 +319,7 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
     NSString *unavailable = [self unavailableReason];
     if (unavailable != nil) {
         if (whyOut) *whyOut = unavailable;
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 不可用：%@", unavailable);
+        a2jit_log(@"[A2-JIT-BUILTIN] 不可用：%s", unavailable.UTF8String ?: "(nil)");
         return NO;
     }
 
@@ -231,12 +328,10 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
     if (pairing.length == 0) {
         NSString *why = @"没有可用的配对文件（先在「运行环境 › JIT」导入 pairingFile.plist / .mobiledevicepairing）";
         if (whyOut) *whyOut = why;
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤1/3 配对文件：%@", why);
+        a2jit_log(@"[A2-JIT-BUILTIN] 步骤1/3 配对文件：%s", why.UTF8String ?: "(nil)");
         return NO;
     }
-    a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤1/3 配对文件就绪：%@（%llu B）",
-                     pairing.lastPathComponent,
-                     (unsigned long long)[[NSFileManager.defaultManager attributesOfItemAtPath:pairing error:NULL] fileSize]);
+    a2jit_log(@"[A2-JIT-BUILTIN] 步骤1/3 配对文件就绪");
 
     // ---- ①b LocalDevVPN 必须先连上（Henge JITSetup.swift:496-504 同口径）----
     //   判据：存在 utun 接口且地址落在 10.7.0.0/16。没连就拉起 localdevvpn://enable?scheme=air2。
@@ -254,7 +349,11 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
             }
         }
         if (list != NULL) freeifaddrs(list);
-        [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN=%s", vpnUp ? @"已连接（utun 10.7/16）" : @"未连接"];
+        if (vpnUp) {
+            [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN=已连接（utun 10.7/16）"];
+        } else {
+            [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN=未连接"];
+        }
         if (!vpnUp) {
             NSURL *vpn = [NSURL URLWithString:@"localdevvpn://enable?scheme=air2"];
             // ★UIKit 只能主线程★：enableBuiltInJIT 是在后台队列被调的，直接 openURL 会崩。
@@ -286,17 +385,25 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
         //   改走 LocalDevVPN 的回环地址；端口退回 iOS 默认的 49152。
         if (!gA2StikJITLoggedNoEndpoint) {
             gA2StikJITLoggedNoEndpoint = YES;
-            a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤2/3 Bonjour 未发现端点 ⇒ 用 LocalDevVPN 隧道地址 10.7.0.1:49152（Bonjour=%@）",
-                             discovery.lastError ?: @"无结果");
+            a2jit_log(@"[A2-JIT-BUILTIN] 步骤2/3 Bonjour 未发现端点 ⇒ 用 LocalDevVPN 隧道地址 10.7.0.1:49152");
         }
     }
     // ★LocalDevVPN 隧道里的"本机"地址 = 10.7.0.1★（Henge JITSetup.swift:496-504：
     //   网段 10.7.0.0/16、VPN 自身 10.7.1.1、被访问设备 10.7.0.1 = StikJIT 默认 device address）。
     // ★主机恒用 LocalDevVPN 的设备地址 10.7.0.1★（用户实测：device 10.7.0.1/32、tunnel 10.7.1.1/32）。
     //   Bonjour 给出的 Zhous-iPhone.local 在 appex 里解析不了，只能借它的**端口**。
+    // ★2026-11-08 用户拍板：定死 LocalDevVPN 隧道地址 10.7.0.1★
+    //   （回环/局域网两条路留作以后再说；Henge/StikDebug 在设备上同样是这条）
     NSString *rsdHost = @"10.7.0.1";
     NSNumber *rsdPort = @((ep != nil) ? ep.port : 49152);
-    a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤2/3 目标端点：%@@%@", rsdHost, rsdPort);
+    a2jit_log(@"[A2-JIT-BUILTIN] 步骤2/3 目标端点已确定（LocalDevVPN 10.7.0.1）");
+
+    // ★主进程内先把 DDI 下好并显示进度★（appex 里下的话主 App 拿不到进度）
+    {
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        int rc = a2_ensure_ddi_inprocess(docs ?: NSTemporaryDirectory());
+        a2jit_log(@"[A2-JIT-BUILTIN] 主进程 DDI 预下载 rc=%d", rc);
+    }
 
     // ---- ②b 先让扩展 prepare：下载/挂载 DDI（Henge JITSetup.swift:315-330 同口径）----
     //   DDI 不准备好，enable 只会 attach 失败。
@@ -319,7 +426,10 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
                 dispatch_semaphore_signal(sem);
             }];
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)));
-            [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤2b DDI 准备：code=%ld %@", (long)prepCode, prepMsg ?: @"(无应答)"];
+            [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤2b DDI 准备：code=%ld", (long)prepCode];
+            if (prepMsg.length > 0) {
+                [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤2b 详情见上一条 appex 日志"];
+            }
             if (prepCode != 10) {
                 if (whyOut) *whyOut = [NSString stringWithFormat:@"开发者镜像未就绪：%@", prepMsg ?: @"超时"];
                 return NO;
@@ -334,7 +444,7 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
     NSString *helperWhy = [A2JITHelperBridge unavailableReason];
     if (helperWhy.length > 0) {
         if (whyOut) *whyOut = helperWhy;
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 扩展不可用：%@", helperWhy);
+        a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 扩展不可用：%s", helperWhy.UTF8String ?: "(nil)");
         return NO;
     }
     NSData *pairingData = [NSData dataWithContentsOfFile:pairing];
@@ -357,20 +467,20 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
     if (req == nil) {
         NSString *why = [NSString stringWithFormat:@"构造请求失败：%@", reqErr.localizedDescription ?: @"—"];
         if (whyOut) *whyOut = why;
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 %@", why);
+        a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 %s", why.UTF8String ?: "(nil)");
         return NO;
     }
-    a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 交给扩展：pid=%d rsd=%@:%u script=%llu B pairing=%llu B",
-                     (int)getpid(), rsdHost.UTF8String, (unsigned)rsdPort.unsignedIntValue,
-                     (unsigned long long)scriptB64.length, (unsigned long long)pairingData.length);
+    a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 交给扩展（pid/端口见上一条）");
 
     __block BOOL helperOK = NO;
+    __block NSInteger helperCode = -1;
     __block NSString *helperMsg = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     BOOL started = [A2JITHelperBridge startWithRequestData:req
                                                 completion:^(NSDictionary<NSString *, id> *resp, NSError *err) {
         if (resp != nil) {
             helperOK = [resp[A2JITHelperResponseSuccessKey] boolValue];
+            helperCode = [resp[A2JITHelperResponseCodeKey] integerValue];
             helperMsg = resp[A2JITHelperResponseMessageKey];
         } else {
             helperMsg = err.localizedDescription;
@@ -379,23 +489,30 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
     }];
     if (!started) {
         if (whyOut) *whyOut = @"扩展请求未被受理（appex 缺失或系统拒绝）";
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 扩展请求未被受理");
+        a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 扩展请求未被受理（start=NO，系统拒绝拉起 appex）");
         return NO;
     }
     long waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW,
                                      (int64_t)(MAX(budget, 5.0) * NSEC_PER_SEC)));
     if (waited != 0) {
         if (whyOut) *whyOut = [NSString stringWithFormat:@"扩展 %.0f 秒内没有应答", MAX(budget, 5.0)];
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 超时：扩展没应答（appex 可能没被拉起）");
+        a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 超时：扩展没应答（等待了 %.0f 秒）", MAX(budget, 5.0));
         return NO;
     }
     if (!helperOK) {
+        // ★把扩展回的原因打成 ASCII 可读★（日志文件对中文会二次编码成乱码，代码/十六进制不会）
+        NSData *msgData = [(helperMsg ?: @"") dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+        NSMutableString *hex = [NSMutableString string];
+        const unsigned char *bp = msgData.bytes;
+        NSUInteger hn = MIN((NSUInteger)48, msgData.length);
+        for (NSUInteger i = 0; i < hn; i++) [hex appendFormat:@"%02x", bp[i]];
+        a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 扩展报告失败 code=%ld len=%lu hex=%s",
+                  (long)helperCode, (unsigned long)msgData.length, hex.UTF8String ?: "");
         NSString *why = [NSString stringWithFormat:@"扩展失败：%@", helperMsg ?: @"(无原因)"];
         if (whyOut) *whyOut = why;
-        a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 %@", why);
         return NO;
     }
-    a2_log_criterion(@"[A2-JIT-BUILTIN] 步骤3/3 扩展报告成功：%@（★进程是否真有 JIT 由 A2LegacyJITGate 复验★）", helperMsg ?: @"—");
+    a2jit_log(@"[A2-JIT-BUILTIN] 步骤3/3 扩展报告成功");
     return YES;
 }
 
@@ -415,6 +532,18 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
         if (whyOut) *whyOut = @"读不到配对文件内容";
         return NO;
     }
+    // ★2026-11-13★ 真正被调用的是 prepareDDIWithBudget（不是 enableBuiltInJITWithBudget）。
+    //   DDI 下载必须在主进程做，否则主 App 拿不到进度，用户只看到"一个…就没了"。
+    {
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        int rc = a2_ensure_ddi_inprocess(docs ?: NSTemporaryDirectory());
+        a2jit_log(@"[A2-JIT-BUILTIN] 主进程 DDI 预下载(2) rc=%d", rc);
+        if (rc != 0 && rc != -1 && rc != -2) {
+            if (whyOut) *whyOut = [NSString stringWithFormat:@"开发者镜像下载失败（rc=%d）", rc];
+            return NO;
+        }
+    }
+
     NSError *reqErr = nil;
     NSData *req = [A2JITHelperBridge requestDataWithOperation:A2JITHelperOperationPrepare
                                                    targetPID:0
@@ -447,7 +576,7 @@ static BOOL a2stikjit_ensure_loaded(NSString *_Nullable *_Nullable whyOut) {
         return NO;
     }
     if (!ok) { if (whyOut) *whyOut = msg ?: @"扩展返回失败"; return NO; }
-    a2_log_criterion(@"[A2-JIT-BUILTIN] DDI 就绪：%@", msg ?: @"—");
+    a2jit_log(@"[A2-JIT-BUILTIN] DDI 就绪");
     return YES;
 }
 

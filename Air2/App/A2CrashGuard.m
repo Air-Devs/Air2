@@ -35,6 +35,10 @@
 #include <stdio.h>
 #include <time.h>
 
+/// SIGTRAP 温和陷阱守卫（实现位置随树不同：Natives/Support/A2JITEnvironment.m
+/// 或 Natives/Context/a2_signal_guard.m；符号名一致，故只前置声明，避免 App 依赖具体实现文件）。
+extern void a2_jit_install_graceful_trap(void);
+
 /// ObjC 未捕获异常处理器（前置声明，install 里要用）
 static void A2HandleException(NSException *exception);
 
@@ -146,7 +150,15 @@ static void A2SignalHandler(int sig) {
     signal(SIGBUS,  A2SignalHandler);
     signal(SIGILL,  A2SignalHandler);
     signal(SIGFPE,  A2SignalHandler);
-    signal(SIGTRAP, A2SignalHandler);
+    // ★SIGTRAP 绝不能交给 A2SignalHandler★
+    //   JIT（StikJIT / 内置 JIT / brk #0x69 / brk #0xf00d）会用 SIGTRAP 做握手；
+    //   这个处理器在非主线程上调用 pthread_exit(NULL)，而 GCD 工作线程不是
+    //   pthread_create 创建的 ⇒ libpthread 直接 bugtrap：
+    //     "pthread_exit() called from a thread not created by pthread_create()"
+    //   真机 ips 已实证（Air2-2026-11-28-213207.ips：enableBuiltInJIT → a2_log →
+    //   A2SignalHandler → pthread_exit → SIGKILL）。
+    //   正确归属：SIGTRAP 交给 a2_signal_guard 的温和陷阱守卫（跳过 brk、x0=0）。
+    a2_jit_install_graceful_trap();
 }
 
 /// ObjC 未捕获异常处理器

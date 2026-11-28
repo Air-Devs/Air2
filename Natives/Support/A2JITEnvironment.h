@@ -141,7 +141,13 @@ BOOL a2_jit_send_script_safe(const char *utf8, size_t len);
 BOOL a2_jit_set_detach_after_first_br(BOOL detach);
 
 /// 温和陷阱守卫：无人服务的 brk 返回 0 并跳过，而不是杀死进程（Henge 同款）
+/// ★实现已搬到 `Natives/Context/a2_signal_guard.m`★（与「建 VM 前复位信号」同一模块，
+/// 主 App 与 helper appex 共用一份）；这里保留声明只为不打断既有的 include 关系。
 void a2_jit_install_graceful_trap(void);
+
+/// 本进程真实持有的 entitlement 子串查询（csops blob；不认 profile 声明）
+BOOL a2_process_has_entitlement(const char *name);
+/// 被温和陷阱守卫吞掉的 brk 次数（★实现同 a2_signal_guard.m★）
 size_t a2_jit_swallowed_trap_count(void);
 
 // ============================================================================

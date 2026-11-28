@@ -138,6 +138,16 @@ static BOOL a2_launch_verbose_enabled(void) {
 // ============================================================================
 static int gA2FallbackCount = 0;
 
+/// ★[A2-RELAUNCH]★ 本次进程是否已经创建过 JVM。
+/// 进程内 JVM 只能建一次：游戏 main 返回后 VM 仍然存在，第二次 JNI_CreateJavaVM
+/// 会返回 JNI_EEXIST（真机表现就是「必须杀启动器才能再开游戏」）。
+/// 本标志只给 App 层做「重启后再启动」判据，不参与启动链分支。
+static volatile int gA2JvmCreated = 0;
+
+int a2_launch_jvm_created(void) {
+    return gA2JvmCreated;
+}
+
 int a2_fallback_gate(const char *reason, const char *loc, const char *details) {
     const char *rs = (reason  && reason[0])  ? reason  : "(未提供)";
     const char *ls = (loc     && loc[0])     ? loc     : "(未提供)";
@@ -481,6 +491,9 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
         // 直到主类 main 结束（老线把「等待首帧」压在这里，遮罩由 Java 侧首帧回调撤）。
         a2_progress_enter(A2StageWaitingFirstFrame);
         int jliRC = 0;
+        // JLI_Launch 内部建 VM；调用前先置位：即使随后失败回退 JNI，本进程也已经
+        // 尝试过 VM 创建，App 层再点启动时按「需要重启」处理，避免第二次建 VM。
+        gA2JvmCreated = 1;
         int lrc = a2_vm_launch_with_jli(input.javaHome, jliArgv, builder.classpath,
                                         builder.mainClass, &jliRC);
         if (lrc == A2JLIRCCalled) {
@@ -551,6 +564,7 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
         a2_log_fatal(@"[RT-P1] R2 建 VM 失败 rc=%d（请求 JNI 版本 0x00010008）", rc);
         return -4;
     }
+    gA2JvmCreated = 1;
     a2_log_f(@"[RT-P1] R2 VM ready: usedVer=0x%08x", (unsigned)usedVer);
 
     // ★2026-10-18★ JNIEnv 是【每线程私有】的：VM 是在专用大栈线程上创建的，那个 env 只对

@@ -36,6 +36,13 @@ struct A2JITHelperRequest: Codable, Sendable {
         /// attach 到 `targetPID` 并跑 JIT 脚本，直到调试器自己 detach（请求会一直挂着）。
         case enable
         case resetDDI
+        /// ★本进程内跑 Forge 官方 installer★（JLI 建 VM → 主类 main → 回 rc + 输出末 N 行）。
+        /// 主 App 侧唯一写点：Air2/Bridge/A2JITHelperBridge.m
+        /// `+requestDataForInstallerJarPath:…`；读点见 A2JITHelperExtension.swift `case .runInstaller`.
+        case runInstaller
+        /// ★重启探针★：只回「我还活着 + 我的 pid」，用来证明 installer 之后 JIT 用的是【新进程】。
+        /// 主 App 侧唯一写点：`+recycleHelperWithReason:completion:`（kill 完紧接着发这一条）。
+        case ping
     }
 
     let operation: Operation
@@ -47,6 +54,21 @@ struct A2JITHelperRequest: Codable, Sendable {
     /// ★LocalDevVPN 回环地址★（默认 127.0.0.1）。Henge 也是走这条：
     ///   RSD 的 Bonjour 名字（Zhous-iPhone.local）在 appex 里连不上，必须用回环。
     let deviceAddress: String?
+
+    // ---- runInstaller 专用字段（其余 operation 一律 nil，缺键即 nil）----
+    /// installer jar 的绝对路径（★同时是 classpath★）。
+    let installerJarPath: String?
+    /// 包内 JRE home（含 lib/jli/libjli.dylib 或 lib/libjli.dylib）。★appex 的 mainBundle 不是 Air2.app★，
+    /// 所以必须由主 App 显式给绝对路径。
+    let javaHome: String?
+    /// 游戏根目录（installer 的 `--installClient` 目标，同时进 user.home/user.dir）。
+    let gameHome: String?
+    /// 要跑的主类（Forge：`net.minecraftforge.installer.ServerInstall`）。
+    let mainClass: String?
+    /// 主类之后的程序参数（Forge：`--installClient <gameHome>`）。
+    let programArgs: [String]?
+    /// 回传多少行输出（缺省 200）。
+    let tailLines: Int?
 
     /// helper appex 回给主 App 的应答（`Response` 是 Henge 的嵌套类型名，这里上提一层，
     /// 字段与 HengeJITMessages.swift:42-47 一一对应）。
@@ -60,5 +82,15 @@ struct A2JITHelperRequest: Codable, Sendable {
         ///   文本由主 App 侧按码映射（A2JITHelperBridge.m 的 code→文案表）。
         let code: Int
         let txmPresent: Bool?
+
+        // ---- 可选附加字段（★缺键即 nil★，老的 prepare/enable/resetDDI 一律不带）----
+        /// ★appex 自己的 pid★：主 App 用它证明「installer 会话」与「重启后的 JIT 会话」是两个进程。
+        var pid: Int32? = nil
+        /// runInstaller：JLI_Launch 的返回码（0 = installer 自己报成功）。
+        var rc: Int32? = nil
+        /// runInstaller：installer stdout/stderr 的末 N 行（主 App 逐行搬进 [A2-FORGE] 日志）。
+        var outputTail: [String]? = nil
+        /// runInstaller：输出全文落点（appex 自己的临时目录，主 App 读不到，仅作日志证据）。
+        var logPath: String? = nil
     }
 }

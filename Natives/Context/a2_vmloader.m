@@ -3,7 +3,7 @@
 // ★ [RT-P1] R2 —— VMLoader（实现）
 // 方案：D:\CTF\_RUNTIME_REWRITE_PLAN.md §3.2
 // ============================================================================
-#import "A2JITEnvironment.h"   // a2_jit_install_graceful_trap
+#import "a2_signal_guard.h"   // a2_vm_reset_signal_handlers / a2_jit_install_graceful_trap
 #import "a2_vmloader.h"
 #import "a2_log.h"        // [A2JVM] R4/R5 与心跳行（单一日志出口）
 
@@ -58,23 +58,9 @@ static void *a2_vm_heartbeat(void *ctx) {
 }
 
 
-/// ★建 VM 前必须把崩溃兜底装的信号处理器复位★
-/// 依据:老线 Natives/JavaLauncher.m:2762-2771 在 JLI_Launch 之前显式
-///   signal(SIGSEGV/SIGPIPE/SIGILL/SIGFPE, SIG_DFL) —— HotSpot 要靠
-///   SIGSEGV(隐式空指针检查/安全点轮询)自己接管;若被 App 的 handler 占着,
-///   VM 初始化会停在原地(JNI_CreateJavaVM 不返回,死因与真机现象一致)。
-void a2_vm_reset_signal_handlers(void) {
-    signal(SIGSEGV, SIG_DFL);
-    signal(SIGBUS,  SIG_DFL);
-    signal(SIGILL,  SIG_DFL);
-    signal(SIGFPE,  SIG_DFL);
-    signal(SIGPIPE, SIG_DFL);
-    // ★SIGTRAP 不设 DFL★：调试器不在岗时，libjvm 的 BreakGetJITMapping(brk #0x69)
-    //   会变成一发没人接的陷阱 ⇒ 进程直接死（ips: EXC_BREAKPOINT）。
-    //   改由温和陷阱守卫接管：跳过 brk 并把 x0 置 0（Henge henge_trap_handler 同款）。
-    a2_jit_install_graceful_trap();
-    a2_log_f(@"[A2JVM] 信号处理器已复位 SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGPIPE/SIGTRAP -> SIG_DFL（JVM 要自己接管）");
-}
+/// ★建 VM 前必须把崩溃兜底装的信号处理器复位★ —— 实现已搬到
+/// Natives/Context/a2_signal_guard.m（与「温和陷阱守卫」同一模块，主 App 与
+/// helper appex 共用一份，见 a2_signal_guard.h 的说明）。这里不再重复实现。
 
 
 // ============================================================================

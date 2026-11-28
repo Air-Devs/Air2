@@ -92,4 +92,9 @@ int a2_fallback_gate(const char *reason, const char *loc, const char *details);
 /// ★ 主类之后出现的 `-jar` 不是 JLI 选项（是传给主类的程序参数）⇒ 归 R3 程序参数，不再是 jarMode。
 int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput input);
 
+/// 本次进程是否已经创建过 JVM（或已经尝试由 JLI 建 VM）。
+/// ★进程内 JVM 只能建一次★：游戏退出后 JVM 仍在，第二次启动必须先重启 App。
+/// 调用点：Air2/App/A2LauncherRelaunch（点「启动游戏」前的唯一判据）。
+int a2_launch_jvm_created(void);
+
 #endif /* A2_LAUNCH_H */

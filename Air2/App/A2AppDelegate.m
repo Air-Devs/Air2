@@ -154,6 +154,18 @@ didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id> *
                                                      queue:[NSOperationQueue mainQueue]
                                                 usingBlock:^(NSNotification *note) {
         (void)note;
+        // ★内建 StikJIT 时不需要音频保活★
+        //   保活的目的是"让进程在后台继续轮询等待外部工具（StikDebug）给 JIT"。
+        //   走内建 StikJIT 时 JIT 由进程内引擎直接开，不依赖后台等待，
+        //   再挂静音音频保活只会白占音频会话（还会抢走游戏的声音通道）。
+        // 判定必须读偏好（"a2jit.preferredSource" = builtin/stikdebug/auto），
+        // 不能用 NSClassFromString：Swift 桥的运行时类名带模块前缀，取不到会是 nil，
+        // 结果就是"选了内建仍然挂保活"（真机 lastlog-38 证据）。
+        NSString *jitPref = [NSUserDefaults.standardUserDefaults stringForKey:@"a2jit.preferredSource"];
+        if ([jitPref isEqualToString:@"builtin"]) {
+            [A2Log criterion:@"[A2-PAIRPIN] 等 JIT ⇒ 内建 JIT 路径，跳过保活"];
+            return;
+        }
         [A2Log criterion:@"[A2-PAIRPIN] 等 JIT ⇒ 保活开（静音音频 + 后台继续任务）"];
         A2PairingKeepAliveStart(@"正在等待 JIT…");
     }];

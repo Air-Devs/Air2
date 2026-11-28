@@ -1034,54 +1034,36 @@ static int gA2JITEnsureKickInflight = 0;
 
 
 // ============================================================================
-// ★温和陷阱守卫（移植自 Henge henge-ios-jit.c:henge_trap_handler）★
+// ★温和陷阱守卫已搬走★
 // ----------------------------------------------------------------------------
-// 为什么需要它：建 VM 前我们把 SIGTRAP 复位成 SIG_DFL（HotSpot 要自己接管那几个
-// 崩溃信号），于是调试器一旦不在岗，libjvm 的 BreakGetJITMapping(brk #0x69)
-// 就是一发没人接的陷阱 ⇒ 进程直接死（真机 ips: EXC_BREAKPOINT / SIGTRAP）。
-//
-// Henge 的解法：装一个 SA_SIGINFO 处理器，只认「pc 上确实是 brk 指令」的情形，
-// 把 pc 跨过这条指令并把 x0 写 0（等价于"要区失败"），进程继续跑；其余陷阱
-// 原样交回上一个处理器并重新抛出，绝不吞真断点。
-static struct sigaction gA2GracefulTrapPrev;
-static volatile sig_atomic_t gA2GracefulTrapSwallowed = 0;
+// 原实现（gA2GracefulTrapPrev / a2_graceful_trap_handler / a2_jit_install_graceful_trap /
+// a2_jit_swallowed_trap_count）现在住在 `Natives/Context/a2_signal_guard.m`：
+//   · 它与「建 VM 前复位崩溃信号」是同一件事，原来是跨模块调用
+//     （a2_vmloader.m → 本文件），导致任何只想「建个 VM」的代码都被迫链进整个 JIT
+//     环境模块（本文件依赖 UIKit / 使能器 / remotexpc）——helper appex 因此链不起来；
+//   · 搬走后主 App 与 appex **共用同一份实现**，行为逐字未改（信号集合、brk 编码判定、
+//     x0/pc 改写、prev 回抛全部照旧）。
+// 需要它请 #import "a2_signal_guard.h"。
+// ============================================================================
 
-static void a2_graceful_trap_handler(int sig, siginfo_t *info, void *ctx) {
-    (void)info;
-    ucontext_t *uc = (ucontext_t *)ctx;
-    if (uc != NULL) {
-        uint32_t *pc = (uint32_t *)uc->uc_mcontext->__ss.__pc;
-        uint32_t insn = (pc != NULL) ? *pc : 0;
-        // arm64: brk #imm16 编码 0xD4200000 | (imm16 << 5)
-        if ((insn & 0xFFE0001Fu) == 0xD4200000u) {
-            uc->uc_mcontext->__ss.__x[0] = 0;          // 要区失败
-            uc->uc_mcontext->__ss.__pc += 4;           // 跳过 brk 本身
-            gA2GracefulTrapSwallowed++;
-            return;
-        }
+/// 通用 entitlement 查询（本进程真实持有的，不认 profile 里声明）。
+/// 实现：csops(CS_OPS_ENTITLEMENTS_BLOB) 读 blob 后做子串查找。
+/// 为什么要它：SecTaskCreateFromSelf 那条路在未显式链接 Security 时会静默失败
+/// （真机：profile 里明明有 increased-memory-limit=1，我们却读到 NO）。
+BOOL a2_process_has_entitlement(const char *name) {
+    if (name == NULL || name[0] == ' ') return NO;
+    extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+    const unsigned int kBlob = 7;
+    size_t need = 0;
+    csops(getpid(), kBlob, NULL, 0);
+    if (need == 0 || need > 1024 * 1024) need = 64 * 1024;
+    void *buf = calloc(1, need);
+    if (buf == NULL) return NO;
+    size_t got = need;
+    BOOL found = NO;
+    if (csops(getpid(), kBlob, buf, got) == 0) {
+        found = (memmem(buf, got, name, strlen(name)) != NULL);
     }
-    struct sigaction prev = gA2GracefulTrapPrev;
-    if (prev.sa_handler != NULL || prev.sa_sigaction != NULL) {
-        sigaction(sig, &prev, NULL);
-    } else {
-        signal(sig, SIG_DFL);
-    }
-    raise(sig);
-}
-
-void a2_jit_install_graceful_trap(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sa.sa_sigaction = a2_graceful_trap_handler;
-    sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGTRAP, &sa, &gA2GracefulTrapPrev) != 0) {
-        a2_jit_log("[A2JIT] 温和陷阱守卫安装失败: %s", strerror(errno));
-    } else {
-        a2_jit_log("[A2JIT] 温和陷阱守卫已安装（无人接的 brk ⇒ x0=0 并跳过，进程不死）");
-    }
-}
-
-size_t a2_jit_swallowed_trap_count(void) {
-    return (size_t)gA2GracefulTrapSwallowed;
+    free(buf);
+    return found;
 }

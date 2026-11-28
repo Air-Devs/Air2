@@ -126,6 +126,48 @@ A2_STIKJIT_MODULES="${FW_PARENT_DIR}/StikJIT.framework/Modules"
     echo "build-appex.sh: 框架缺 Modules/StikJIT.swiftmodule（需用源码构建的框架）" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
+# ②b ★installer 要的 ObjC 侧★（appex 进程内建 VM 跑 Forge 官方 installer）
+#   包内四份 JRE 都没有 bin/java，主 App 又只能建一次 JVM ⇒ installer 只能在**本 appex
+#   进程**里 JLI 建 VM 跑（决策见 DECISION-forge-installer-via-appex.md）。
+#   这里把仓库现成的那条链编进 appex，★不复制一份 launcher★：
+#     Natives/Context/a2_jli_entry.m   —— argv 组装（纯逻辑，已有单测）
+#     Natives/Context/a2_jli_launch.m  —— dlopen(libjli) + JLI_Launch
+#     Natives/Context/a2_signal_guard.m —— 复位崩溃信号 + 温和陷阱守卫（HotSpot 要 SIGSEGV / brk 守卫）
+#     Natives/Support/a2_log.m         —— 判据行（落 stderr ⇒ 一起进 installer 输出）
+#     Air2JITHelper/A2JITHelperInstallerRunner.m —— 预检 + 抢 stdout + 调上面的入口
+#   Swift 侧通过 -import-objc-header 看到 A2InstallerRunInProcess()。
+# ---------------------------------------------------------------------------
+OBJC_NATIVES="${REPO_ROOT}/Natives"
+OBJC_SRCS=(
+    "${OBJC_NATIVES}/Context/a2_jli_entry.m"
+    "${OBJC_NATIVES}/Context/a2_jli_launch.m"
+    "${OBJC_NATIVES}/Context/a2_signal_guard.m"
+    "${OBJC_NATIVES}/Support/a2_log.m"
+    "${SRC_DIR}/A2JITHelperInstallerRunner.m"
+)
+BRIDGING_HEADER="${SRC_DIR}/A2JITHelperInstallerRunner.h"
+for f in "${OBJC_SRCS[@]}" "${BRIDGING_HEADER}"; do
+    [ -f "${f}" ] || { echo "build-appex.sh: 缺少 ${f}" >&2; exit 1; }
+done
+CLANG=$(xcrun --sdk iphoneos -f clang 2>/dev/null || true)
+[ -n "${CLANG}" ] && [ -x "${CLANG}" ] || CLANG=clang
+echo "[build-appex] clang      = ${CLANG}"
+
+OBJC_OBJS=()
+for src in "${OBJC_SRCS[@]}"; do
+    obj="${WORK}/$(basename "${src%.m}").o"
+    # ★-fobjc-arc 与主 App 一致★（cmake 里 OBJC 语言统一 -fobjc-arc，混用会重复释放）
+    # ★-fapplication-extension 与 -application-extension 等价★：扩展里禁用的 API 直接编译报错
+    "${CLANG}" -c -O2 -fobjc-arc -fapplication-extension \
+        -target "${TRIPLET}" -isysroot "${SDK}" \
+        -I "${OBJC_NATIVES}" -I "${OBJC_NATIVES}/Context" -I "${OBJC_NATIVES}/Support" \
+        -I "${SRC_DIR}" \
+        "${src}" -o "${obj}"
+    OBJC_OBJS+=("${obj}")
+    echo "[build-appex] compiled $(basename "${src}")"
+done
+
+# ---------------------------------------------------------------------------
 # ③ 编译 + 链接 appex 可执行
 #    · -parse-as-library：不生成 main（入口由 -e _NSExtensionMain 指定，
 #      iOS 的 appex 就是这么起的；_NSExtensionMain 由 Foundation 导出）
@@ -137,6 +179,7 @@ A2_STIKJIT_MODULES="${FW_PARENT_DIR}/StikJIT.framework/Modules"
 "${SWIFTC}" -O -parse-as-library -application-extension \
     -module-name "${HELPER_NAME}" \
     -target "${TRIPLET}" -sdk "${SDK}" \
+    -import-objc-header "${BRIDGING_HEADER}" \
     -I "${A2_STIKJIT_MODULES}" \
     -F "${FW_PARENT_DIR}" -framework StikJIT \
     -Xlinker -e -Xlinker _NSExtensionMain \
@@ -144,6 +187,7 @@ A2_STIKJIT_MODULES="${FW_PARENT_DIR}/StikJIT.framework/Modules"
     -L "${SDK}/usr/lib/swift" -L "${SWIFT_TC_LIB}" \
     "${SRC_DIR}/A2JITHelperMessages.swift" \
     "${SRC_DIR}/A2JITHelperExtension.swift" \
+    "${OBJC_OBJS[@]}" \
     -o "${WORK}/${HELPER_NAME}"
 
 # ---------------------------------------------------------------------------
@@ -193,6 +237,14 @@ fi
 echo
 echo "---- IPC key 是否真的编进了二进制 ----"
 strings -a "${BIN}" | grep -E '^henge-jit-(request|response)$' | sort -u
+echo
+echo "---- ★installer 入口是否真的链进了 appex★（缺了说明 ②b 没编进去）----"
+if nm -m "${BIN}" | grep -qE '\(__TEXT,__text\) (external )?_A2InstallerRunInProcess'; then
+    echo "A2InstallerRunInProcess = 已链接"
+else
+    echo "!! 找不到 A2InstallerRunInProcess：appex 里跑不了 installer" >&2; exit 1
+fi
+strings -a "${BIN}" | grep -E '^(runInstaller|A2-FORGE|A2-APPEX)' | sort -u | head -6
 echo
 echo "---- Info.plist 关键段 ----"
 plutil -extract CFBundleIdentifier raw "${APPEX_OUT}/Info.plist"
