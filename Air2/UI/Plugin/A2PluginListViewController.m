@@ -43,6 +43,8 @@
 #import "A2PluginPageViewController.h"
 #import "A2PluginPermissionSheet.h"
 #import "A2PluginRegistry.h"
+#import "A2PluginUpdateListViewController.h"
+#import "A2PluginUpdateService.h"
 #import "A2PrimaryButton.h"
 #import "A2SettingsRow.h"
 #import "A2SettingsSection.h"
@@ -50,6 +52,11 @@
 #import "A2Toast.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+/// 更新源联网总开关：默认 **NO**（`boolForKey:` 缺省即 NO，不写默认值）。
+static NSString *const kA2PluginUpdateNetworkEnabledKey = @"A2PluginUpdateNetworkEnabled";
+/// 用户显式填写的 HTTPS 清单地址；未设置时检查更新只会提示。
+static NSString *const kA2PluginUpdateSourceURLKey = @"A2PluginUpdateSourceURL";
 
 #pragma mark - 展示用的纯函数
 
@@ -343,7 +350,163 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
         [listSection addRow:[self rowForEntry:entry manifest:manifest]];
     }
     [self addSection:listSection];
+    [self addSection:[self updateSection]];
     [self addSection:[self importSection]];
+}
+
+#pragma mark 更新源
+
+- (A2PluginUpdateService *)updateService {
+    A2PluginUpdateService *service =
+        [[A2PluginUpdateService alloc] initWithRegistry:self.registry
+                                              installer:self.installer];
+    service.networkEnabled =
+        [NSUserDefaults.standardUserDefaults boolForKey:kA2PluginUpdateNetworkEnabledKey];
+    NSString *urlString = [NSUserDefaults.standardUserDefaults stringForKey:kA2PluginUpdateSourceURLKey];
+    NSError *urlError = nil;
+    service.sourceURL = [A2PluginUpdateService validatedSourceURLFromString:urlString
+                                                                     error:&urlError];
+    return service;
+}
+
+- (A2SettingsSection *)updateSection {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL networkEnabled = [defaults boolForKey:kA2PluginUpdateNetworkEnabledKey];
+    NSString *urlString = [defaults stringForKey:kA2PluginUpdateSourceURLKey];
+    NSError *urlError = nil;
+    NSURL *sourceURL = [A2PluginUpdateService validatedSourceURLFromString:urlString
+                                                                     error:&urlError];
+
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"更新"];
+    section.footerText = @"默认关闭。更新源只接受 HTTPS 清单，下载必须与清单同 host，并通过字节数与 SHA-256 校验；"
+                         @"不做远程页面、不在后台自动检查。";
+
+    A2SettingsRow *networkRow = [[A2SettingsRow alloc] init];
+    networkRow.symbolName = @"network";
+    networkRow.title = @"允许联网检查插件更新";
+    networkRow.subtitle = networkEnabled ? @"已开启：只有点「检查更新」时才会访问更新源"
+                                         : @"默认关闭，不发起任何网络请求";
+    networkRow.accessory = A2SettingsRowAccessorySwitch;
+    networkRow.on = networkEnabled;
+    __weak typeof(self) weakSelf = self;
+    networkRow.onToggle = ^(BOOL isOn) {
+        [NSUserDefaults.standardUserDefaults setBool:isOn
+                                              forKey:kA2PluginUpdateNetworkEnabledKey];
+        [A2Log criterion:@"[A2-PLUGIN-UPDATE] 联网检查更新 %@", isOn ? @"已开启" : @"已关闭"];
+        __strong typeof(weakSelf) self = weakSelf;
+        [self reload];
+    };
+    [section addRow:networkRow];
+
+    A2SettingsRow *sourceRow = [[A2SettingsRow alloc] init];
+    sourceRow.symbolName = @"link";
+    sourceRow.title = @"更新源";
+    sourceRow.subtitle = sourceURL.absoluteString.length ? sourceURL.absoluteString
+                                                          : @"未设置（只接受 HTTPS 清单地址）";
+    sourceRow.accessory = A2SettingsRowAccessoryDisclosure;
+    sourceRow.onTap = ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        [self editUpdateSource];
+    };
+    [section addRow:sourceRow];
+
+    A2SettingsRow *checkRow = [[A2SettingsRow alloc] init];
+    checkRow.symbolName = @"arrow.triangle.2.circlepath";
+    checkRow.title = @"检查更新";
+    if (!networkEnabled) {
+        checkRow.subtitle = @"先打开上面的联网开关";
+        checkRow.enabled = NO;
+    } else if (sourceURL == nil) {
+        checkRow.subtitle = @"先填写 HTTPS 更新源";
+        checkRow.enabled = NO;
+    } else {
+        checkRow.subtitle = @"拉取清单并与已装版本比较";
+        checkRow.accessory = A2SettingsRowAccessoryDisclosure;
+        checkRow.onTap = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self checkForPluginUpdates];
+        };
+    }
+    [section addRow:checkRow];
+    return section;
+}
+
+- (void)editUpdateSource {
+    NSString *current = [NSUserDefaults.standardUserDefaults stringForKey:kA2PluginUpdateSourceURLKey];
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"更新源"
+                                            message:@"填写 HTTPS 清单地址（JSON）。只接受带路径、同 host 下载的地址；插件包不会从远程页面直接执行。"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.placeholder = @"https://example.com/plugins/updates.json";
+        textField.text = current;
+        textField.keyboardType = UIKeyboardTypeURL;
+        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSString *value = alert.textFields.firstObject.text ?: @"";
+        NSError *validationError = nil;
+        NSURL *url = [A2PluginUpdateService validatedSourceURLFromString:value
+                                                                   error:&validationError];
+        if (url == nil) {
+            [A2Toast show:(validationError.localizedDescription ?: @"更新源不合法")
+                   inView:self.view];
+            return;
+        }
+        [NSUserDefaults.standardUserDefaults setObject:url.absoluteString
+                                                forKey:kA2PluginUpdateSourceURLKey];
+        [A2Log criterion:@"[A2-PLUGIN-UPDATE] 更新源已保存：%@", url.host ?: @"?"];
+        [self reload];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)checkForPluginUpdates {
+    A2PluginUpdateService *service = [self updateService];
+    if (!service.networkEnabled) {
+        [A2Toast show:@"先打开「允许联网检查插件更新」" inView:self.view];
+        return;
+    }
+    if (service.sourceURL == nil) {
+        [A2Toast show:@"先填写 HTTPS 更新源" inView:self.view];
+        return;
+    }
+    [A2Toast show:@"正在检查更新…" inView:self.view];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError *checkError = nil;
+        NSArray<A2PluginUpdateItem *> *updates = [service checkForUpdatesWithError:&checkError];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            if (updates == nil) {
+                [A2Toast show:[NSString stringWithFormat:@"检查更新失败：%@",
+                               checkError.localizedDescription ?: @"未知原因"]
+                       inView:self.view];
+                return;
+            }
+            if (updates.count == 0) {
+                [A2Toast show:@"已是最新版本" inView:self.view];
+                return;
+            }
+            A2PluginUpdateListViewController *list =
+                [[A2PluginUpdateListViewController alloc] initWithItems:updates
+                                                               registry:self.registry
+                                                              installer:self.installer
+                                                                service:service];
+            [self.navigationController pushViewController:list animated:YES];
+        });
+    });
 }
 
 - (A2SettingsSection *)registryErrorSection:(NSError *)error {

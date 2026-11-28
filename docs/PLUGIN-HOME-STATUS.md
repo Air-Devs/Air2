@@ -333,9 +333,15 @@
     `Plugins/plugin-settings.json`（宿主所有，不进插件目录），按 `(pluginId, id)` 隔离、
     单插件 64 键、整表 64 KB、原子写、损坏不覆写；`switch.toggle` 可点且持久化；
     插件通过 `air2.settings.get(key)` 只读读取。禁用插件时分区随贡献点消失，重新启用恢复。
+  - **插件更新源（最小可用）**：设置 › 插件新增「允许联网检查插件更新」（默认关）、
+    HTTPS 更新源、检查更新、可用更新列表。清单只提供 id / 版本 / 同 host 下载直链 /
+    SHA-256 / 字节数；下载后先校验再交现有安装器，失败保留旧版本。详见
+    `docs/PLUGIN-UPDATE.md`。不做远程页面、不做签名（ADR-024 已取消签名信任根）。
   - 单测 `plugin_runtime_tests`：139 PASS / 0 FAIL；`plugin_settings_tests`：
     35 PASS / 0 FAIL（含死循环、entry 死循环、超时后恢复、Manager 隔离、权限拒绝、
-    上限、禁止项、toast、设置读取）。全量 `tests/Plugin`：
-    742 PASS / 2 FAIL，2 条为 `plugin_contribution_tests` 预存在的 token 排序 / 归属失败。
+    上限、禁止项、toast、设置读取）；更新源用例并入 `plugin_installer_tests`
+    （165 PASS / 0 FAIL，覆盖清单校验 / 默认断网 / 哈希 / 大小 / 清单包不一致 /
+    回滚 / 幂等）。全量 `tests/Plugin`：781 PASS / 2 FAIL，2 条为
+    `plugin_contribution_tests` 预存在的 token 排序 / 归属失败。
 - [x] 插件内置 HTML 页面 + 网络总开关（Step 8，2026-11-28 落地；真机页面交互仍待验收）。
 - [ ] iPhone 单列策略（当前窄屏按列宽公式算 2 列，不是强制 1 列）。

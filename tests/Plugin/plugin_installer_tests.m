@@ -26,6 +26,7 @@
 #import "A2PluginLaunchChainRisk.h"
 #import "A2PluginManifest.h"
 #import "A2PluginRegistry.h"
+#import "A2PluginUpdateService.h"
 
 static int gPass = 0;
 static int gFail = 0;
@@ -924,6 +925,292 @@ static void testHTMLPagePackage(void) {
     expectReject(@"html 入口缺失给 E_FILE_SET_MISMATCH", error, @"E_FILE_SET_MISMATCH");
 }
 
+#pragma mark - 用例：更新源（P3b 最小可用）
+
+static NSURL *UpdateSourceURL(void) {
+    return [NSURL URLWithString:@"https://updates.example.com/plugins/updates.json"];
+}
+
+static NSData *UpdateCatalogData(NSArray<NSDictionary *> *plugins) {
+    return [NSJSONSerialization dataWithJSONObject:@{
+        @"schemaVersion": @1,
+        @"plugins": plugins ?: @[],
+    } options:NSJSONWritingSortedKeys error:NULL];
+}
+
+static NSDictionary *UpdateCatalogItem(NSString *pluginId,
+                                        NSString *version,
+                                        NSData *package,
+                                        NSString *hashOverride,
+                                        NSNumber *sizeOverride) {
+    return @{
+        @"id": pluginId,
+        @"version": version,
+        @"downloadURL": [NSString stringWithFormat:@"https://updates.example.com/plugins/%@-%@.air2plugin",
+                         pluginId, version],
+        @"sha256": hashOverride ?: SHA256Hex(package),
+        @"size": sizeOverride ?: @(package.length),
+        @"notes": @"测试更新",
+    };
+}
+
+static A2PluginInstaller *UpdateInstaller(NSString *pluginsDirectory,
+                                          A2PluginRegistry **outRegistry) {
+    return MakeInstaller(pluginsDirectory, outRegistry);
+}
+
+static void testUpdateCatalogValidation(void) {
+    printf("\n--- 更新清单：HTTPS / 同 host / 哈希 / 大小 / 重复 id ---\n");
+    NSData *package = UTF8(@"not-a-real-package");
+    NSDictionary *validItem = UpdateCatalogItem(@"top.example.update", @"1.1.0", package, nil, nil);
+    NSError *error = nil;
+    A2PluginUpdateCatalog *catalog =
+        [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[validItem])
+                                     sourceURL:UpdateSourceURL()
+                                         error:&error];
+    ok(catalog != nil, @"合法更新清单可以解析");
+    eqInt((NSInteger)catalog.items.count, 1, @"清单条目数正确");
+    ok([catalog.items.firstObject.pluginId isEqualToString:@"top.example.update"],
+       @"条目 id 保留");
+
+    error = nil;
+    NSURL *httpSource = [NSURL URLWithString:@"http://updates.example.com/plugins/updates.json"];
+    catalog = [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[validItem])
+                                           sourceURL:httpSource
+                                               error:&error];
+    ok(catalog == nil, @"HTTP 更新源被拒");
+
+    NSMutableDictionary *badHost = [validItem mutableCopy];
+    badHost[@"downloadURL"] = @"https://evil.example.net/p.air2plugin";
+    error = nil;
+    catalog = [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[badHost])
+                                           sourceURL:UpdateSourceURL()
+                                               error:&error];
+    ok(catalog == nil, @"下载 URL 跨 host 被拒");
+
+    NSMutableDictionary *badHash = [validItem mutableCopy];
+    badHash[@"sha256"] = @"deadbeef";
+    error = nil;
+    catalog = [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[badHash])
+                                           sourceURL:UpdateSourceURL()
+                                               error:&error];
+    ok(catalog == nil, @"短 SHA-256 被拒");
+
+    NSMutableDictionary *badSize = [validItem mutableCopy];
+    badSize[@"size"] = @0;
+    error = nil;
+    catalog = [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[badSize])
+                                           sourceURL:UpdateSourceURL()
+                                               error:&error];
+    ok(catalog == nil, @"size = 0 被拒");
+
+    error = nil;
+    catalog = [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[validItem, validItem])
+                                           sourceURL:UpdateSourceURL()
+                                               error:&error];
+    ok(catalog == nil, @"重复 id 整份拒收");
+
+    error = nil;
+    NSURL *source = [A2PluginUpdateService validatedSourceURLFromString:
+                     @"https://updates.example.com/plugins/updates.json" error:&error];
+    ok(source != nil, @"带路径的 HTTPS 更新源通过");
+    error = nil;
+    ok([A2PluginUpdateService validatedSourceURLFromString:@"http://x/y.json" error:&error] == nil,
+       @"HTTP 更新源输入被拒");
+    error = nil;
+    ok([A2PluginUpdateService validatedSourceURLFromString:@"https://updates.example.com"
+                                                     error:&error] == nil,
+       @"没有路径的 HTTPS 更新源被拒");
+}
+
+static void testUpdateNetworkDefaultOff(void) {
+    printf("\n--- 更新源：默认无网络 / 版本比较 ---\n");
+    NSString *directory = TempDirectory();
+    A2PluginRegistry *registry = nil;
+    A2PluginInstaller *installer = UpdateInstaller(directory, &registry);
+    NSMutableDictionary *installedManifest =
+        PluginManifest(@"top.example.update", @"1.0.0");
+    NSURL *installedURL = WritePackage(Package(installedManifest, @{}), @"update-v1.air2plugin");
+    NSError *error = nil;
+    ok([installer installPackageAtURL:installedURL source:LocalSource() error:&error] != nil,
+       @"先安装 1.0.0");
+
+    A2PluginUpdateService *service =
+        [[A2PluginUpdateService alloc] initWithRegistry:registry installer:installer];
+    __block NSUInteger fetchCount = 0;
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        fetchCount++;
+        return UpdateCatalogData(@[]);
+    };
+    service.sourceURL = UpdateSourceURL();
+    error = nil;
+    ok([service checkForUpdatesWithError:&error] == nil, @"默认关闭时不能检查更新");
+    eqInt((NSInteger)service.networkEnabled, 0, @"默认 networkEnabled = NO");
+    eqInt((NSInteger)fetchCount, 0, @"默认关闭时一次网络请求都不发");
+
+    service.networkEnabled = YES;
+    NSData *package = UTF8(@"fake-v1.1");
+    NSDictionary *item = UpdateCatalogItem(@"top.example.update", @"1.1.0", package, nil, nil);
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        fetchCount++;
+        return UpdateCatalogData(@[item]);
+    };
+    error = nil;
+    NSArray<A2PluginUpdateItem *> *updates = [service checkForUpdatesWithError:&error];
+    ok(updates.count == 1, @"已装 1.0.0 + 清单 1.1.0 ⇒ 一条更新");
+    error = nil;
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        return UpdateCatalogData(@[
+            UpdateCatalogItem(@"top.example.update", @"1.0.0", package, nil, nil)
+        ]);
+    };
+    updates = [service checkForUpdatesWithError:&error];
+    eqInt((NSInteger)updates.count, 0, @"同版本不产生更新");
+}
+
+static void testUpdateInstallAndFailureKeepsOld(void) {
+    printf("\n--- 更新安装：哈希 / 大小 / 失败保留旧版本 / 幂等 ---\n");
+    NSString *directory = TempDirectory();
+    A2PluginRegistry *registry = nil;
+    A2PluginInstaller *installer = UpdateInstaller(directory, &registry);
+    NSMutableDictionary *installedManifest =
+        PluginManifest(@"top.example.update", @"1.0.0");
+    NSURL *installedURL = WritePackage(Package(installedManifest, @{}), @"update-v1.air2plugin");
+    NSError *error = nil;
+    ok([installer installPackageAtURL:installedURL source:LocalSource() error:&error] != nil,
+       @"更新前装好 1.0.0");
+
+    NSMutableDictionary *nextManifest = PluginManifest(@"top.example.update", @"1.1.0");
+    NSData *nextPackage = Package(nextManifest, @{});
+    NSDictionary *validItem = UpdateCatalogItem(@"top.example.update", @"1.1.0",
+                                                 nextPackage, nil, nil);
+    A2PluginUpdateService *service =
+        [[A2PluginUpdateService alloc] initWithRegistry:registry installer:installer];
+    service.networkEnabled = YES;
+    service.sourceURL = UpdateSourceURL();
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        if ([url.path hasSuffix:@"updates.json"]) {
+            return UpdateCatalogData(@[validItem]);
+        }
+        return nextPackage;
+    };
+
+    error = nil;
+    NSArray<A2PluginUpdateItem *> *updates = [service checkForUpdatesWithError:&error];
+    ok(updates.count == 1, @"检查到 1.1.0 更新");
+    A2PluginUpdateItem *item = updates.firstObject;
+    error = nil;
+    A2PluginInstallResult *result = [service installUpdate:item launchChainGate:nil error:&error];
+    ok(result != nil, @"合法更新安装成功");
+    eqStr([registry entryForPluginId:@"top.example.update"].version, @"1.1.0",
+          @"注册表升到 1.1.0");
+
+    error = nil;
+    result = [service installUpdate:item launchChainGate:nil error:&error];
+    ok(result == nil, @"重复安装同一更新返回 nil");
+    eqStr(ErrorCode(error), @"E_NO_UPDATE", @"重复更新报 E_NO_UPDATE");
+    eqStr([registry entryForPluginId:@"top.example.update"].version, @"1.1.0",
+          @"重复更新不改变已装版本");
+
+    // 清单声称 1.2.0、包里 manifest 还是 1.1.0：必须在安装器之前被拒。
+    NSDictionary *mismatchItemRaw = UpdateCatalogItem(@"top.example.update", @"1.2.0",
+                                                      nextPackage, nil, nil);
+    A2PluginUpdateCatalog *mismatchCatalog =
+        [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[mismatchItemRaw])
+                                     sourceURL:UpdateSourceURL()
+                                         error:NULL];
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        return nextPackage;
+    };
+    error = nil;
+    result = [service installUpdate:mismatchCatalog.items.firstObject
+                    launchChainGate:nil
+                              error:&error];
+    ok(result == nil, @"清单版本与包内 manifest 不一致时安装被拒");
+    eqStr(ErrorCode(error), @"E_UPDATE_MANIFEST", @"清单 / 包版本不一致错误码");
+    eqStr([registry entryForPluginId:@"top.example.update"].version, @"1.1.0",
+          @"清单版本不一致不破坏已装版本");
+
+    // 哈希不匹配：必须在安装器之前被拒，磁盘上仍是 1.1.0。
+    NSMutableDictionary *next2Manifest = PluginManifest(@"top.example.update", @"1.2.0");
+    NSData *next2Package = Package(next2Manifest, @{});
+    NSDictionary *badHashItem = UpdateCatalogItem(@"top.example.update", @"1.2.0",
+                                                  next2Package, @"0000000000000000000000000000000000000000000000000000000000000000", nil);
+    // 用公开清单入口构造，避免测试自己拼一个和生产不同的对象。
+    A2PluginUpdateCatalog *badCatalog =
+        [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[badHashItem])
+                                     sourceURL:UpdateSourceURL()
+                                         error:NULL];
+    A2PluginUpdateItem *badHash = badCatalog.items.firstObject;
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        return next2Package;
+    };
+    error = nil;
+    result = [service installUpdate:badHash launchChainGate:nil error:&error];
+    ok(result == nil, @"哈希不匹配时安装被拒");
+    eqStr(ErrorCode(error), @"E_UPDATE_HASH", @"哈希不匹配错误码");
+    eqStr([registry entryForPluginId:@"top.example.update"].version, @"1.1.0",
+          @"哈希失败不破坏已装版本");
+
+    NSMutableDictionary *next3Manifest = PluginManifest(@"top.example.update", @"1.3.0");
+    NSData *next3Package = Package(next3Manifest, @{});
+    NSDictionary *badSizeRaw = UpdateCatalogItem(@"top.example.update", @"1.3.0",
+                                                 next3Package, nil,
+                                                 @(next3Package.length + 1));
+    A2PluginUpdateCatalog *sizeCatalog =
+        [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[badSizeRaw])
+                                     sourceURL:UpdateSourceURL()
+                                         error:NULL];
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        return next3Package;
+    };
+    error = nil;
+    result = [service installUpdate:sizeCatalog.items.firstObject
+                    launchChainGate:nil
+                              error:&error];
+    ok(result == nil, @"大小不匹配时安装被拒");
+    eqStr(ErrorCode(error), @"E_UPDATE_SIZE", @"大小不匹配错误码");
+    eqStr([registry entryForPluginId:@"top.example.update"].version, @"1.1.0",
+          @"大小失败不破坏已装版本");
+
+    // 下载失败：fetcher 返回 nil，旧版本仍在。
+    NSMutableDictionary *next4Manifest = PluginManifest(@"top.example.update", @"1.4.0");
+    NSData *next4Package = Package(next4Manifest, @{});
+    NSDictionary *fetchItemRaw = UpdateCatalogItem(@"top.example.update", @"1.4.0",
+                                                   next4Package, nil, nil);
+    A2PluginUpdateCatalog *fetchCatalog =
+        [A2PluginUpdateCatalog catalogWithData:UpdateCatalogData(@[fetchItemRaw])
+                                     sourceURL:UpdateSourceURL()
+                                         error:NULL];
+    service.fetcher = ^NSData *(NSURL *url, NSUInteger maxBytes, NSError **fetchError) {
+        if (fetchError) {
+            *fetchError = [NSError errorWithDomain:@"test"
+                                              code:1
+                                          userInfo:@{NSLocalizedDescriptionKey: @"network down"}];
+        }
+        return nil;
+    };
+    error = nil;
+    result = [service installUpdate:fetchCatalog.items.firstObject
+                    launchChainGate:nil
+                              error:&error];
+    ok(result == nil, @"下载失败时安装被拒");
+    eqStr(ErrorCode(error), @"E_UPDATE_FETCH", @"下载失败错误码");
+    eqStr([registry entryForPluginId:@"top.example.update"].version, @"1.1.0",
+          @"下载失败不破坏已装版本");
+    NSError *manifestError = nil;
+    A2PluginManifest *stillInstalled =
+        [installer installedManifestForPluginId:@"top.example.update" error:&manifestError];
+    eqStr(stillInstalled.version, @"1.1.0", @"安装器读回的仍是旧版本");
+
+    // 更新联网关闭时，install 也必须失败。
+    service.networkEnabled = NO;
+    error = nil;
+    result = [service installUpdate:item launchChainGate:nil error:&error];
+    ok(result == nil, @"联网关闭时安装更新被拒");
+    eqStr(ErrorCode(error), @"E_NETWORK_DISABLED", @"联网关闭错误码");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -938,6 +1225,9 @@ int main(void) {
         testLaunchChainConfirmGate();
         testSourceValidation();
         testHTMLPagePackage();
+        testUpdateCatalogValidation();
+        testUpdateNetworkDefaultOff();
+        testUpdateInstallAndFailureKeepsOld();
 
         printf("\n---- %d passed, %d failed ----\n", gPass, gFail);
     }

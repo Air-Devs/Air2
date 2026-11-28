@@ -77,6 +77,8 @@ JS_RUNTIME_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntime.m")
 JS_RUNTIME_MANAGER_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntimeManager.m")
 # ★P3b 贡献点补齐★ settings.section 开关值的宿主持久化（不写插件包目录）。
 SETTINGS_STORE_SRC = os.path.join(PLUGIN_DIR, "A2PluginSettingsStore.m")
+# ★P3b 更新源★ HTTPS 清单解析 / 下载前哈希校验 / 交给现有安装器。
+UPDATE_SERVICE_SRC = os.path.join(PLUGIN_DIR, "A2PluginUpdateService.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -92,7 +94,7 @@ TARGETS = [
         # ★P2★ 安装器现在会调 A2PluginContributionSet / Registry（解包时深校验、装完接入注册表），
         # 不把 CONTRIBUTION_SRC 编进来链接就会失败（undefined _OBJC_CLASS_$_A2PluginContributionSet）。
         "sources": [MANIFEST_SRC, REGISTRY_SRC, EXTRACTOR_SRC, INSTALLER_SRC,
-                    CONTRIBUTION_SRC,
+                    CONTRIBUTION_SRC, UPDATE_SERVICE_SRC,
                     ZIP_READER_SRC, LAUNCH_RISK_SRC, PERMISSION_STORE_SRC, LOG_SRC],
         "libraries": ["-lz"],       # A2ZipReader 的 deflate 走 zlib
     },
