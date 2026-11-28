@@ -84,21 +84,18 @@ typedef NS_ENUM(NSInteger, A2VersionType) {
 - (NSString *)jsonPath;
 /// 启动器私有数据目录
 - (NSString *)launcherDataPath;
-/// 该版本实际使用的游戏目录（隔离档位在这里生效）
+/// 该版本实际使用的游戏目录（隔离计划在这里生效）
 - (NSString *)gameDirectory;
-/// 模组目录（生效档位为仅 Mod / 全部时在版本目录下，关闭档在游戏根目录）
+/// 模组目录（隔离矩阵里 mods 那一类决定它在版本目录还是游戏根目录）
 - (NSString *)modsDirectory;
 /// 某个可隔离模块的实际目录（mods / saves / ...）
 - (NSString *)directoryForFolder:(A2VersionFolder)folder;
-/// 当前全局隔离档位（所有版本统一，取自设置）
-- (A2IsolationMode)isolationMode;
-/// 本版本实际生效的隔离档位。
-///
-/// 与 isolationMode 的区别：全局档位是「仅 Mod」时，只有能装模组的版本才会隔离，
-/// 不能装模组的版本（原版 / 仅 OptiFine）实际按「关闭」处理 —— 隔离 mods 没有意义。
-/// 其余档位与全局一致。
-- (A2IsolationMode)effectiveIsolationMode;
-/// 按生效档位建好该版本需要的目录
+/// 某个隔离类别的实际路径（13 类矩阵，见 A2IsolationMatrix）
+- (NSString *)pathForCategory:(A2IsolationCategory)category;
+/// ★本版本生效的隔离计划★（实例覆盖 + 全局默认解析出的快照）。
+/// 路径解析、启动 --gameDir、设置页展示统一读它 —— 不再各处自己算档位。
+@property (nonatomic, strong, readonly) A2IsolationPlan *isolationPlan;
+/// 按生效计划建好该版本需要的目录与共享软链接
 - (void)ensureIsolationDirectories;
 
 - (void)loadConfig;

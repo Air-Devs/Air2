@@ -24,33 +24,6 @@
 #import "A2Settings.h"
 #import "A2Log.h"
 
-NSString *A2IsolationModeToString(A2IsolationMode mode) {
-    switch (mode) {
-        case A2IsolationModeMod:  return @"mod";
-        case A2IsolationModeFull: return @"full";
-        default:                  return @"none";
-    }
-}
-
-NSString *A2IsolationModeDisplayName(A2IsolationMode mode) {
-    switch (mode) {
-        case A2IsolationModeMod:  return @"仅 Mod";
-        case A2IsolationModeFull: return @"全部";
-        default:                  return @"关闭";
-    }
-}
-
-NSString *A2VersionFolderName(A2VersionFolder folder) {
-    switch (folder) {
-        case A2VersionFolderMods:          return @"mods";
-        case A2VersionFolderResourcePacks: return @"resourcepacks";
-        case A2VersionFolderSaves:         return @"saves";
-        case A2VersionFolderShaderPacks:   return @"shaderpacks";
-        case A2VersionFolderScreenshots:   return @"screenshots";
-        default:                           return @"";
-    }
-}
-
 NSString *A2VersionFolderDisplayName(A2VersionFolder folder) {
     switch (folder) {
         case A2VersionFolderMods:          return @"模组";
@@ -87,6 +60,8 @@ static NSString *A2SettingStateToString(A2SettingState state) {
     _skipGameIntegrityCheck = A2SettingStateFollowGlobal;
     _pinned = NO;
     _ramAllocation = -1;
+    // 隔离矩阵：默认不覆盖 —— 档位跟随全局、无逐项覆盖、无额外目录。
+    _isolationPreset = A2IsolationPresetFollowGlobal;
     return self;
 }
 
@@ -114,6 +89,9 @@ static NSString *A2SettingStateToString(A2SettingState state) {
     c.skipGameIntegrityCheck = self.skipGameIntegrityCheck;
     c.pinned = self.pinned;
     c.ramAllocation = self.ramAllocation;
+    c.isolationPreset = self.isolationPreset;
+    c.isolationOverrides = self.isolationOverrides;
+    c.isolationExtraDirs = self.isolationExtraDirs;
     c.renderer = self.renderer;
     c.sfpewCompatLayer = self.sfpewCompatLayer;
     c.gl2FixedPipeline = self.gl2FixedPipeline;
@@ -135,6 +113,34 @@ static NSString *A2SettingStateToString(A2SettingState state) {
     iso.skipGameIntegrityCheck = A2SettingStateFromString(dict[@"skipGameIntegrityCheck"]);
     iso.pinned = [dict[@"pinned"] boolValue];
     iso.ramAllocation = [dict[@"ramAllocation"] integerValue] ?: -1;
+    // 隔离矩阵的三项：只认合法类型，脏数据回落到「跟随全局 / 无覆盖」。
+    id presetValue = dict[@"isolationPreset"];
+    if ([presetValue isKindOfClass:NSNumber.class]) {
+        NSInteger p = [presetValue integerValue];
+        iso.isolationPreset = (p >= 0 && p <= A2IsolationPresetCustom)
+            ? p : A2IsolationPresetFollowGlobal;
+    }
+    id overrides = dict[@"isolationCategories"];
+    if ([overrides isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary<NSString *, NSNumber *> *clean = [NSMutableDictionary dictionary];
+        for (id key in (NSDictionary *)overrides) {
+            id value = ((NSDictionary *)overrides)[key];
+            if ([key isKindOfClass:NSString.class] && [value isKindOfClass:NSNumber.class]) {
+                clean[key] = @([value boolValue]);
+            }
+        }
+        iso.isolationOverrides = clean.count ? clean : nil;
+    }
+    id extras = dict[@"isolationExtraDirs"];
+    if ([extras isKindOfClass:NSArray.class]) {
+        NSMutableArray<NSString *> *valid = [NSMutableArray array];
+        for (id item in (NSArray *)extras) {
+            if (![item isKindOfClass:NSString.class]) continue;
+            if (!A2IsolationValidExtraDirectoryName(item)) continue;
+            [valid addObject:item];
+        }
+        iso.isolationExtraDirs = valid.count ? valid : nil;
+    }
     iso.renderer = [dict[@"renderer"] isKindOfClass:NSString.class] ? dict[@"renderer"] : nil;
     iso.sfpewCompatLayer = [dict[@"sfpewCompatLayer"] boolValue];
     iso.gl2FixedPipeline = [dict[@"gl2FixedPipeline"] boolValue];
@@ -154,6 +160,10 @@ static NSString *A2SettingStateToString(A2SettingState state) {
     d[@"skipGameIntegrityCheck"] = A2SettingStateToString(self.skipGameIntegrityCheck);
     d[@"pinned"] = @(self.pinned);
     d[@"ramAllocation"] = @(self.ramAllocation);
+    // 默认「跟随全局 / 无覆盖」⇒ 不落盘（旧配置文件不会凭空长出新字段）。
+    if (self.isolationPreset >= 0) d[@"isolationPreset"] = @(self.isolationPreset);
+    if (self.isolationOverrides.count) d[@"isolationCategories"] = self.isolationOverrides;
+    if (self.isolationExtraDirs.count) d[@"isolationExtraDirs"] = self.isolationExtraDirs;
     if (self.renderer)        d[@"renderer"]        = self.renderer;
     // ★默认关 ⇒ 只在开的时候落盘★（config.json 不因这个功能出现无关的 false 行）。
     if (self.sfpewCompatLayer) d[@"sfpewCompatLayer"] = @YES;
@@ -179,17 +189,6 @@ static NSString *A2SettingStateToString(A2SettingState state) {
 @end
 
 #pragma mark - A2GamePath
-
-/// 「全部」档在版本目录里建的标准结构（对齐 PCL2 / HMCL）。
-static NSArray<NSString *> *A2IsolationStandardSubdirectories(void) {
-    static NSArray<NSString *> *dirs;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        dirs = @[@"mods", @"saves", @"config", @"resourcepacks", @"shaderpacks",
-                 @"logs", @"crash-reports", @"datapacks", @"screenshots"];
-    });
-    return dirs;
-}
 
 @interface A2GamePath ()
 @property (nonatomic, copy) NSString *gameHome;
@@ -307,6 +306,7 @@ static NSURL *A2GameHomeScopedURL = nil;
 - (NSString *)versionsHome   { return [self.gameHome stringByAppendingPathComponent:@"versions"]; }
 - (NSString *)librariesHome  { return [self.gameHome stringByAppendingPathComponent:@"libraries"]; }
 - (NSString *)assetsHome     { return [self.gameHome stringByAppendingPathComponent:@"assets"]; }
+- (NSString *)shaderpacksHome { return [self.gameHome stringByAppendingPathComponent:@"shaderpacks"]; }
 
 - (NSString *)versionPath:(NSString *)versionName {
     return [[self versionsHome] stringByAppendingPathComponent:versionName];
@@ -354,128 +354,129 @@ static NSString *const kLauncherDataDirName = @".air_version";
     return [dir stringByAppendingPathComponent:fileName];
 }
 
-#pragma mark - 隔离路径
+#pragma mark - 隔离路径（计划制）
 
 - (NSString *)gameDirectoryForVersion:(NSString *)versionName
-                                 mode:(A2IsolationMode)mode {
-    // 只有「全部」档才把游戏目录搬进版本文件夹；关闭与仅 Mod 都在根目录。
-    if (mode == A2IsolationModeFull) {
-        return [self versionPath:versionName];
-    }
+                                 plan:(A2IsolationPlan *)plan {
+    // 任一类（或额外目录）隔离 ⇒ 该版本的游戏工作目录就是版本目录；
+    // 未隔离的类别由 prepareDirectoriesForVersion:plan: 在版本目录里建软链接共享。
+    if (plan.hasAnyIsolation) return [self versionPath:versionName];
     return self.gameHome;
 }
 
-- (NSString *)modsDirectoryForVersion:(NSString *)versionName
-                                 mode:(A2IsolationMode)mode {
-    // 仅 Mod / 全部：mods 固定落在版本目录下。关闭档才用根目录的共享 mods。
-    // （mode 是调用方算好的生效档位；本层不判断版本能否装模组。）
-    if (mode == A2IsolationModeMod || mode == A2IsolationModeFull) {
-        return [[self versionPath:versionName] stringByAppendingPathComponent:@"mods"];
+- (NSString *)pathForCategory:(A2IsolationCategory)category
+                  versionName:(NSString *)versionName
+                         plan:(A2IsolationPlan *)plan {
+    NSArray<NSString *> *relatives = A2IsolationCategoryRelativePaths(category);
+    NSString *relative = relatives.firstObject;
+    if (relative.length == 0) {
+        return [self gameDirectoryForVersion:versionName plan:plan];
     }
-    return [[self gameDirectoryForVersion:versionName mode:mode]
-            stringByAppendingPathComponent:@"mods"];
+    if ([plan isolatesCategory:category]) {
+        return [[self versionPath:versionName] stringByAppendingPathComponent:relative];
+    }
+    return [self.gameHome stringByAppendingPathComponent:relative];
 }
 
-- (NSString *)directoryForFolder:(A2VersionFolder)folder
-                     versionName:(NSString *)versionName
-                            mode:(A2IsolationMode)mode {
-    if (folder == A2VersionFolderMods) {
-        return [self modsDirectoryForVersion:versionName mode:mode];
-    }
-    return [[self gameDirectoryForVersion:versionName mode:mode]
-            stringByAppendingPathComponent:A2VersionFolderName(folder)];
-}
-
-- (void)ensureIsolationDirectoriesForVersion:(NSString *)versionName
-                                        mode:(A2IsolationMode)mode {
-    // 关闭档不预建目录：游戏会自己在根目录创建，建了反而留下空目录。
-    if (mode == A2IsolationModeNone) return;
-
+/// 为「不隔离」的类别在版本目录里建一条指向游戏根目录的软链接。
+///
+/// 三条硬规则（都来自「只改路径解析、不搬文件」）：
+///   ① 版本目录里已有**真实**内容 ⇒ 保持原状，一行日志说明，绝不删除/移动；
+///   ② 共享落点不存在 ⇒ 目录建空目录、文件建空文件（否则软链接悬空，游戏写不进去）；
+///   ③ 已有链接但指向别处 ⇒ 只替换链接本身，不碰它指向的内容。
+- (void)linkRelativePath:(NSString *)relative
+            inVersionDir:(NSString *)versionDir
+                  isFile:(BOOL)isFile {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (mode == A2IsolationModeMod) {
-        [fm createDirectoryAtPath:[self modsDirectoryForVersion:versionName mode:mode]
-      withIntermediateDirectories:YES attributes:nil error:nil];
-        return;
-    }
+    NSString *shared = [self.gameHome stringByAppendingPathComponent:relative];
+    NSString *linkPath = [versionDir stringByAppendingPathComponent:relative];
 
-    NSString *root = [self gameDirectoryForVersion:versionName mode:mode];
-    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
-    for (NSString *sub in A2IsolationStandardSubdirectories()) {
-        [fm createDirectoryAtPath:[root stringByAppendingPathComponent:sub]
-      withIntermediateDirectories:YES attributes:nil error:nil];
-    }
-}
-
-- (void)alignSharedModsDirectoryForVersion:(NSString *)versionName
-                                      mode:(A2IsolationMode)mode {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *sharedMods = [self.gameHome stringByAppendingPathComponent:@"mods"];
-    NSDictionary *attrs = [fm attributesOfItemAtPath:sharedMods error:nil];
-    BOOL isLink = [attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink];
-
-    // 非「仅 Mod」档：共享 mods 必须是真实目录（此前可能被换成过符号链接）。
-    if (mode != A2IsolationModeMod) {
-        if (isLink) {
-            [fm removeItemAtPath:sharedMods error:nil];
-            [fm createDirectoryAtPath:sharedMods
-          withIntermediateDirectories:YES attributes:nil error:nil];
-            [A2Log log:@"isolation: 共享 mods 恢复为真实目录 (%@)", sharedMods];
-        }
-        return;
-    }
-
-    // 没有当前版本可指（比如版本被删光）：把可能悬空的链接恢复成真实目录。
-    if (versionName.length == 0) {
-        if (isLink) {
-            [fm removeItemAtPath:sharedMods error:nil];
-            [fm createDirectoryAtPath:sharedMods
-          withIntermediateDirectories:YES attributes:nil error:nil];
-            [A2Log log:@"isolation: 无当前版本，共享 mods 恢复为真实目录"];
-        }
-        return;
-    }
-    NSString *isolatedMods = [self modsDirectoryForVersion:versionName mode:mode];
-    [fm createDirectoryAtPath:isolatedMods
-  withIntermediateDirectories:YES attributes:nil error:nil];
-
+    NSDictionary *attrs = [fm attributesOfItemAtPath:linkPath error:nil];
     if (attrs) {
-        if (isLink) {
-            NSString *dest = [fm destinationOfSymbolicLinkAtPath:sharedMods error:nil];
-            if ([dest isEqualToString:isolatedMods]) return;  // 已指向本版本
-            [fm removeItemAtPath:sharedMods error:nil];        // 只删链接，不动目标
+        if (![attrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+            [A2Log log:@"[A2-ISO] %@ 在版本目录里已有真实内容，保持原状（不搬文件）", relative];
+            return;
+        }
+        NSString *dest = [fm destinationOfSymbolicLinkAtPath:linkPath error:nil];
+        if ([dest isEqualToString:shared]) return;      // 已经指对了
+        [fm removeItemAtPath:linkPath error:nil];       // 只删链接本身
+    }
+
+    if (![fm fileExistsAtPath:shared]) {
+        NSError *ioErr = nil;
+        if (isFile) {
+            if (![[NSData data] writeToFile:shared options:NSDataWritingAtomic error:&ioErr]) {
+                [A2Log log:@"[A2-ISO] 共享 %@ 建空文件失败，跳过链接：%@",
+                        relative, ioErr.localizedDescription ?: @"未知错误"];
+                return;
+            }
         } else {
-            // 真实目录：把已有 mod 迁进版本目录，避免「开启仅 Mod 隔离后 mod 消失」。
-            NSError *err = nil;
-            NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:sharedMods error:&err];
-            if (err) {
-                [A2Log log:@"isolation: 读取共享 mods 失败，保持原状：%@", err.localizedDescription];
+            [fm createDirectoryAtPath:shared withIntermediateDirectories:YES
+                           attributes:nil error:&ioErr];
+            if (ioErr) {
+                [A2Log log:@"[A2-ISO] 共享 %@ 建目录失败，跳过链接：%@",
+                        relative, ioErr.localizedDescription];
                 return;
             }
-            for (NSString *item in items) {
-                NSString *from = [sharedMods stringByAppendingPathComponent:item];
-                NSString *to = [isolatedMods stringByAppendingPathComponent:item];
-                if ([fm fileExistsAtPath:to]) continue;  // 版本目录已有同名文件，保留版本目录的
-                if (![fm moveItemAtPath:from toPath:to error:&err]) {
-                    [A2Log log:@"isolation: 迁移 %@ 失败，取消符号链接以免丢文件：%@",
-                           item, err.localizedDescription];
-                    return;
-                }
-            }
-            if ([fm contentsOfDirectoryAtPath:sharedMods error:nil].count > 0) {
-                [A2Log log:@"isolation: 共享 mods 未清空，取消符号链接以免丢文件"];
-                return;
-            }
-            [fm removeItemAtPath:sharedMods error:nil];
         }
     }
 
     NSError *linkErr = nil;
-    if ([fm createSymbolicLinkAtPath:sharedMods
-                 withDestinationPath:isolatedMods error:&linkErr]) {
-        [A2Log log:@"isolation: 仅 Mod —— 共享 mods → %@", isolatedMods];
-    } else {
-        [A2Log log:@"isolation: 创建 mods 符号链接失败：%@", linkErr.localizedDescription];
+    if (![fm createSymbolicLinkAtPath:linkPath withDestinationPath:shared error:&linkErr]) {
+        [A2Log log:@"[A2-ISO] 建共享链接失败 %@ → %@：%@",
+                linkPath, shared, linkErr.localizedDescription ?: @"未知错误"];
     }
+}
+
+- (void)prepareDirectoriesForVersion:(NSString *)versionName plan:(A2IsolationPlan *)plan {
+    // 完全共享：游戏只认游戏根目录，版本目录里除了 json/jar 什么都不该有。
+    if (!plan.hasAnyIsolation) return;
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *versionDir = [self versionPath:versionName];
+    [fm createDirectoryAtPath:versionDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    for (NSNumber *n in A2IsolationAllCategories()) {
+        A2IsolationCategory category = (A2IsolationCategory)n.integerValue;
+        BOOL isolated = [plan isolatesCategory:category];
+        BOOL isFile = A2IsolationCategoryIsFile(category);
+        for (NSString *relative in A2IsolationCategoryRelativePaths(category)) {
+            if (isolated) {
+                if (isFile) continue;   // 隔离的文件由游戏自己创建
+                [fm createDirectoryAtPath:[versionDir stringByAppendingPathComponent:relative]
+                 withIntermediateDirectories:YES attributes:nil error:nil];
+            } else {
+                [self linkRelativePath:relative inVersionDir:versionDir isFile:isFile];
+            }
+        }
+    }
+
+    // 额外目录：用户明确要求按实例隔离，直接建在版本目录下。
+    for (NSString *extra in plan.extraDirectories) {
+        [fm createDirectoryAtPath:[versionDir stringByAppendingPathComponent:extra]
+         withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+}
+
+- (NSArray<NSString *> *)shaderpackSearchDirectoriesForVersion:(NSString *)versionName
+                                                          plan:(A2IsolationPlan *)plan {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if ([plan isolatesCategory:A2IsolationCategoryShaderpacks]) {
+        [out addObject:[self pathForCategory:A2IsolationCategoryShaderpacks
+                                 versionName:versionName
+                                        plan:plan]];
+    }
+    [out addObject:[self.gameHome stringByAppendingPathComponent:@"shaderpacks"]];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                        NSUserDomainMask, YES).firstObject;
+    // 旧口径（Documents/shaderpacks）作为最后一层回落，兼容老用户放包的位置。
+    NSString *legacy = [[docs stringByAppendingPathComponent:kGameHomeDirName]
+                        stringByAppendingPathComponent:@"shaderpacks"];
+    if (![out containsObject:legacy]) [out addObject:legacy];
+    // 最后一层：旧口径 Documents/shaderpacks（fab20 之前的落点，兼容保留）。
+    NSString *older = [docs stringByAppendingPathComponent:@"shaderpacks"];
+    if (![out containsObject:older]) [out addObject:older];
+    return out;
 }
 
 @end

@@ -20,12 +20,14 @@
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
 //
-//  单版本设置 —— 隔离档位是全局的，这里只做展示。
+//  单版本设置 —— ★隔离矩阵的实例覆盖★。
 //
-//  隔离档位在「设置 → 游戏」里选（关闭 / 仅 Mod / 全部）。
-//  本页显示的是「本版本的生效档位」：全局选「仅 Mod」时，只有能装模组的版本
-//  才会隔离，原版与仅装 OptiFine 的版本按「关闭」处理。
-//  只展示、不提供修改入口，避免两处设置互相打架。
+//  全局默认在「设置 → 游戏」里配（5 档位 + 13 类逐项开关）；本页可以：
+//    · 给这个版本单独换档位（或「跟随全局」）
+//    · 逐项覆盖 13 类里的任意一项（开关优先于档位）
+//    · 加/删额外隔离目录（模组自建目录）
+//  统一走 A2Version.isolationPlan 解析，路径仍然是各处同一份真相。
+//  改动和其他启动配置一起走「保存 / 放弃修改」，不会立刻写盘。
 //
 //  版本的启动配置仍存在 {版本目录}/.air_version/config.json。
 //
@@ -70,6 +72,12 @@
 @property (nonatomic, strong) A2SettingsSection *folderSection;
 @property (nonatomic, strong) NSMutableArray<A2SettingsRow *> *folderRows;
 
+/// ★隔离矩阵（实例覆盖）★：13 类开关行 / 额外目录行 / 两张卡的 footer
+@property (nonatomic, strong) A2SettingsSection *isolationSection;
+@property (nonatomic, strong) A2SettingsSection *matrixSection;
+@property (nonatomic, strong) NSMutableArray<A2SettingsRow *> *categoryRows;
+@property (nonatomic, strong) A2SettingsRow *extraRow;
+
 /// 打开页面时的配置快照（只含本页能改的项）。
 /// 「有没有未保存的修改」= 当前值与该快照逐项比较，不额外维护一个易走样的布尔标记。
 @property (nonatomic, copy) NSDictionary<NSString *, id> *savedConfigSnapshot;
@@ -101,6 +109,7 @@
     if (!self) return nil;
     _versionName = [versionName copy];
     _folderRows = [NSMutableArray array];
+    _categoryRows = [NSMutableArray array];
 
     // 从管理器里找到对应版本（拿到真实的隔离配置）
     for (A2Version *v in A2VersionManager.shared.versions) {
@@ -167,6 +176,10 @@
         //   否则 hasUnsavedChanges 恒为 NO ⇒ 点不了保存 ⇒ 重启回落到关。
         @"gl2FixedPipeline": @(iso.gl2FixedPipeline),
         @"gl2FixedPipelineSet": @(iso.gl2FixedPipelineSet),
+        // ★隔离矩阵三项★：改了档位 / 逐项覆盖 / 额外目录也要点亮「保存」。
+        @"isolationPreset": @(iso.isolationPreset),
+        @"isolationOverrides": (iso.isolationOverrides ?: @{}),
+        @"isolationExtraDirs": (iso.isolationExtraDirs ?: @[]),
     };
 }
 
@@ -272,6 +285,15 @@
     iso.jvmArgs = jvmArgs.length ? jvmArgs : nil;
     iso.gameArgs = gameArgs.length ? gameArgs : nil;
     iso.skipGameIntegrityCheck = (A2SettingState)skipIntegrity.integerValue;
+
+    // 隔离矩阵三项也属于「本页能改的东西」：放弃修改必须一起还原。
+    iso.isolationPreset = [snapshot[@"isolationPreset"] integerValue];
+    id overrides = snapshot[@"isolationOverrides"];
+    iso.isolationOverrides = ([overrides isKindOfClass:NSDictionary.class] &&
+                              [(NSDictionary *)overrides count]) ? overrides : nil;
+    id extras = snapshot[@"isolationExtraDirs"];
+    iso.isolationExtraDirs = ([extras isKindOfClass:NSArray.class] &&
+                              [(NSArray *)extras count]) ? extras : nil;
 
     [self refreshIsolationUI];
     [self refreshLaunchConfigUI];
@@ -392,17 +414,55 @@
     return views;
 }
 
-#pragma mark - 版本隔离
+#pragma mark - 版本隔离（本实例覆盖）
 
 - (void)setupIsolationSection {
-    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"版本隔离"];
-    section.footerText = @"隔离档位是全局设置，在「设置 → 游戏」里修改。"
-                          "依赖库与资源文件始终共用，不会重复占用空间。";
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"版本隔离（本实例）"];
+    _isolationSection = section;
+    section.footerText = @"默认跟随「设置 → 游戏」里的全局档位；这里可以只给本实例换档位或逐项覆盖。";
 
     _modeRow = [[A2SettingsRow alloc] init];
     _modeRow.symbolName = @"square.split.2x1.fill";
     _modeRow.title = @"隔离档位";
-    _modeRow.accessory = A2SettingsRowAccessoryNone;
+    _modeRow.accessory = A2SettingsRowAccessoryDisclosure;
+    _modeRow.onTap = ^{
+        __weak typeof(self) weakSelf = self;
+        A2VersionIsolation *iso = weakSelf.version.isolation;
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"本实例的隔离档位"
+                                                     message:@"「跟随全局」= 用设置 → 游戏里的那一档"];
+        [sheet addOptionWithTitle:@"跟随全局"
+                         selected:(iso.isolationPreset == A2IsolationPresetFollowGlobal)
+                      destructive:NO
+                          handler:^{
+            weakSelf.version.isolation.isolationPreset = A2IsolationPresetFollowGlobal;
+            [weakSelf markConfigEdited];
+            [weakSelf refreshIsolationUI];
+        }];
+        for (NSInteger p = A2IsolationPresetShared; p <= A2IsolationPresetCustom; p++) {
+            A2IsolationPreset preset = (A2IsolationPreset)p;
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"档位 %ld · %@",
+                                       (long)p, A2IsolationPresetDisplayName(preset)]
+                             selected:(iso.isolationPreset == p)
+                          destructive:NO
+                              handler:^{
+                weakSelf.version.isolation.isolationPreset = p;
+                [weakSelf markConfigEdited];
+                [weakSelf refreshIsolationUI];
+            }];
+        }
+        [sheet addOptionWithTitle:@"清除本实例的全部覆盖"
+                        selected:NO
+                     destructive:YES
+                         handler:^{
+            A2VersionIsolation *config = weakSelf.version.isolation;
+            config.isolationPreset = A2IsolationPresetFollowGlobal;
+            config.isolationOverrides = nil;
+            [weakSelf markConfigEdited];
+            [weakSelf refreshIsolationUI];
+            [A2Log log:@"[A2-ISO] 实例 %@ 清除隔离覆盖（回到跟随全局）", weakSelf.version.name];
+        }];
+        [sheet presentFrom:weakSelf];
+    };
     [section addRow:_modeRow];
 
     _pathRow = [[A2SettingsRow alloc] init];
@@ -412,44 +472,134 @@
     [section addRow:_pathRow];
 
     [self addSection:section];
+
+    // ---- 13 类逐项覆盖 ----
+    A2SettingsSection *matrixSection = [[A2SettingsSection alloc] initWithTitle:@"隔离项（本实例）"];
+    _matrixSection = matrixSection;
+    for (NSNumber *n in A2IsolationAllCategories()) {
+        A2IsolationCategory category = (A2IsolationCategory)n.integerValue;
+        A2SettingsRow *row = [[A2SettingsRow alloc] init];
+        row.symbolName = @"square.split.1x2";
+        row.title = A2IsolationCategoryDisplayName(category);
+        row.accessory = A2SettingsRowAccessorySwitch;
+        row.onToggle = ^(BOOL isOn) {
+            __weak typeof(self) weakSelf = self;
+            A2VersionIsolation *config = weakSelf.version.isolation;
+            NSMutableDictionary<NSString *, NSNumber *> *map =
+                [config.isolationOverrides mutableCopy] ?: [NSMutableDictionary dictionary];
+            map[A2IsolationCategoryKey(category)] = @(isOn);
+            config.isolationOverrides = map;
+            [weakSelf markConfigEdited];
+            [weakSelf refreshIsolationUI];
+            [A2Log log:@"[A2-ISO] 实例 %@：%@ 覆盖为 %@", weakSelf.version.name,
+                    A2IsolationCategoryDisplayName(category), isOn ? @"隔离" : @"共享"];
+        };
+        [_categoryRows addObject:row];
+        [matrixSection addRow:row];
+    }
+
+    // ---- 额外隔离目录（自由填）----
+    A2SettingsRow *extraRow = [[A2SettingsRow alloc] init];
+    _extraRow = extraRow;
+    extraRow.symbolName = @"folder.badge.gearshape";
+    extraRow.title = @"额外隔离目录";
+    extraRow.subtitle = @"模组自建的目录（如 journeymap）可加在这里，按实例隔离";
+    extraRow.accessory = A2SettingsRowAccessoryDisclosure;
+    extraRow.onTap = ^{
+        __weak typeof(self) weakSelf = self;
+        NSArray<NSString *> *extras = weakSelf.version.isolation.isolationExtraDirs ?: @[];
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"额外隔离目录"
+                                                     message:(extras.count
+                                                              ? @"点一项即可移除"
+                                                              : @"还没有添加过")];
+        for (NSString *name in extras) {
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"移除「%@」", name]
+                             selected:NO
+                          destructive:YES
+                              handler:^{
+                NSMutableArray<NSString *> *remain =
+                    [weakSelf.version.isolation.isolationExtraDirs mutableCopy];
+                [remain removeObject:name];
+                weakSelf.version.isolation.isolationExtraDirs = remain.count ? remain : nil;
+                [weakSelf markConfigEdited];
+                [weakSelf refreshIsolationUI];
+            }];
+        }
+        [sheet addOptionWithTitle:@"添加目录…" selected:NO destructive:NO handler:^{
+            A2InputDialog *dialog = [A2InputDialog dialogWithTitle:@"额外隔离目录"
+                                                           message:@"填游戏目录下的一级目录名（如 journeymap）"
+                                                             label:@"目录名"
+                                                       initialText:nil];
+            dialog.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            dialog.onCommit = ^(NSString *text, void (^done)(BOOL, NSString *)) {
+                NSString *trimmed = [text stringByTrimmingCharactersInSet:
+                                     NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (!A2IsolationValidExtraDirectoryName(trimmed)) {
+                    done(NO, @"只能是一级目录名（不含 /，不以 . 开头）");
+                    return;
+                }
+                if ([weakSelf.version.isolation.isolationExtraDirs containsObject:trimmed]) {
+                    done(NO, @"已经添加过了");
+                    return;
+                }
+                NSMutableArray<NSString *> *list =
+                    [weakSelf.version.isolation.isolationExtraDirs mutableCopy]
+                    ?: [NSMutableArray array];
+                [list addObject:trimmed];
+                weakSelf.version.isolation.isolationExtraDirs = list;
+                [weakSelf markConfigEdited];
+                [weakSelf refreshIsolationUI];
+                done(YES, nil);
+            };
+            [dialog presentFrom:weakSelf];
+        }];
+        [sheet presentFrom:weakSelf];
+    };
+    [matrixSection addRow:extraRow];
+
+    [self addSection:matrixSection];
 }
 
-/// 实时刷新隔离相关文案 —— 档位或版本变化都要重算路径
+/// 实时刷新隔离相关文案与开关 —— 档位 / 逐项覆盖 / 版本变化都要重算路径。
 - (void)refreshIsolationUI {
-    A2IsolationMode mode = _version.effectiveIsolationMode;
+    A2IsolationPlan *plan = _version.isolationPlan;
+    A2VersionIsolation *config = _version.isolation;
 
-    _modeRow.valueText = A2IsolationModeDisplayName(mode);
-    if (mode == A2IsolationModeMod) {
-        _modeRow.subtitle = @"只隔离本版本的模组，其余目录共用";
-    } else if (mode == A2IsolationModeFull) {
-        _modeRow.subtitle = @"整个游戏目录按版本隔离";
-    } else if (_version.isolationMode == A2IsolationModeMod) {
-        // 全局档位是「仅 Mod」，但本版本不能装模组，实际按关闭处理。
-        _modeRow.subtitle = @"本版本不能装模组，不隔离";
-    } else {
-        _modeRow.subtitle = @"所有数据共用，不隔离";
-    }
-
+    _modeRow.valueText = plan.hasAnyIsolation
+        ? A2IsolationPresetDisplayName(plan.preset) : @"完全共享";
+    BOOL fromInstance = [plan.presetSource isEqualToString:@"实例"];
+    _modeRow.subtitle = [NSString stringWithFormat:@"%@ · %@",
+                         fromInstance ? @"本实例覆盖" : @"跟随全局",
+                         [plan summaryText]];
+    _pathRow.valueText = nil;
     _pathRow.subtitle = [_version gameDirectory];
 
-    // 各可隔离目录的实际路径
-    for (NSUInteger i = 0; i < _folderRows.count && i < A2VersionFolderCount; i++) {
-        NSString *dir = [_version directoryForFolder:(A2VersionFolder)i];
-        _folderRows[i].valueText = [self shortenPath:dir];
+    // 13 类：开关状态 = 生效值；副标题标明「本实例覆盖 / 跟随全局」
+    for (NSUInteger i = 0; i < _categoryRows.count && i < A2IsolationCategoryCount; i++) {
+        A2IsolationCategory category = (A2IsolationCategory)i;
+        A2SettingsRow *row = _categoryRows[i];
+        row.on = [plan isolatesCategory:category];
+        BOOL overridden = config.isolationOverrides[
+            A2IsolationCategoryKey(category)] != nil;
+        row.subtitle = [NSString stringWithFormat:@"%@ · %@",
+                        A2IsolationCategoryPathHint(category),
+                        overridden ? @"本实例覆盖" : @"跟随全局"];
     }
 
-    switch (mode) {
-        case A2IsolationModeFull:
-            _folderSection.footerText = [NSString stringWithFormat:
-                @"这些目录当前位于 versions/%@/ 下。", _version.name];
-            break;
-        case A2IsolationModeMod:
-            _folderSection.footerText = @"只有模组位于版本目录下，其余目录在游戏根目录共用。";
-            break;
-        default:
-            _folderSection.footerText = @"这些目录当前位于游戏根目录下，与其他版本共用。";
-            break;
+    NSUInteger extraCount = plan.extraDirectories.count;
+    _extraRow.valueText = extraCount ? [NSString stringWithFormat:@"%lu 个", (unsigned long)extraCount]
+                                     : @"无";
+
+    // 五个内容目录的实际路径（隔离后就在版本目录下）
+    for (NSUInteger i = 0; i < _folderRows.count && i < A2VersionFolderCount; i++) {
+        _folderRows[i].valueText = [self shortenPath:
+            [_version directoryForFolder:(A2VersionFolder)i]];
     }
+
+    _isolationSection.footerText = [NSString stringWithFormat:
+        @"当前：%@（%@）。开隔离的类别在 versions/%@/ 下，其余共享游戏文件夹顶层。",
+        [plan summaryText], fromInstance ? @"本实例" : @"跟随全局", _version.name];
+    _matrixSection.footerText = @"逐项开关优先于档位：这里改过的项会盖掉全局默认，只对本实例生效。";
 }
 
 /// 路径太长，只显示最后两段
@@ -464,6 +614,7 @@
 
 - (void)setupFolderSection {
     _folderSection = [[A2SettingsSection alloc] initWithTitle:@"版本内容"];
+    _folderSection.footerText = @"右边是这一项当前的实际位置（隔离的那几项在版本目录下，其余在游戏文件夹顶层）。";
 
     // 与侧栏 / 资源徽标统一：资源包用 iOS 13 就存在的 rectangle.stack.fill
     //（photo.stack.fill 是 iOS 16 起才有的符号，在 iOS 15 真机上取不到图）。
@@ -604,7 +755,8 @@
     //   与 SFPEW 那条不是一回事：SFPEW 是第三方包装层（叠加在渲染器之上），
     //   GL2 是我们自己的实现（JNI 抢占 org.lwjgl.opengl.GL11），不需要动 libname。
     {
-        // 自动档：mcMinor ≤ 12 默认开（版本名形如 1.12.2 / 1.16.5 / 26.1）
+        // 自动档：1.12 及以下默认开（版本名形如 1.12.2 / 1.16.5 / 26.1）
+        //   1.16.5 不再走固定管线层：改用 Framebuffer.blitToScreen 的专用 FBO 上屏。
         NSArray<NSString *> *nameParts = [self.version.name componentsSeparatedByString:@"."];
         NSInteger vMajor = nameParts.count > 0 ? nameParts[0].integerValue : 0;
         NSInteger vMinor = nameParts.count > 1 ? nameParts[1].integerValue : 0;

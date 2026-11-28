@@ -25,6 +25,7 @@
 #import "A2Settings.h"
 #import "A2Log.h"
 #import "A2VersionIsolation.h"
+#import "A2IsolationMatrix.h"
 
 NSNotificationName const A2VersionsDidChangeNotification = @"A2VersionsDidChangeNotification";
 
@@ -109,38 +110,44 @@ static void A2RenameVersionPayload(NSString *dir, NSString *oldName, NSString *n
 }
 
 - (NSString *)gameDirectory {
-    return [_gamePath gameDirectoryForVersion:_name mode:self.effectiveIsolationMode];
+    return [_gamePath gameDirectoryForVersion:_name plan:self.isolationPlan];
 }
 
 /// 模组目录
 - (NSString *)modsDirectory {
-    return [_gamePath modsDirectoryForVersion:_name mode:self.effectiveIsolationMode];
+    return [self pathForCategory:A2IsolationCategoryMods];
 }
 
-/// 某个可隔离模块的实际目录
+/// 某个可隔离模块的实际目录（5 类老入口 → 13 类矩阵里的对应项）
 - (NSString *)directoryForFolder:(A2VersionFolder)folder {
-    return [_gamePath directoryForFolder:folder
-                             versionName:_name
-                                    mode:self.effectiveIsolationMode];
-}
-
-/// 当前全局隔离档位。所有版本统一，取自设置。
-- (A2IsolationMode)isolationMode {
-    return (A2IsolationMode)A2Settings.shared.versionIsolationMode;
-}
-
-/// 本版本实际生效的隔离档位。
-- (A2IsolationMode)effectiveIsolationMode {
-    A2IsolationMode mode = self.isolationMode;
-    // 「仅 Mod」只隔离能装模组的版本；不能装模组就不隔离（隔离 mods 没有意义）。
-    if (mode == A2IsolationModeMod && !self.canInstallMods) {
-        return A2IsolationModeNone;
+    A2IsolationCategory category = A2IsolationCategoryMods;
+    switch (folder) {
+        case A2VersionFolderMods:          category = A2IsolationCategoryMods; break;
+        case A2VersionFolderResourcePacks: category = A2IsolationCategoryResourcepacks; break;
+        case A2VersionFolderSaves:         category = A2IsolationCategorySaves; break;
+        case A2VersionFolderShaderPacks:   category = A2IsolationCategoryShaderpacks; break;
+        case A2VersionFolderScreenshots:   category = A2IsolationCategoryScreenshots; break;
+        default: break;
     }
-    return mode;
+    return [self pathForCategory:category];
+}
+
+- (NSString *)pathForCategory:(A2IsolationCategory)category {
+    return [_gamePath pathForCategory:category versionName:_name plan:self.isolationPlan];
+}
+
+/// ★生效隔离计划★：实例档位/逐项覆盖 + 全局默认解析出来的快照。
+///
+/// 每次都从配置现算 —— 用户在设置页改了全局档位或本实例覆盖，下一次读路径就生效，
+/// 不会读到一份过期的缓存（路径解析错一次的代价是整个版本看不到存档）。
+- (A2IsolationPlan *)isolationPlan {
+    return [A2IsolationMatrix planForInstancePreset:self.isolation.isolationPreset
+                                          overrides:self.isolation.isolationOverrides
+                                             extras:self.isolation.isolationExtraDirs];
 }
 
 - (void)ensureIsolationDirectories {
-    [_gamePath ensureIsolationDirectoriesForVersion:_name mode:self.effectiveIsolationMode];
+    [_gamePath prepareDirectoriesForVersion:_name plan:self.isolationPlan];
 }
 
 /// 读取版本私有配置
@@ -363,22 +370,17 @@ static void A2RenameVersionPayload(NSString *dir, NSString *oldName, NSString *n
 }
 
 - (void)applyIsolation {
-    A2IsolationMode globalMode = (A2IsolationMode)A2Settings.shared.versionIsolationMode;
+    A2IsolationPlan *global = A2IsolationMatrix.shared.globalPlan;
 
-    // 每个版本各自的隔离目录都要建好（各版本按自己的生效档位；关闭档不建）。
+    // 每个版本按自己的生效计划建目录 + 修共享软链接（完全共享的版本不建任何东西）。
     for (A2Version *v in _versions) {
         [v ensureIsolationDirectories];
     }
 
-    // 共享 mods 只和「当前版本」相关：当前版本生效「仅 Mod」时指向它的 mods 目录，
-    // 其余情况（含原版 / OptiFine 版本落在「仅 Mod」全局档下）恢复成真实目录。
-    A2GamePath *path = [A2GamePath pathWithGameHome:_gameHome];
-    NSString *currentName = _currentVersion ? _currentVersion.name : nil;
-    A2IsolationMode effective = _currentVersion ? _currentVersion.effectiveIsolationMode : globalMode;
-    [path alignSharedModsDirectoryForVersion:currentName mode:effective];
-    [A2Log log:@"isolation: 全局档位 %@，当前版本 %@ 生效档位 %@",
-          A2IsolationModeToString(globalMode), currentName ?: @"(无)",
-          currentName ? A2IsolationModeToString(effective) : @"-"];
+    [A2Log log:@"[A2-ISO] 全局默认 %@；当前版本 %@ 计划 %@",
+            [global summaryText],
+            _currentVersion.name ?: @"(无)",
+            _currentVersion ? [_currentVersion.isolationPlan summaryText] : @"-"];
 }
 
 #pragma mark 操作

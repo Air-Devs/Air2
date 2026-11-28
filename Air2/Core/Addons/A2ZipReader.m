@@ -391,12 +391,21 @@ static NSError *ZipError(A2ZipReaderError code, NSString *reason) {
 #pragma mark - 整条进内存（mod 加载器用）
 
 - (NSData *)dataForEntry:(NSString *)name {
+    return [self dataForEntry:name maxBytes:ULLONG_MAX];
+}
+
+- (NSData *)dataForEntry:(NSString *)name maxBytes:(unsigned long long)maxBytes {
     A2ZipEntryInfo *info = _entries[name];
     if (!info) return nil;
+    if (maxBytes != ULLONG_MAX && info.uncompressedSize > maxBytes) return nil;
 
-    NSMutableData *output = [NSMutableData dataWithCapacity:(NSUInteger)info.uncompressedSize];
+    // 不按中央目录声明的 uncompressedSize 一次性要内存：谎报大小时会直接
+    // 申请巨块。只预分配一个受控的起步容量，真实大小由 inflate 边写边校验。
+    const unsigned long long initialCap = 4ull * 1024 * 1024;
+    NSUInteger capacity = (NSUInteger)MIN(info.uncompressedSize, initialCap);
+    NSMutableData *output = [NSMutableData dataWithCapacity:capacity];
     BOOL ok = [self inflateEntry:info
-                        maxBytes:info.uncompressedSize ? info.uncompressedSize : ULLONG_MAX
+                        maxBytes:maxBytes
                             sink:^BOOL(const uint8_t *chunk, NSUInteger length) {
         [output appendBytes:chunk length:length];
         return YES;

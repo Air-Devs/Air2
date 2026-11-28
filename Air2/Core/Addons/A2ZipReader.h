@@ -104,8 +104,14 @@ typedef NS_ENUM(NSInteger, A2ZipReaderError) {
 /// 条目是否存在
 - (BOOL)containsEntry:(NSString *)name;
 
-/// 取出指定条目的内容（自动解压）
+/// 取出指定条目的内容（自动解压）。旧接口，不设上限。
 - (nullable NSData *)dataForEntry:(NSString *)name;
+
+/// 取出指定条目的内容，并在**分配内存之前**按中央目录声明的
+/// uncompressedSize 检查上限；解压过程中也按实际产出再次刹车。
+/// 超限返回 nil，不会先分配一个声称很大的 NSMutableData。
+- (nullable NSData *)dataForEntry:(NSString *)name
+                         maxBytes:(unsigned long long)maxBytes;
 
 /// 取出内容并写入指定路径
 - (BOOL)extractEntry:(NSString *)name toPath:(NSString *)destPath;

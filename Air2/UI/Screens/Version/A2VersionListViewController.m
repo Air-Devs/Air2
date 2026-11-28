@@ -202,8 +202,16 @@
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
         if (v.loaderInfo.length) [parts addObject:v.loaderInfo];
         if (v.isValid) {
-            [parts addObject:[NSString stringWithFormat:@"隔离·%@",
-                              A2IsolationModeDisplayName(v.effectiveIsolationMode)]];
+            // 隔离矩阵：档位名（自定义档再带项数），一屏能看出这个版本隔离了多少。
+            A2IsolationPlan *plan = v.isolationPlan;
+            NSString *isolationText = plan.hasAnyIsolation
+                ? A2IsolationPresetDisplayName(plan.preset)
+                : @"完全共享";
+            if (plan.preset == A2IsolationPresetCustom && plan.hasAnyIsolation) {
+                isolationText = [NSString stringWithFormat:@"自定义·%lu 项",
+                                 (unsigned long)plan.isolatedCategoryCount];
+            }
+            [parts addObject:[NSString stringWithFormat:@"隔离·%@", isolationText]];
         } else {
             [parts addObject:(v.invalidReason ?: @"文件不完整")];
         }

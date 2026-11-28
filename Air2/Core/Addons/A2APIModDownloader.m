@@ -156,16 +156,19 @@ static void A2Main(dispatch_block_t b) {
         NSString *fileName = chosen.fileName.length ? chosen.fileName
             : [NSString stringWithFormat:@"%@.jar", slug];
 
-        // 目标：#版本目录/mods/ —— 前置模组要落在游戏能加载到的地方
+        // 目标：模组目录 —— 走该版本生效的隔离计划（mods 那一类在版本目录还是顶层共享）。
+        // 版本还没进列表（安装中途）时按「版本目录/mods」落下，与本函数的历史行为一致。
         A2GamePath *path = [A2GamePath pathWithGameHome:gameHome];
-        A2IsolationMode mode = A2IsolationModeFull;
+        NSString *modsDir = nil;
         for (A2Version *v in A2VersionManager.shared.versions) {
             if ([v.name isEqualToString:versionName]) {
-                mode = [v effectiveIsolationMode];
+                modsDir = [v modsDirectory];
                 break;
             }
         }
-        NSString *modsDir = [path modsDirectoryForVersion:versionName mode:mode];
+        if (modsDir.length == 0) {
+            modsDir = [[path versionPath:versionName] stringByAppendingPathComponent:@"mods"];
+        }
         [NSFileManager.defaultManager createDirectoryAtPath:modsDir
                                  withIntermediateDirectories:YES attributes:nil error:nil];
 

@@ -28,10 +28,11 @@
 //    从 meta 服务取 profile json，里面含完整的启动配置
 //    （mainClass / libraries / arguments）。
 //    我们只需：
-//      1. 下载 profile json
-//      2. 与它 inheritFrom 指定的原版 json 合并
-//      3. 下载 profile 里声明的额外依赖库
-//    这是最简单的，因为 meta 服务直接给了成品。
+//      1. 下载 profile json（官方源失败时降级到 BMCLAPI 镜像）
+//      2. 与它 inheritFrom 指定的原版 json 严格合并，写出自洽的版本 json
+//         （主类 / arguments 两段 / libraries / assetIndex / downloads 全合）
+//      3. 按 maven 坐标并发下载依赖（sha1 校验 + 整批重试 + 逐库状态）
+//    每一步都打 [A2-LOADER] 日志，真机上按前缀 grep 即可定位卡在哪一环。
 //
 //  **Forge / NeoForge**
 //    官方只提供 installer jar，标准做法是跑 `java -jar installer --installClient`。
@@ -72,6 +73,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 该加载器是否支持自动安装
 + (BOOL)supportsAutoInstall:(A2ModLoaderType)type;
+
+/// 取消安装。
+///
+/// 下载阶段的取消由 A2GameInstaller 自己 `cancelAll` 收掉；本方法补的是那件
+/// 「取消下载停不下来的事」：Forge 系已经在 **helper appex 进程**里跑起来的官方 installer
+/// —— 结束那个进程（它的 JVM 随之销毁），然后按铁律重新拉起一个干净的供 JIT 使用。
+/// 真正的收尾（含重启）由请求中断回执驱动，只有一条路径会回调 completion。
+- (void)cancel;
 
 @end
 

@@ -58,6 +58,10 @@ static void A2Main(dispatch_block_t block) {
 @property (nonatomic, assign) BOOL reuseVanilla;
 @property (nonatomic, assign) BOOL cancelled;
 @property (nonatomic, strong) NSURLSession *session;
+/// ★加载器安装器的强引用★：installLoader 是异步的，它自己持有 NSURLSession；
+///   如果这里不持有，installer 会在发起下载后立刻被释放，session 失效 ⇒
+///   所有依赖任务被系统静默取消（日志表现：全部「开始下载」、零「完成」、零「失败」）。
+@property (nonatomic, strong, nullable) A2ModLoaderInstaller *activeLoaderInstaller;
 
 // ★批量下载总量进度★
 @property (nonatomic) BOOL a2InBatch;
@@ -70,9 +74,22 @@ static void A2Main(dispatch_block_t block) {
 @property (nonatomic, copy, nullable) void (^progressBlock)(A2InstallStage, double, NSString *);
 @property (nonatomic, copy, nullable) void (^completionBlock)(BOOL, NSError *);
 
-/// 批开始前预统计总大小（HEAD），见实现处注释。
-- (void)preflightSizesForItems:(NSArray<NSArray<NSString *> *> *)items
+/// 批开始前预统计总大小（index 已有 size 的直接累加，缺的才 HEAD），见实现处注释。
+- (void)preflightSizesForItems:(NSArray<NSArray *> *)items
                     completion:(void (^)(void))completion;
+
+/// 单文件下载（可带 index 里现成的 SHA1 / size）。
+- (void)download:(NSArray<NSString *> *)urls
+              to:(NSString *)dest
+      stageLabel:(A2InstallStage)stage
+         message:(NSString *)message
+      expectedSHA1:(NSString * _Nullable)expectedSHA1
+     expectedSize:(int64_t)expectedSize
+         thenRun:(void (^)(NSError * _Nullable))then;
+
+- (void)downloadVersionJSON:(NSString *)url
+               expectedSHA1:(NSString * _Nullable)expectedSHA1
+               expectedSize:(int64_t)expectedSize;
 @end
 
 @implementation A2InstallRequest
@@ -94,6 +111,10 @@ static void A2Main(dispatch_block_t block) {
     // cancelOperation: 的参数标了 nonnull，传 nil 会警告。
     // 这里改调 cancelAll —— 语义也更对：取消安装就该停掉所有下载。
     [[A2DownloadEngine sharedClient] cancelAll];
+    // ★加载器侧还有一件「停不下来的东西」★：Forge 系跑官方 installer 的那个
+    //   helper appex 进程（A2JITHelperBridge）。它不在 A2DownloadEngine 的管辖里，
+    //   必须单独结束（结束它 = installer 的 JVM 一起销毁）。
+    [self.activeLoaderInstaller cancel];
     [_session invalidateAndCancel];
 }
 
@@ -180,11 +201,13 @@ static void A2Main(dispatch_block_t block) {
             return;
         }
 
-        // 找到目标版本的清单 URL
+        // 找到目标版本的清单 URL（同时取 size/sha1：下载与预统计都用它，不再额外 HEAD）
         NSArray *versions = json[@"versions"];
+        NSDictionary *chosen = nil;
         NSString *url = nil;
         for (NSDictionary *v in versions) {
             if ([v[@"id"] isEqualToString:self.request.mcVersion]) {
+                chosen = v;
                 url = v[@"url"];
                 break;
             }
@@ -197,12 +220,16 @@ static void A2Main(dispatch_block_t block) {
 
         [self report:A2InstallStageFetchManifest progress:1 message:@"版本清单已获取"];
         [self report:A2InstallStageDownloadJSON progress:0 message:@"正在下载版本信息…"];
-        [self downloadVersionJSON:url];
+        [self downloadVersionJSON:url
+                     expectedSHA1:chosen[@"sha1"]
+                     expectedSize:[chosen[@"size"] longLongValue]];
     }];
     [t resume];
 }
 
-- (void)downloadVersionJSON:(NSString *)url {
+- (void)downloadVersionJSON:(NSString *)url
+               expectedSHA1:(NSString * _Nullable)expectedSHA1
+               expectedSize:(int64_t)expectedSize {
     A2GamePath *path = [A2GamePath pathWithGameHome:self.request.gameHome];
     // 原版一律落到基底版本目录：带加载器时是 versions/<mcVersion>/，
     // 加载器后面会读它、并把它的 jar 硬链到自己的版本目录。
@@ -212,6 +239,8 @@ static void A2Main(dispatch_block_t block) {
                 to:dest
         stageLabel:A2InstallStageDownloadJSON
            message:@"正在下载版本信息"
+        expectedSHA1:expectedSHA1
+       expectedSize:expectedSize
            thenRun:^(NSError *error) {
         if (error) { [self failWithError:error]; return; }
         [self afterVersionJSON:dest];
@@ -243,6 +272,8 @@ static void A2Main(dispatch_block_t block) {
     [self report:A2InstallStageDownloadJar progress:0 message:@"正在下载客户端…"];
     [self download:@[jarURL] to:jarDest stageLabel:A2InstallStageDownloadJar
            message:@"正在下载客户端"
+        expectedSHA1:client[@"sha1"]
+       expectedSize:[client[@"size"] longLongValue]
            thenRun:^(NSError *error) {
         if (error) { [self failWithError:error]; return; }
         [self installLibrariesFromJSON:json];
@@ -277,7 +308,7 @@ static void A2Main(dispatch_block_t block) {
          legacyProfile.versionID];
     }
 
-    NSMutableArray<NSArray<NSString *> *> *pending = [NSMutableArray array];
+    NSMutableArray<NSArray *> *pending = [NSMutableArray array];
     for (NSDictionary *lib in libraries) {
         if (![lib isKindOfClass:NSDictionary.class]) continue;
 
@@ -298,7 +329,11 @@ static void A2Main(dispatch_block_t block) {
         NSString *dest = [libRoot stringByAppendingPathComponent:relPath];
         if ([NSFileManager.defaultManager fileExistsAtPath:dest]) continue;   // 已有就跳过
 
-        [pending addObject:@[url, dest]];
+        // ★把 index 里的 size/sha1 一并向下载引擎与预统计传递★
+        //   size ⇒ 预统计零 HEAD；sha1 ⇒ 流式校验 + 已存在时可零流量跳过。
+        [pending addObject:@[url, dest,
+                             @([artifact[@"size"] longLongValue]),
+                             artifact[@"sha1"] ?: @""]];
     }
 
     if (pending.count == 0) {
@@ -375,6 +410,8 @@ static void A2Main(dispatch_block_t block) {
     [self report:A2InstallStageDownloadAssets progress:0 message:@"正在下载资源索引…"];
     [self download:@[indexURL] to:indexPath stageLabel:A2InstallStageDownloadAssets
            message:@"正在下载资源索引"
+        expectedSHA1:assetIndex[@"sha1"]
+       expectedSize:[assetIndex[@"size"] longLongValue]
            thenRun:^(NSError *error) {
         if (error) { [self failWithError:error]; return; }
         [self downloadAssetObjects:indexPath assetsRoot:assetsRoot];
@@ -396,7 +433,7 @@ static void A2Main(dispatch_block_t block) {
     }
 
     NSString *objectsRoot = [assetsRoot stringByAppendingPathComponent:@"objects"];
-    NSMutableArray<NSArray<NSString *> *> *pending = [NSMutableArray array];
+    NSMutableArray<NSArray *> *pending = [NSMutableArray array];
 
     for (NSString *key in objects) {
         NSDictionary *obj = objects[key];
@@ -412,7 +449,10 @@ static void A2Main(dispatch_block_t block) {
 
         NSString *url = [NSString stringWithFormat:@"%@/%@/%@",
                          kResourcesBaseURL, sub, hash];
-        [pending addObject:@[url, dest]];
+        // hash 本身就是 SHA1；size 来自 index ⇒ 预统计不再对几千个对象发 HEAD。
+        [pending addObject:@[url, dest,
+                             @([obj[@"size"] longLongValue]),
+                             hash ?: @""]];
     }
 
     if (pending.count == 0) {
@@ -488,7 +528,11 @@ static void A2Main(dispatch_block_t block) {
              message:[NSString stringWithFormat:@"正在安装 %@…", chosen.displayName]];
 
         // 真正执行安装
+        // ★生命周期★ installer 是异步下载的持有者：它的 _session 一旦被释放，
+        //   NSURLSession 会静默取消所有任务（现象：全部"开始下载"、零"完成"、零"失败"）。
+        //   所以必须由 self 强引用到安装结束。
         A2ModLoaderInstaller *installer = [[A2ModLoaderInstaller alloc] init];
+        self.activeLoaderInstaller = installer;
         [installer installLoader:chosen
                        mcVersion:self.request.mcVersion
                      versionName:self.request.versionName
@@ -499,6 +543,9 @@ static void A2Main(dispatch_block_t block) {
         }
                       completion:^(BOOL success, NSError *error) {
             __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            // 安装结束（成功或失败）才允许释放安装器与其 NSURLSession
+            self.activeLoaderInstaller = nil;
             if (self.cancelled) return;
             if (!success) { [self failWithError:error]; return; }
             [self installAPIModIfNeeded];
@@ -666,6 +713,25 @@ static void A2Main(dispatch_block_t block) {
       stageLabel:(A2InstallStage)stage
          message:(NSString *)message
          thenRun:(void (^)(NSError * _Nullable))then {
+    [self download:urls
+                to:dest
+        stageLabel:stage
+           message:message
+        expectedSHA1:nil
+       expectedSize:0
+           thenRun:then];
+}
+
+/// 单文件下载（可带 index 里现成的 SHA1 / size）。
+/// ★为什么带 size★ 批量预统计不再对每个文件发 HEAD；★为什么带 SHA1★ 下载引擎可
+/// 在落盘前流式校验，还能在文件已存在时直接零流量跳过。
+- (void)download:(NSArray<NSString *> *)urls
+              to:(NSString *)dest
+      stageLabel:(A2InstallStage)stage
+         message:(NSString *)message
+      expectedSHA1:(NSString * _Nullable)expectedSHA1
+     expectedSize:(int64_t)expectedSize
+         thenRun:(void (^)(NSError * _Nullable))then {
 
     if (self.cancelled) return;
 
@@ -677,6 +743,8 @@ static void A2Main(dispatch_block_t block) {
     }
     req.candidateURLs = list;
     req.destinationPath = dest;
+    req.expectedSHA1 = expectedSHA1;
+    req.expectedSize = expectedSize;
     req.allowZipFallbackCheck = YES;
 
     __weak typeof(self) weakSelf = self;
@@ -740,7 +808,7 @@ static void A2Main(dispatch_block_t block) {
 /// 上游原本是「逐个串行」——几十个库 + 上千个资源文件时慢得明显；
 /// 这里只改“同时在飞几个”，每个文件仍走同一条 download: 路径（候选/校验/断点不变），
 /// 单文件失败仍只计数、不中断整体。并发数默认 4，可用偏好键 A2DownloadConcurrency 覆盖(1~8)。
-- (void)downloadBatch:(NSArray<NSArray<NSString *> *> *)items
+- (void)downloadBatch:(NSArray<NSArray *> *)items
                 stage:(A2InstallStage)stage
            messageBase:(NSString *)base
               thenRun:(void (^)(NSError * _Nullable))then {
@@ -784,15 +852,21 @@ static void A2Main(dispatch_block_t block) {
             NSUInteger currentIndex = index;
             index++;
 
-            NSArray<NSString *> *pair = items[currentIndex];
-            NSString *url = pair.count > 0 ? pair[0] : nil;
-            NSString *dest = pair.count > 1 ? pair[1] : nil;
+            NSArray *pair = items[currentIndex];
+            NSString *url = (pair.count > 0 && [pair[0] isKindOfClass:NSString.class]) ? pair[0] : nil;
+            NSString *dest = (pair.count > 1 && [pair[1] isKindOfClass:NSString.class]) ? pair[1] : nil;
+            int64_t expectedSize = (pair.count > 2 && [pair[2] respondsToSelector:@selector(longLongValue)])
+                ? [pair[2] longLongValue] : 0;
+            NSString *expectedSHA1 = (pair.count > 3 && [pair[3] isKindOfClass:NSString.class])
+                ? pair[3] : nil;
             if (url.length == 0 || dest.length == 0) {
                 done++; failed++; continue;
             }
 
             [self download:@[url] to:dest stageLabel:stage
                    message:base
+              expectedSHA1:expectedSHA1
+             expectedSize:expectedSize
                    thenRun:^(NSError *error) {
                 __strong typeof(weakSelf) self = weakSelf;
                 if (!self) return;
@@ -897,16 +971,34 @@ static void A2Main(dispatch_block_t block) {
 /// 让进度条从第一秒就显示「已下载 0.0 MB / 共 X MB · 0%」，
 /// 而不是像之前那样"总量"随着每个文件开始下载才一截一截往上跳。
 /// 探不到的（服务端不给 Content-Length）不计入，之后仍按实际下载补。
-- (void)preflightSizesForItems:(NSArray<NSArray<NSString *> *> *)items
+- (void)preflightSizesForItems:(NSArray<NSArray *> *)items
                     completion:(void (^)(void))completion {
     if (items.count == 0) { if (completion) completion(); return; }
 
     NSMutableArray<NSString *> *urls = [NSMutableArray arrayWithCapacity:items.count];
-    for (NSArray<NSString *> *pair in items) {
-        NSString *u = (pair.count > 0) ? pair[0] : nil;
+    int64_t knownSum = 0;
+    for (NSArray *pair in items) {
+        int64_t known = (pair.count > 2 && [pair[2] respondsToSelector:@selector(longLongValue)])
+            ? [pair[2] longLongValue] : 0;
+        if (known > 0) {
+            // ★index 里已经给了 size（libraries/artifact、assets/object、assetIndex、client 都有）
+            //   ⇒ 不再为这几千个文件发 HEAD，直接把已知大小计入总量。
+            knownSum += known;
+            continue;
+        }
+        NSString *u = (pair.count > 0 && [pair[0] isKindOfClass:NSString.class]) ? pair[0] : nil;
         if (u.length) [urls addObject:u];
     }
-    if (urls.count == 0) { if (completion) completion(); return; }
+    if (urls.count == 0) {
+        @synchronized (self) {
+            self.a2BatchBytesTotal = knownSum;
+            self.a2BatchTotalKnown = knownSum > 0;
+        }
+        [A2Log log:@"[A2-DL] 预统计：%lu 个文件，总大小 %.1f MB（全部来自 index，0 次 HEAD）",
+                    (unsigned long)items.count, (double)knownSum / 1048576.0];
+        if (completion) completion();
+        return;
+    }
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.timeoutIntervalForRequest = 8;
@@ -915,7 +1007,7 @@ static void A2Main(dispatch_block_t block) {
     NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
 
     NSLock *lock = [NSLock new];
-    __block int64_t sum = 0;
+    __block int64_t sum = knownSum;
     __block NSUInteger pending = urls.count;
     __block BOOL finished = NO;
     NSTimeInterval deadline = [NSDate date].timeIntervalSince1970 + 15.0;
@@ -939,8 +1031,9 @@ static void A2Main(dispatch_block_t block) {
                 self.a2BatchTotalKnown = YES;
             }
         }
-        [A2Log log:@"[A2-DL] 预统计：%lu 个文件，总大小 %.1f MB（%s）",
-                    (unsigned long)urls.count, (double)value / 1048576.0,
+        [A2Log log:@"[A2-DL] 预统计：index 已给 %.1f MB + %lu 个文件 HEAD，总大小 %.1f MB（%s）",
+                    (double)knownSum / 1048576.0, (unsigned long)urls.count,
+                    (double)value / 1048576.0,
                     value > 0 ? "HEAD 命中" : "服务端未给大小，边下边算"];
         if (completion) completion();
     };

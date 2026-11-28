@@ -522,19 +522,16 @@ static void A2Main(dispatch_block_t b) {
 
 /// 当前版本实际使用的游戏目录。
 ///
-/// 隔离档位从版本管理器取 —— 整合包安装是在「已存在的版本」上叠加内容，
-/// 那个版本的档位已经确定，不该由安装器自己造一个默认值。
+/// 隔离计划从版本管理器取 —— 整合包安装是在「已存在的版本」上叠加内容，
+/// 那个版本的档位/逐项覆盖已经确定，不该由安装器自己造一个默认值。
 - (NSString *)gameDirectoryForCurrentVersion {
-    A2GamePath *path = [A2GamePath pathWithGameHome:self.gameHome];
-    A2IsolationMode mode = A2IsolationModeFull;
-
     for (A2Version *v in A2VersionManager.shared.versions) {
         if ([v.name isEqualToString:self.versionName]) {
-            mode = [v effectiveIsolationMode];
-            break;
+            return [v gameDirectory];
         }
     }
-    return [path gameDirectoryForVersion:self.versionName mode:mode];
+    // 版本还不在列表里（新装）：按「版本目录」落下，与本函数的历史行为一致。
+    return [[A2GamePath pathWithGameHome:self.gameHome] versionPath:self.versionName];
 }
 
 #pragma mark - overrides

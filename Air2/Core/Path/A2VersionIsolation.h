@@ -34,27 +34,17 @@
 //
 //  libraries 与 assets 始终共用，不随档位变化。
 //
-//  注意：本层只按「传入的档位」解析路径，不判断版本能否装模组。
-//  「仅 Mod 对某个版本是否生效」由 Version 层（A2Version.effectiveIsolationMode）
-//  判定后，把生效档位传进来。
+//  注意：本层只按「传入的隔离计划」解析路径，不判断版本能否装模组、也不读设置。
+//  生效计划由 A2IsolationMatrix 解析（实例覆盖 + 全局默认），由 Version 层传进来。
 //
+//  ★fab22 起★：上面的三档模型已由 A2IsolationMatrix（13 类 × 5 档位，
+//  全局默认 + 实例覆盖）取代。本文件保留「版本级配置（.air_version/config.json）」
+//  与「路径解析出口（A2GamePath）」，隔离判定统一走 A2IsolationPlan —— 单一真相。
 
 #import <Foundation/Foundation.h>
+#import "A2IsolationMatrix.h"
 
 NS_ASSUME_NONNULL_BEGIN
-
-/// 版本隔离档位。字符串取值与 PCL2 / HMCL 的 none / mod / full 一致。
-/// 「仅 Mod」的实际生效范围由 Version 层决定（只作用于能装模组的版本）。
-typedef NS_ENUM(NSInteger, A2IsolationMode) {
-    A2IsolationModeNone = 0,  ///< 关闭：所有数据都在游戏根目录，各版本共用
-    A2IsolationModeMod,       ///< 仅 Mod：只把「能装模组的版本」的 mods 隔离到版本目录
-    A2IsolationModeFull,      ///< 全部：所有版本的整个游戏目录都隔离到版本目录
-};
-
-/// 档位标识字符串（none / mod / full），用于日志与落盘。
-FOUNDATION_EXPORT NSString *A2IsolationModeToString(A2IsolationMode mode);
-/// 档位的中文显示名（关闭 / 仅 Mod / 全部）。
-FOUNDATION_EXPORT NSString *A2IsolationModeDisplayName(A2IsolationMode mode);
 
 /// 单个模块的覆盖开关状态（用于「跳过完整性检查」这类版本级覆盖项）。
 typedef NS_ENUM(NSInteger, A2SettingState) {
@@ -73,7 +63,6 @@ typedef NS_ENUM(NSInteger, A2VersionFolder) {
     A2VersionFolderCount
 };
 
-FOUNDATION_EXPORT NSString *A2VersionFolderName(A2VersionFolder folder);
 FOUNDATION_EXPORT NSString *A2VersionFolderDisplayName(A2VersionFolder folder);
 
 #pragma mark - 版本配置
@@ -81,8 +70,8 @@ FOUNDATION_EXPORT NSString *A2VersionFolderDisplayName(A2VersionFolder folder);
 /**
  * 版本级配置。挂在每个版本上，存在 {版本目录}/.air_version/config.json。
  *
- * 注意：版本隔离档位是全局的（见 A2Settings.versionIsolationMode），
- * 这里只放「这个版本自己的」覆盖项。
+ * 注意：隔离的「默认」是全局的（见 A2Settings.isolationPreset），
+ * 这里只放「这个版本自己的」覆盖项（档位 / 逐项开关 / 额外目录）。
  */
 @interface A2VersionIsolation : NSObject <NSCopying>
 
@@ -92,6 +81,17 @@ FOUNDATION_EXPORT NSString *A2VersionFolderDisplayName(A2VersionFolder folder);
 @property (nonatomic, assign, getter=isPinned) BOOL pinned;
 /// 内存分配（MB），-1 表示跟随全局
 @property (nonatomic, assign) NSInteger ramAllocation;
+
+// ---- ★隔离矩阵：实例覆盖★ ----
+/// 实例隔离档位（A2IsolationPreset）；A2IsolationPresetFollowGlobal(-1) = 跟随全局。
+/// 落盘键：`isolationPreset`。
+@property (nonatomic, assign) NSInteger isolationPreset;
+/// 实例逐项覆盖（categoryKey → @(BOOL)）；nil/空 = 完全跟随档位。
+/// 落盘键：`isolationCategories`。
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, NSNumber *> *isolationOverrides;
+/// 实例额外隔离目录（相对游戏目录的单段名，用户自由填）。
+/// 一经添加即按实例隔离（不随档位联动）。落盘键：`isolationExtraDirs`。
+@property (nonatomic, copy, nullable) NSArray<NSString *> *isolationExtraDirs;
 
 // ---- 版本级覆盖项 ----
 @property (nonatomic, copy, nullable) NSString *renderer;
@@ -163,6 +163,8 @@ FOUNDATION_EXPORT NSString *A2VersionFolderDisplayName(A2VersionFolder folder);
 - (NSString *)versionsHome;
 - (NSString *)librariesHome;
 - (NSString *)assetsHome;
+/// 游戏文件夹顶层的 shaderpacks（未隔离时的共享落点；光影包搜索链第 ② 层）。
+- (NSString *)shaderpacksHome;
 - (NSString *)versionPath:(NSString *)versionName;
 - (NSString *)versionJSONPath:(NSString *)versionName;
 - (NSString *)versionJarPath:(NSString *)versionName;
@@ -175,34 +177,29 @@ FOUNDATION_EXPORT NSString *A2VersionFolderDisplayName(A2VersionFolder folder);
                                           fileName:(NSString *)fileName
                                              error:(NSError **)error;
 
-/// 该版本实际使用的游戏目录。mode 为调用方传进来的「生效档位」。
-///   关闭 / 仅 Mod → 游戏根目录（各版本共用同一份数据）
-///   全部          → versions/{版本名}
+/// 该版本实际使用的游戏目录。plan 为调用方算好的「生效隔离计划」。
+///   计划里任一类（或额外目录）隔离 → versions/{版本名}（未隔离的类别由软链接共享）
+///   完全共享                      → 游戏根目录
 - (NSString *)gameDirectoryForVersion:(NSString *)versionName
-                                 mode:(A2IsolationMode)mode;
+                                 plan:(A2IsolationPlan *)plan;
 
-/// 模组目录。mode 为调用方传进来的「生效档位」。
-///   仅 Mod / 全部 → versions/{版本名}/mods
-///   关闭          → {游戏目录}/mods
-- (NSString *)modsDirectoryForVersion:(NSString *)versionName
-                                 mode:(A2IsolationMode)mode;
+/// 某个可隔离类别的实际路径（隔离 ⇒ 版本目录下；否则 ⇒ 游戏根目录下）。
+/// servers.dat / options.txt 返回文件路径，其余返回目录路径。
+- (NSString *)pathForCategory:(A2IsolationCategory)category
+                  versionName:(NSString *)versionName
+                         plan:(A2IsolationPlan *)plan;
 
-/// 某个可隔离模块的实际目录（mods 走模组目录，其余走游戏目录）
-- (NSString *)directoryForFolder:(A2VersionFolder)folder
-                     versionName:(NSString *)versionName
-                            mode:(A2IsolationMode)mode;
+/// 按计划建好该版本需要的目录，并为「不隔离」的类别在版本目录里建/修
+/// 指向游戏根目录的软链接（只改路径解析，不搬任何用户文件）。
+/// 已有同名真实目录时不覆盖、不删除 —— 保留原状并记一行日志。
+- (void)prepareDirectoriesForVersion:(NSString *)versionName plan:(A2IsolationPlan *)plan;
 
-/// 按档位建好该版本需要的目录。关闭档不建任何东西。
-- (void)ensureIsolationDirectoriesForVersion:(NSString *)versionName
-                                        mode:(A2IsolationMode)mode;
-
-/// 对齐共享 mods 目录（{gameHome}/mods）。
-///
-/// 仅 Mod 档：让 {gameHome}/mods 指向该版本的 mods 目录，建链前先把已有 mod 迁进
-/// 版本目录；迁不干净或同名冲突则放弃建链 —— 任何情况下都不删用户文件。
-/// 其他档位：若发现它是符号链接就恢复为真实目录。
-- (void)alignSharedModsDirectoryForVersion:(nullable NSString *)versionName
-                                      mode:(A2IsolationMode)mode;
+/// 光影包三级搜索链（SPEC §4）：
+///   ① versions/{版本名}/shaderpacks（该类别隔离时）
+///   ② {游戏根}/shaderpacks
+///   ③ Documents/minecraft/shaderpacks（全局回落，兼容旧口径）
+- (NSArray<NSString *> *)shaderpackSearchDirectoriesForVersion:(NSString *)versionName
+                                                          plan:(A2IsolationPlan *)plan;
 
 @end
 
