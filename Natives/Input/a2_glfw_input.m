@@ -112,10 +112,9 @@ static int a2_glfw_mods_from_flags(UIKeyModifierFlags flags) {
 // ============================================================================
 //  宿主视图：触摸 + 外接键盘
 // ============================================================================
-@interface A2GlfwView : UIView
-// ★不能叫 window★：UIView 自带 readonly 的 `window`(UIWindow *)，同名 long 会把它覆盖掉，
-//   UIKit 把本视图加进层级时问 [view window] 会拿到句柄数字 ⇒ objc_msgSend 崩。
-@property (nonatomic, assign) long  glfwWindow;
+//  对外可见的只有 A2GlfwView / glfwWindow / initWithWindowHandle:（见 a2_glfw_input.h）；
+//  下面这些是内部状态，留在本文件的类扩展里 —— 子类 A2GameHostView 用不到，也不许依赖。
+@interface A2GlfwView ()
 @property (nonatomic, assign) NSInteger activeTouches;
 /// 主触点（第一根手指）：多点触控时锁定它，避免光标在两根手指之间跳。
 @property (nonatomic, weak)   UITouch *a2PrimaryTouch;
@@ -230,18 +229,9 @@ static int a2_glfw_mods_from_flags(UIKeyModifierFlags flags) {
 
 // ---- 投递助手 ----
 - (void)postCursor:(CGPoint)p {
-    // ★2026-10-18★ 坐标单位 = ★点(point)★，不要乘屏幕缩放：
-    //   实测单点触控坐标本来就是准的（用户验证），乘 scale 会变成 3 倍偏移。
-    //   （老 Air 的 touchHotbar 那处乘 scale 是热点条的另一条通道，与光标位置不同源。）
-    A2GlfwEvent ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.window = self.glfwWindow;
-    ev.type = A2_GLFW_EVENT_CURSOR_POS;
-    ev.d0 = (double) p.x;
-    ev.d1 = (double) p.y;
-    // ★26.3★ 指针位置同步进 SDL（SdlInputBridge 用 lastX/lastY 给按键事件定位）
-    a2_sdl_input_cursor(p.x, p.y);
-    a2_glfw_event_post(&ev);
+    // 坐标单位 = ★点(point)★、不乘屏幕缩放的判定与事件构造只在 a2_glfw_input_post_cursor()
+    // 里做一次（宿主视图 sink / 路由器退化路径 / 本方法三处共用同一份口径）。
+    a2_glfw_input_post_cursor(self.glfwWindow, (double) p.x, (double) p.y);
 }
 
 - (void)postButton:(int)button action:(int)action mods:(int)mods {
@@ -519,8 +509,25 @@ static const NSTimeInterval kA2HoldDelay = 0.25;
 @end
 
 // ============================================================================
-//  工厂
+//  合成输入投递口（旧路径；改造后由 A2InputRouter 转调）
 // ============================================================================
+/// ★光标位置★（★单位 = 逻辑点，不要乘屏幕缩放★）。
+/// ★2026-10-18 实测★ 单点触控坐标本来就是准的（用户验证），乘 screen scale 会变成 3 倍偏移；
+///   （老 Air 的 touchHotbar 那处乘 scale 是热点条的另一条通道，与光标位置不同源。）
+/// 实现只有这一份：A2GlfwView 的 -postCursor:、A2GameHostView 的 sink、路由器退化路径都调它。
+/// 调用点：见上（三处），没有第四处。
+void a2_glfw_input_post_cursor(long window, double x, double y) {
+    A2GlfwEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.window = window;
+    ev.type = A2_GLFW_EVENT_CURSOR_POS;
+    ev.d0 = x;
+    ev.d1 = y;
+    // ★26.3★ 指针位置同步进 SDL（SdlInputBridge 用 lastX/lastY 给按键事件定位）
+    a2_sdl_input_cursor(x, y);
+    a2_glfw_event_post(&ev);
+}
+
 /// ★控件用★ 合成鼠标按键（button: 0=左 1=右；action: 1=按下 0=抬起）。
 /// 调用方：A2GameControlsView 的攻击(左)/使用(右)。
 void a2_glfw_input_post_mouse_button(long window, int button, int action) {
@@ -549,7 +556,7 @@ void a2_glfw_input_post_char(long window, int codepoint, int mods) {
 }
 
 /// ★游戏内控件用★ 合成一次按键事件（key 用 GLFW 键码；action: 1=按下 0=抬起）。
-/// 调用方：Air2/Player/Controls/A2GameControlsView（屏幕上的方向/跳跃/潜行等按钮）。
+/// 调用方：A2InputRouter 的 sink 与退化路径（改造前由 A2GameControlsView 直接调）。
 /// 为什么走同一条事件总线：MC 只认 GLFW 回调，绕开它自己造一条会与真实输入打架。
 void a2_glfw_input_post_key(long window, int key, int action) {
     A2GlfwEvent ev;
@@ -565,7 +572,20 @@ void a2_glfw_input_post_key(long window, int key, int action) {
 
 }
 
-UIView *a2_glfw_input_make_view(long window) {
-    A2GlfwView *view = [[A2GlfwView alloc] initWithWindowHandle:window];
-    return view;
+#pragma mark - 兼容入口（供老窗口实现调用）
+
+static long a2_compat_current_window = 0;
+
+UIView *a2_glfw_input_make_view(long window)
+{
+    a2_compat_current_window = window;
+    A2GlfwView *v = [[A2GlfwView alloc] initWithWindowHandle:window];
+    return v;
+}
+
+/* 老窗口实现（d43e935 版 a2_glfw_window.m）没有这个访问器，但新输入路由要用。
+   这里补一份：返回最近一次 make_view 绑定的句柄。 */
+__attribute__((weak)) long a2_glfw_window_current_handle(void)
+{
+    return a2_compat_current_window;
 }

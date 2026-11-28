@@ -4,6 +4,7 @@
 //
 
 #import "A2GameControlsView.h"
+#import <dlfcn.h>
 #include <sys/sysctl.h>
 #include <string.h>
 #import "a2_log.h"
@@ -29,10 +30,13 @@ static NSString *const kA2BindingsKey  = @"A2ControlBindings";   // {控件id: G
 static NSString *const kA2CtrlLayoutVerKey = @"A2ControlLayoutVersion";
 static const NSInteger kA2CtrlLayoutVer = 3;
 
-/// 输入层：把一次输入合成进 GLFW 事件总线（实现见 Natives/Input/a2_glfw_input.m）
-extern void a2_glfw_input_post_key(long window, int key, int action);
-extern void a2_glfw_input_post_mouse_button(long window, int button, int action);
-extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
+/// ★合成输入的唯一出口★（Natives/Input/A2InputRouter.h）：
+///   按键 / 鼠标键都经它 —— 它再转给 sink（= 宿主视图，唯一落点）或退化路径，
+///   本文件不再直接碰事件总线（改造前这里是三条 extern 手抄签名 + 各处直调）。
+/// 字符输入（A2_GLFW_EVENT_CHAR）不在路由器三类事件之内，仍用输入层原函数。
+#import "A2InputRouter.h"
+#import "A2AnalogInput.h"      // 无极摇杆：native → Java 共享区
+#import "a2_glfw_input.h"      // a2_glfw_input_post_char
 
 #pragma mark - 摇杆
 
@@ -117,7 +121,11 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
         [self setNeedsDisplay];
         return;
     }
-    CGFloat nx = dx / len, ny = dy / len;
+    // ★无极摇杆★ 传「带力度的向量」而不是单位向量：
+    //   长度 = 离中心的比例（0..1），方向 = 手指方向。
+    //   A2GameControlsView 里再拆回「单位方向（8 向兜底）」和「原始轴（Java 模拟量）」。
+    CGFloat mag = MIN(1.0, len / MAX(_radius, 1.0));
+    CGFloat nx = (dx / len) * mag, ny = (dy / len) * mag;
     // 疾跑 = 拖出半径的 80%
     // ★疾跑阈值★ iPad 上摇杆半径大、手指位移也大，80% 容易误判成疾跑
     //   ⇒ iPad 抬到 92%；另外允许用 A2StickSprintThreshold(0~1) 覆盖。
@@ -174,7 +182,10 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
 - (void)a2_logControlLayout;
 @end
 
-@implementation A2GameControlsView {
+@implementation A2GameControlsView
+
+
+ {
     long _window;
     A2MoveMode _moveMode;
 
@@ -193,6 +204,8 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
     UIButton *_keyboardButton;
     UIButton *_editButton;
     UIButton *_escButton;
+    UIButton *_shaderButton;   // ★2026-11-14 光影设置入口★
+    UIView *_shaderPanel;      // 光影参数面板（懒创建）
     NSMutableArray<UIButton *> *_hotbar;
     NSMutableDictionary<NSString *, UIView *> *_movable;   // 可自定义的控件（编辑模式用）
     UITextField *_kbField;
@@ -380,11 +393,12 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
 
     if (!_pressed[idx]) {
         _pressed[idx] = YES;
-        a2_glfw_input_post_key(_window, key, 1);
+        a2_input_post_key(key, 1);
+        a2_log_f(@"[A2-CTRL-KEY] down key=%d window=%ld", key, (long)_window);
     }
     if (doubleTap && !_sprintHeld) {
         _sprintHeld = YES;
-        a2_glfw_input_post_key(_window, kKeyLeftControl, 1);
+        a2_input_post_key(kKeyLeftControl, 1);
     }
     sender.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
 }
@@ -395,12 +409,13 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
     if (idx < 0) return;
     if (_pressed[idx]) {
         _pressed[idx] = NO;
-        a2_glfw_input_post_key(_window, key, 0);
+        a2_input_post_key(key, 0);
+        a2_log_f(@"[A2-CTRL-KEY] up key=%d window=%ld", key, (long)_window);
     }
     // 松开方向 → 放掉疾跑
     if (_sprintHeld) {
         _sprintHeld = NO;
-        a2_glfw_input_post_key(_window, kKeyLeftControl, 0);
+        a2_input_post_key(kKeyLeftControl, 0);
     }
     sender.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
 }
@@ -419,31 +434,40 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
 
 - (void)a2_toggleSneak {
     _sneaking = !_sneaking;
-    a2_glfw_input_post_key(_window, kKeyLeftShift, _sneaking ? 1 : 0);
+    a2_input_post_key(kKeyLeftShift, _sneaking ? 1 : 0);
     _sneakButton.backgroundColor = _sneaking
         ? [UIColor colorWithRed:0.42 green:0.65 blue:1.0 alpha:0.45]
         : [UIColor colorWithWhite:1.0 alpha:0.14];
 }
 
 - (void)a2_jumpDown {
-    a2_glfw_input_post_key(_window, kKeySpace, 1);
+    a2_input_post_key(kKeySpace, 1);
     _jumpButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.30];
 }
 
 - (void)a2_jumpUp {
-    a2_glfw_input_post_key(_window, kKeySpace, 0);
+    a2_input_post_key(kKeySpace, 0);
     _jumpButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
 }
 
 #pragma mark - 摇杆回调
 
 - (void)a2Stick:(UIView *)stick didChangeDirection:(CGPoint)dir sprint:(BOOL)sprint {
+    CGFloat mag = hypot(dir.x, dir.y);
+
+    // ★无极摇杆★ 轴方向换算：
+    //   视图 x 右为正，Minecraft leftImpulse 左为正 ⇒ 取反；
+    //   视图 y 下为正，Minecraft forwardImpulse 前为正 ⇒ 取反。
+    //   mag 就是力度（0..1），Java 侧直接写进 moveVector，不再被 normalize。
+    a2_analog_input_publish(-dir.x, -dir.y, mag > 0.0 ? 1 : 0);
+
     BOOL wantW = NO, wantA = NO, wantS = NO, wantD = NO;
-    if (dir.x != 0 || dir.y != 0) {
-        // 8 向：按象限取两轴
-        CGFloat ax = fabs(dir.x), ay = fabs(dir.y);
-        if (ay > 0.38) { if (dir.y < 0) wantW = YES; else wantS = YES; }
-        if (ax > 0.38) { if (dir.x < 0) wantA = YES; else wantD = YES; }
+    if (mag > 0.0) {
+        // 8 向兜底：用单位方向，阈值与改造前一致（0.38）。
+        CGFloat nx = dir.x / mag, ny = dir.y / mag;
+        CGFloat ax = fabs(nx), ay = fabs(ny);
+        if (ay > 0.38) { if (ny < 0) wantW = YES; else wantS = YES; }
+        if (ax > 0.38) { if (nx < 0) wantA = YES; else wantD = YES; }
     }
     [self a2_setKey:kKeyW on:wantW];
     [self a2_setKey:kKeyA on:wantA];
@@ -452,7 +476,7 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
 
     if (sprint != _sprintHeld) {
         _sprintHeld = sprint;
-        a2_glfw_input_post_key(_window, kKeyLeftControl, sprint ? 1 : 0);
+        a2_input_post_key(kKeyLeftControl, sprint ? 1 : 0);
     }
 }
 
@@ -465,7 +489,7 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
     if (idx < 0) return;
     if (_pressed[idx] == on) return;
     _pressed[idx] = on;
-    a2_glfw_input_post_key(_window, key, on ? 1 : 0);
+    a2_input_post_key(key, on ? 1 : 0);
 }
 
 #pragma mark - 收尾
@@ -475,14 +499,15 @@ extern void a2_glfw_input_post_char(long window, int codepoint, int mods);
     for (int i = 0; i < 4; i++) {
         if (_pressed[i]) {
             int keys[4] = { kKeyW, kKeyA, kKeyS, kKeyD };
-            a2_glfw_input_post_key(_window, keys[i], 0);
+            a2_input_post_key(keys[i], 0);
             _pressed[i] = NO;
         }
     }
     if (_sprintHeld) {
         _sprintHeld = NO;
-        a2_glfw_input_post_key(_window, kKeyLeftControl, 0);
+        a2_input_post_key(kKeyLeftControl, 0);
     }
+    a2_analog_input_reset();
 }
 
 /// ★关键★ 空白区域不能吃触摸：否则游戏/视角触摸全被这层挡住。
@@ -504,12 +529,12 @@ static int a2_touchSeen = 0;
         [self a2_releaseLatchedIfAny];
         [_useWatchdog invalidate]; _useWatchdog = nil;
         [_attackWatchdog invalidate]; _attackWatchdog = nil;
-        a2_glfw_input_post_mouse_button(_window, kMouseLeft, 0);
-        a2_glfw_input_post_mouse_button(_window, kMouseRight, 0);
+        a2_input_post_mouse(kMouseLeft, 0);
+        a2_input_post_mouse(kMouseRight, 0);
         [self a2_releaseAll];
         if (_sneaking) {
             _sneaking = NO;
-            a2_glfw_input_post_key(_window, kKeyLeftShift, 0);
+            a2_input_post_key(kKeyLeftShift, 0);
         }
     }
 }
@@ -548,6 +573,12 @@ static int a2_touchSeen = 0;
     [_escButton addTarget:self action:@selector(a2_tapEsc) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_escButton];
     _movable[@"esc"] = _escButton;
+
+    // ★光影设置★ 齿轮键：打开/关闭参数面板（exposure / bloom / vignette）
+    _shaderButton = [self a2_makeButton:@"⚙"];
+    [_shaderButton addTarget:self action:@selector(a2_toggleShaderPanel) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_shaderButton];
+    _movable[@"shader"] = _shaderButton;
 
     // ★方向键/潜行专用的 pan 白名单★ 这五键按住时不能被 pan 抢走触摸（见下面循环里的注释）。
     static NSSet<NSString *> *a2PanNoCancelIds = nil;
@@ -603,6 +634,7 @@ static int a2_touchSeen = 0;
     _f3Button.bounds        = CGRectMake(0, 0, 56, 56);
     _keyboardButton.bounds  = CGRectMake(0, 0, 56, 56);
     _escButton.bounds       = CGRectMake(0, 0, 56, 56);
+    _shaderButton.bounds    = CGRectMake(0, 0, 56, 56);
     [self a2_layoutDefaultButtons];
 }
 
@@ -623,6 +655,7 @@ static int a2_touchSeen = 0;
     _f3Button.center        = CGPointMake(W - 110, 96);
     _keyboardButton.center  = CGPointMake(W - 174, 96);
     _escButton.center       = CGPointMake(W - 302, 96);
+    _shaderButton.center    = CGPointMake(W - 238, 96);
 }
 
 #pragma mark - 默认布局：W/A/S/D/潜 五个独立键
@@ -776,8 +809,8 @@ static int a2_touchSeen = 0;
 
 - (void)a2_hot:(UIButton *)sender {
     int key = 48 + (int) sender.tag;
-    a2_glfw_input_post_key(_window, key, 1);
-    a2_glfw_input_post_key(_window, key, 0);
+    a2_input_post_key(key, 1);
+    a2_input_post_key(key, 0);
 }
 
 - (void)a2_buildKeyboardField {
@@ -790,8 +823,8 @@ static int a2_touchSeen = 0;
 
 - (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
     if (string.length == 0) {
-        a2_glfw_input_post_key(_window, 259, 1);
-        a2_glfw_input_post_key(_window, 259, 0);
+        a2_input_post_key(259, 1);
+        a2_input_post_key(259, 0);
         return NO;
     }
     for (NSUInteger i = 0; i < string.length; i++) {
@@ -801,8 +834,8 @@ static int a2_touchSeen = 0;
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    a2_glfw_input_post_key(_window, 257, 1);
-    a2_glfw_input_post_key(_window, 257, 0);
+    a2_input_post_key(257, 1);
+    a2_input_post_key(257, 0);
     return NO;
 }
 
@@ -825,22 +858,22 @@ static int a2_touchSeen = 0;
 #pragma mark - 动作
 
 - (void)a2_attackDown {
-    a2_glfw_input_post_mouse_button(_window, kMouseLeft, 1);
+    a2_input_post_mouse(kMouseLeft, 1);
     _attackButton.backgroundColor = [UIColor colorWithWhite:1 alpha:0.30];
     [_attackWatchdog invalidate];
-    // 捕获值而不是在 block 里解引用 weakSelf（clang: dereferencing a __weak pointer is not allowed）
-    const long win = _window;
+    // ★window 不再由本类带上★：抬起事件经 A2InputRouter 落到宿主视图绑定的那个窗口
+    //   （原来这里捕获 `win` 只是为了让 block 里不碰 _window；现在用不到了）。
     _attackWatchdog = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:NO block:^(NSTimer * _Nonnull timer) {
-        a2_glfw_input_post_mouse_button(win, kMouseLeft, 0);
+        a2_input_post_mouse(kMouseLeft, 0);
     }];
 }
 - (void)a2_attackUp {
     [_attackWatchdog invalidate]; _attackWatchdog = nil;
-    a2_glfw_input_post_mouse_button(_window, kMouseLeft, 0);
+    a2_input_post_mouse(kMouseLeft, 0);
     _attackButton.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
 }
 - (void)a2_useDown {
-    a2_glfw_input_post_mouse_button(_window, kMouseRight, 1);
+    a2_input_post_mouse(kMouseRight, 1);
     _useButton.backgroundColor = [UIColor colorWithWhite:1 alpha:0.30];
     // ★看门狗★ 若 touch-up 丢了（手势/系统取消），2 秒后强制松开右键，
     //   否则“点一下就一直放方块、再点一下才停”（用户实测）。
@@ -852,12 +885,12 @@ static int a2_touchSeen = 0;
 }
 - (void)a2_useUp {
     [_useWatchdog invalidate]; _useWatchdog = nil;
-    a2_glfw_input_post_mouse_button(_window, kMouseRight, 0);
+    a2_input_post_mouse(kMouseRight, 0);
     _useButton.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
 }
 - (void)a2_forceReleaseUse {
     _useWatchdog = nil;
-    a2_glfw_input_post_mouse_button(_window, kMouseRight, 0);
+    a2_input_post_mouse(kMouseRight, 0);
     _useButton.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
     a2_log_f(@"[A2-CONTROLS] 「用」键看门狗：强制松开右键");
 }
@@ -1491,7 +1524,7 @@ static int a2_touchSeen = 0;
 /// 松开锁存的修饰键（长按组合键控件、退出游戏、切布局时都会调）
 - (BOOL)a2_releaseLatchedIfAny {
     if (_latchedCid.length == 0) return NO;
-    a2_glfw_input_post_key(_window, _latchedModifier, 0);
+    a2_input_post_key(_latchedModifier, 0);
     a2_log_f(@"[A2-CONTROLS] 组合键释放：key=%d", _latchedModifier);
     [self a2_markLatched:NO forCid:_latchedCid];
     _latchedCid = nil;
@@ -1511,8 +1544,8 @@ static int a2_touchSeen = 0;
 - (void)a2_pressBound:(NSString *)cid fallback:(int)def {
     NSArray<NSNumber *> *codes = [self a2_codesForControl:cid fallback:def];
     int first = codes.firstObject.intValue;
-    if (first == -1) { a2_glfw_input_post_mouse_button(_window, 0, 1); a2_glfw_input_post_mouse_button(_window, 0, 0); return; }
-    if (first == -2) { a2_glfw_input_post_mouse_button(_window, 1, 1); a2_glfw_input_post_mouse_button(_window, 1, 0); return; }
+    if (first == -1) { a2_input_post_mouse(0, 1); a2_input_post_mouse(0, 0); return; }
+    if (first == -2) { a2_input_post_mouse(1, 1); a2_input_post_mouse(1, 0); return; }
 
     a2_log_f(@"[A2-CONTROLS] 按键合成 cid=%s keys=%s window=%ld",
              cid ? cid.UTF8String : "(nil)",
@@ -1522,9 +1555,9 @@ static int a2_touchSeen = 0;
     NSNumber *modifier = codes.firstObject;
 
     if (codes.count == 1) {
-        a2_glfw_input_post_key(_window, modifier.intValue, 1);
+        a2_input_post_key(modifier.intValue, 1);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            a2_glfw_input_post_key(self->_window, modifier.intValue, 0);
+            a2_input_post_key(modifier.intValue, 0);
         });
         return;
     }
@@ -1536,7 +1569,7 @@ static int a2_touchSeen = 0;
         if ([self a2_releaseLatchedIfAny]) return;
         _latchedCid = cid;
         _latchedModifier = modifier.intValue;
-        a2_glfw_input_post_key(_window, modifier.intValue, 1);
+        a2_input_post_key(modifier.intValue, 1);
         [self a2_markLatched:YES forCid:cid];
         a2_log_f(@"[A2-CONTROLS] 组合键锁存：按住 key=%d（%@）", _latchedModifier, cid);
         return;
@@ -1544,8 +1577,8 @@ static int a2_touchSeen = 0;
 
     if ([_latchedCid isEqualToString:cid]) {
         // 已按住 → 单点目标键
-        a2_glfw_input_post_key(_window, target.intValue, 1);
-        a2_glfw_input_post_key(_window, target.intValue, 0);
+        a2_input_post_key(target.intValue, 1);
+        a2_input_post_key(target.intValue, 0);
         a2_log_f(@"[A2-CONTROLS] 组合键单点：key=%d（修饰键保持 %d）", target.intValue, _latchedModifier);
         return;
     }
@@ -1554,7 +1587,7 @@ static int a2_touchSeen = 0;
     [self a2_releaseLatchedIfAny];
     _latchedCid = cid;
     _latchedModifier = modifier.intValue;
-    a2_glfw_input_post_key(_window, modifier.intValue, 1);
+    a2_input_post_key(modifier.intValue, 1);
     [self a2_markLatched:YES forCid:cid];
 }
 
@@ -1742,6 +1775,182 @@ static int a2_touchSeen = 0;
 
 - (void)a2_applyMoveMode:(NSInteger)mode {
     [self setMoveMode:(mode == A2MoveModeStick ? A2MoveModeStick : A2MoveModeDPad)];
+}
+
+
+
+#pragma mark - 光影设置面板（⚙）
+
+/// pack.json 的落地目录（Documents 优先，metallum 的 PackHost 会先读这里）。
+- (NSString *)a2_shaderPackDir
+{
+    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    if (docs.count == 0) return nil;
+    NSString *dir = [docs.firstObject stringByAppendingPathComponent:@"shaderpacks/air-default"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    // 首次：把包内的 fragment.metal 复制过来，否则 PackHost 找不到源文件
+    // ★2026-11-14 真机教训★ 这里原来只在"不存在"时拷贝 ⇒ 旧版本 shader 一直留在
+    //   Documents 里生效（对比度/饱和度滑条拖了没反应，因为旧 shader 没有那些步骤）。
+    //   现在每次都用包内最新 shader 覆盖；pack.json 只在缺失时补（保住用户的参数）。
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundledFrag = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Assets/shaderpacks/air-default/fragment.metal"];
+    NSString *frag = [dir stringByAppendingPathComponent:@"fragment.metal"];
+    if ([fm fileExistsAtPath:bundledFrag]) {
+        if ([fm fileExistsAtPath:frag]) [fm removeItemAtPath:frag error:NULL];
+        [fm copyItemAtPath:bundledFrag toPath:frag error:NULL];
+        NSLog(@"[A2-SHADER] 已用包内最新 shader 覆盖 Documents（避免旧 shader 生效）");
+    }
+    NSString *bundledJson = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Assets/shaderpacks/air-default/pack.json"];
+    NSString *jsonPath = [dir stringByAppendingPathComponent:@"pack.json"];
+    if ([fm fileExistsAtPath:bundledJson]) {
+        // ★2026-11-14★ 包内默认值要"补齐"到 Documents 那份里（Documents 优先级更高）。
+        //   原来只在文件不存在时拷贝 ⇒ 旧文件把所有新默认值盖掉了，看起来"调什么都没变化"。
+        NSDictionary *bundled = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:bundledJson] options:0 error:NULL];
+        NSMutableDictionary *current = nil;
+        if ([fm fileExistsAtPath:jsonPath]) {
+            NSDictionary *d = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:jsonPath] options:0 error:NULL];
+            current = [d isKindOfClass:NSDictionary.class] ? [d mutableCopy] : [NSMutableDictionary dictionary];
+        } else {
+            current = [NSMutableDictionary dictionary];
+        }
+        BOOL changed = NO;
+        for (NSString *k in bundled) {
+            if (current[k] == nil) { current[k] = bundled[k]; changed = YES; }
+        }
+        if (changed || ![fm fileExistsAtPath:jsonPath]) {
+            NSData *out = [NSJSONSerialization dataWithJSONObject:current options:NSJSONWritingPrettyPrinted error:NULL];
+            [out writeToFile:jsonPath atomically:YES];
+            NSLog(@"[A2-SHADER] 已把包内默认参数补齐到 Documents（缺 %lu 项）", (unsigned long)(bundled.count - current.count + (changed ? 0 : 0)));
+        }
+    }
+    return dir;
+}
+
+- (NSMutableDictionary *)a2_shaderParams
+{
+    NSString *dir = [self a2_shaderPackDir];
+    NSString *json = [dir stringByAppendingPathComponent:@"pack.json"];
+    NSData *data = [NSData dataWithContentsOfFile:json];
+    NSDictionary *obj = nil;
+    if (data != nil) {
+        obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    }
+    if (![obj isKindOfClass:NSDictionary.class]) {
+        // 没有就用包内默认
+        NSString *bundled = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Assets/shaderpacks/air-default/pack.json"];
+        NSData *bd = [NSData dataWithContentsOfFile:bundled];
+        obj = bd ? [NSJSONSerialization JSONObjectWithData:bd options:0 error:NULL] : nil;
+    }
+    NSMutableDictionary *d = [obj isKindOfClass:NSDictionary.class] ? [obj mutableCopy] : [NSMutableDictionary dictionary];
+    d[@"name"] = d[@"name"] ?: @"Air Default (native MSL)";
+    d[@"fragment"] = d[@"fragment"] ?: @"fragment.metal";
+    d[@"entry"] = d[@"entry"] ?: @"pack_fragment";
+    d[@"exposure"] = d[@"exposure"] ?: @(0.0);
+    d[@"bloom"] = d[@"bloom"] ?: @(0.0);
+    d[@"vignette"] = d[@"vignette"] ?: @(0.30);
+    d[@"contrast"] = d[@"contrast"] ?: @(1.05);
+    d[@"saturation"] = d[@"saturation"] ?: @(1.0);
+    d[@"temperature"] = d[@"temperature"] ?: @(0.0);
+    d[@"ssao"] = d[@"ssao"] ?: @(0.0);
+    d[@"godrays"] = d[@"godrays"] ?: @(0.0);
+    d[@"water"] = d[@"water"] ?: @(0.0);
+    d[@"fog"] = d[@"fog"] ?: @(0.0);
+    d[@"sharpen"] = d[@"sharpen"] ?: @(0.0);
+    d[@"sun"] = d[@"sun"] ?: @(1.0);
+    d[@"debug"] = d[@"debug"] ?: @(0.0);
+    d[@"enabled"] = d[@"enabled"] ?: @(YES);   // 光影包总开关（面板 UISwitch 写这里）
+    return d;
+}
+
+- (void)a2_writeShaderParams:(NSDictionary *)params
+{
+    NSString *dir = [self a2_shaderPackDir];
+    if (dir == nil) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:params options:NSJSONWritingPrettyPrinted error:NULL];
+    if (data != nil) {
+        [data writeToFile:[dir stringByAppendingPathComponent:@"pack.json"] atomically:YES];
+    }
+    // 让 metallum 重新读参数（dylib 导出 a2_pack_reload）
+    void (*reload)(void) = (void (*)(void)) dlsym(RTLD_DEFAULT, "a2_pack_reload");
+    if (reload != NULL) {
+        reload();
+        NSLog(@"[A2-SHADER] 参数已写入并请求重载：%@", params);
+    } else {
+        NSLog(@"[A2-SHADER] 参数已写入，但 a2_pack_reload 未导出（下次进游戏生效）");
+    }
+}
+
+- (void)a2_toggleShaderPanel
+{
+    if (_shaderPanel != nil) {
+        _shaderPanel.hidden = !_shaderPanel.hidden;
+        return;
+    }
+    NSMutableDictionary *params = [self a2_shaderParams];
+
+    CGFloat w = 300, h = 124;
+    CGFloat panelY = MAX(8.0, CGRectGetHeight(self.bounds) - h - 8.0);   // 贴底但不越界
+    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetWidth(self.bounds) - w - 16, panelY, w, h)];
+    box.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.92];
+    box.layer.cornerRadius = 14;
+    box.layer.borderWidth = 1;
+    box.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.18].CGColor;
+    box.userInteractionEnabled = YES;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, w - 32, 24)];
+    title.text = @"光影设置（Air Default）";
+    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    title.textColor = UIColor.whiteColor;
+    [box addSubview:title];
+
+    // ★光影包总开关★ 原来的 13 条滑条已删除，只留这一个开关（写 pack.json 的 enabled）
+    UILabel *switchLab = [[UILabel alloc] initWithFrame:CGRectMake(16, 44, w - 32 - 60, 31)];
+    switchLab.text = @"光影包";
+    switchLab.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    switchLab.textColor = UIColor.whiteColor;
+    [box addSubview:switchLab];
+
+    UISwitch *shaderSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(w - 16 - 51, 44, 51, 31)];
+    shaderSwitch.on = [params[@"enabled"] boolValue];
+    [shaderSwitch addTarget:self action:@selector(a2_shaderSwitchChanged:)
+           forControlEvents:UIControlEventValueChanged];
+    [box addSubview:shaderSwitch];
+
+    // ★状态行★ 只有三项都 ✓，SSAO/阴影/体积光/水面 才可能真的生效
+    {
+        int st[3] = {0, 0, 0};
+        int (*statusFn)(int *) = (int (*)(int *)) dlsym(RTLD_DEFAULT, "a2_pack_status");
+        if (statusFn != NULL) {
+            statusFn(st);
+        }
+        UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(16, 84, w - 32, 18)];
+        status.font = [UIFont systemFontOfSize:11];
+        status.textColor = [UIColor colorWithWhite:1 alpha:0.75];
+        status.text = [NSString stringWithFormat:@"管线%@ 深度%@ 相机%@",
+                       st[0] ? @"✓" : @"✗", st[1] ? @"✓" : @"✗", st[2] ? @"✓" : @"✗"];
+        [box addSubview:status];
+        NSLog(@"[A2-SHADER] 状态：管线=%d 深度=%d 相机=%d", st[0], st[1], st[2]);
+    }
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(w - 84, 8, 72, 30);
+    [close setTitle:@"关闭" forState:UIControlStateNormal];
+    [close addTarget:self action:@selector(a2_toggleShaderPanel) forControlEvents:UIControlEventTouchUpInside];
+    [box addSubview:close];
+
+    _shaderPanel = box;
+    [self addSubview:box];
+    NSLog(@"[A2-SHADER] 面板已打开 enabled=%@", params[@"enabled"]);
+}
+
+/// 光影包总开关：只写 enabled 一个键，随后 a2_writeShaderParams 落盘 + 请求重载。
+- (void)a2_shaderSwitchChanged:(UISwitch *)sw
+{
+    NSMutableDictionary *params = [self a2_shaderParams];
+    params[@"enabled"] = @(sw.isOn);
+    [self a2_writeShaderParams:params];
+    NSLog(@"[A2-SHADER] 光影包开关 → %@", sw.isOn ? @"开" : @"关");
 }
 
 
