@@ -279,10 +279,12 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
         _registry = registry;
         _installer = installer;
         _store = [[A2PluginPermissionStore alloc] initWithRegistry:registry];
-        // ★2026-11-01 真机反馈（阿帅）★ 这行的默认值曾写成 P1，而所有权限的
-        //   「生效里程碑」都是 P2 ⇒ 详情页把每一项都标成「当前版本不可用」。
-        //   宿主当前阶段就是 P2（纯 JSON 声明），这里必须与之对齐。
-        _hostMilestone = A2PluginMilestoneP2;
+        // ★P3b/P3c★ 页面、settings.write、launch.args/gameArgs 都已接线；
+        //   宿主的权限可用性必须跟实现对齐，否则 critical 项会在授权页被标成
+        //   「当前版本不可用」、用户根本无法授予（P3c 真机反馈：launch.args /
+        //   launch.gameArgs 授权不了，只有 launch.properties 生效）。
+        //   权限目录里最高里程碑是 P3b（launch.* 是 P3a），这里取 P3b。
+        _hostMilestone = A2PluginMilestoneP3b;
     }
     return self;
 }
