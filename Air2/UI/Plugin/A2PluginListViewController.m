@@ -250,6 +250,9 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
 - (void)finishImportWithResult:(nullable A2PluginInstallResult *)result
                          error:(nullable NSError *)error;
 
+/// P3c-2 总开关（默认 OFF）。真实写入 A2PluginLaunchArgsEnabled，下次启动生效。
+- (A2SettingsSection *)launchArgumentsToggleSection;
+
 @end
 
 @implementation A2PluginListViewController
@@ -353,8 +356,44 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
         [listSection addRow:[self rowForEntry:entry manifest:manifest]];
     }
     [self addSection:listSection];
+    [self addSection:[self launchArgumentsToggleSection]];
     [self addSection:[self updateSection]];
     [self addSection:[self importSection]];
+}
+
+/// P3c-2 总开关：默认 OFF。关闭时启动 argv 与改造前逐字一致；打开后只合并
+/// 「已启用且仍有对应权限」的插件，并在下次启动生效（当前进程不改已建好的命令）。
+- (A2SettingsSection *)launchArgumentsToggleSection {
+    A2SettingsSection *section =
+        [[A2SettingsSection alloc] initWithTitle:@"插件启动参数（实验）"];
+    section.footerText = @"默认关闭。打开后，已启用且仍有权限的插件可在下次启动时追加属性、"
+                         @"JVM 参数与游戏参数；禁用 / 卸载 / 撤权的插件立即排除，非法参数只丢弃不阻断启动。";
+    A2SettingsRow *row = [[A2SettingsRow alloc] init];
+    row.symbolName = @"slider.horizontal.3";
+    row.title = @"启用插件启动参数";
+    row.subtitle = A2PluginLaunchArgsFeatureEnabled()
+        ? @"已开启：下次启动生效" : @"已关闭：只暂存，不注入启动命令";
+    row.accessory = A2SettingsRowAccessorySwitch;
+    row.on = A2PluginLaunchArgsFeatureEnabled();
+    row.accessibilityIdentifier = @"plugin.launch.args.enabled";
+    __weak typeof(self) weakSelf = self;
+    row.onToggle = ^(BOOL isOn) {
+        [NSUserDefaults.standardUserDefaults setBool:isOn
+                                              forKey:A2PluginLaunchArgsEnabledDefaultsKey];
+        [NSUserDefaults.standardUserDefaults synchronize];
+        [A2Log criterion:@"[A2-PLUGIN-UI] 插件启动参数总开关=%@（下次启动生效）",
+         isOn ? @"on" : @"off"];
+        __strong typeof(weakSelf) self = weakSelf;
+        [A2Toast show:(isOn ? @"已开启：下次启动生效" : @"已关闭：不会注入插件启动参数")
+               inView:self.view];
+        // 不立刻 move 行：与其它开关一致，下一轮 runloop 重画，避免在回调里拆自己的行。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self reload];
+        });
+    };
+    [section addRow:row];
+    return section;
 }
 
 #pragma mark 更新源
