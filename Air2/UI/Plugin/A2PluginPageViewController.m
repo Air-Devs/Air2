@@ -71,7 +71,8 @@ static NSString *A2PluginPageContentSecurityPolicy(BOOL allowNetwork) {
 
 @implementation A2PluginPageSchemeHandler
 
-- (void)startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+    (void)webView;
     NSURLRequest *request = urlSchemeTask.request;
     NSString *method = request.HTTPMethod.uppercaseString ?: @"GET";
     if (![method isEqualToString:@"GET"] && ![method isEqualToString:@"HEAD"]) {
@@ -132,8 +133,10 @@ static NSString *A2PluginPageContentSecurityPolicy(BOOL allowNetwork) {
     [urlSchemeTask didFinish];
 }
 
-- (void)stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
     // 所有回调都在本方法返回前同步完成（资源上限 8 MB），没有跨 runloop 的在途状态。
+    (void)webView;
+    (void)urlSchemeTask;
 }
 
 - (void)finishTask:(id<WKURLSchemeTask>)urlSchemeTask
