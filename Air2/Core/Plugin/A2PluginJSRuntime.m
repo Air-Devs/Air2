@@ -32,6 +32,8 @@
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
+#import <dlfcn.h>
+#include <stdbool.h>
 #define A2_PLUGIN_HAS_JSCORE 1
 #else
 #define A2_PLUGIN_HAS_JSCORE 0
@@ -53,9 +55,76 @@ static const NSUInteger kA2PluginJSStorageTotalMaxBytes = 1024 * 1024;
 static const NSUInteger kA2PluginJSFailureThreshold = 3;
 static const NSUInteger kA2PluginJSBudgetThreshold = 30;
 
+/// 启动参数写入上限（PLUGIN-API 5 / PLUGIN-SECURITY 5.5）。
+static const NSUInteger kA2PluginJSLaunchPropertyValueMaxBytes = 2 * 1024;
+static const NSUInteger kA2PluginJSLaunchPropertyMaxCount = 64;
+static const NSUInteger kA2PluginJSLaunchArgsMaxCount = 64;
+static const NSUInteger kA2PluginJSLaunchArgMaxBytes = 2 * 1024;
+static const NSUInteger kA2PluginJSLaunchTotalMaxBytes = 16 * 1024;
+static const NSUInteger kA2PluginJSToastMaxBytes = 512;
+
+/// 入口脚本自身也必须有硬时限：顶层死循环同样不能卡住宿主队列。
+/// 实测 JavaScriptCore 的看门狗在首次使用且时限取 5s 时偶尔会拖到 ~23s；
+/// 2s 档在连续压测中稳定命中，因此入口取 2s（正常 entry 远低于此）。
+static const double kA2PluginJSEntryTimeoutMS = 2000.0;
+static const double kA2PluginJSBootstrapTimeoutMS = 1000.0;
+
+#if A2_PLUGIN_HAS_JSCORE
+typedef bool (*A2JSShouldTerminateCallback)(JSContextGroupRef, void *);
+typedef void (*A2JSSetExecutionTimeLimitFn)(JSContextGroupRef, double,
+                                            A2JSShouldTerminateCallback, void *);
+typedef void (*A2JSClearExecutionTimeLimitFn)(JSContextGroupRef);
+
+static A2JSSetExecutionTimeLimitFn A2JSSetExecutionTimeLimitFunction(void) {
+    static A2JSSetExecutionTimeLimitFn function = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        function = (A2JSSetExecutionTimeLimitFn)
+            dlsym(RTLD_DEFAULT, "JSContextGroupSetExecutionTimeLimit");
+        if (function == NULL) {
+            // RTLD_DEFAULT 在个别系统上不包含已加载框架的私有符号；显式打开再查一次。
+            void *handle = dlopen("/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore",
+                                  RTLD_LAZY | RTLD_LOCAL);
+            if (handle != NULL) {
+                function = (A2JSSetExecutionTimeLimitFn)
+                    dlsym(handle, "JSContextGroupSetExecutionTimeLimit");
+            }
+        }
+    });
+    return function;
+}
+
+static A2JSClearExecutionTimeLimitFn A2JSClearExecutionTimeLimitFunction(void) {
+    static A2JSClearExecutionTimeLimitFn function = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        function = (A2JSClearExecutionTimeLimitFn)
+            dlsym(RTLD_DEFAULT, "JSContextGroupClearExecutionTimeLimit");
+        if (function == NULL) {
+            void *handle = dlopen("/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore",
+                                  RTLD_LAZY | RTLD_LOCAL);
+            if (handle != NULL) {
+                function = (A2JSClearExecutionTimeLimitFn)
+                    dlsym(handle, "JSContextGroupClearExecutionTimeLimit");
+            }
+        }
+    });
+    return function;
+}
+#endif
+
 BOOL A2PluginJSCoreAvailable(void) {
 #if A2_PLUGIN_HAS_JSCORE
     return YES;
+#else
+    return NO;
+#endif
+}
+
+BOOL A2PluginJSExecutionInterruptAvailable(void) {
+#if A2_PLUGIN_HAS_JSCORE
+    return A2JSSetExecutionTimeLimitFunction() != NULL &&
+           A2JSClearExecutionTimeLimitFunction() != NULL;
 #else
     return NO;
 #endif
@@ -316,10 +385,22 @@ static NSString *const kA2PluginJSBootstrap =
     "    });\n"
     "  }\n"
     "  if (caps.launch) {\n"
-    "    air2.launch = Object.freeze({\n"
+    "    var launch = {\n"
     "      isGranted: function (permissionId) { return invoke('launch.isGranted', { id: String(permissionId) }); },\n"
     "      getState: function () { return invoke('launch.state', null); }\n"
-    "    });\n"
+    "    };\n"
+    "    if (caps.launchProperties) {\n"
+    "      launch.setProperty = function (name, value) {\n"
+    "        invoke('launch.setProperty', { name: String(name), value: String(value) });\n"
+    "      };\n"
+    "    }\n"
+    "    if (caps.launchArgs) {\n"
+    "      launch.addArg = function (arg) { invoke('launch.addArg', { arg: String(arg) }); };\n"
+    "    }\n"
+    "    if (caps.launchGameArgs) {\n"
+    "      launch.addGameArg = function (arg) { invoke('launch.addGameArg', { arg: String(arg) }); };\n"
+    "    }\n"
+    "    air2.launch = Object.freeze(launch);\n"
     "  }\n"
     "  Object.freeze(air2);\n"
     "  Object.defineProperty(g, 'air2', { value: air2, writable: false, configurable: false, enumerable: true });\n"
@@ -363,6 +444,28 @@ static NSString *const kA2PluginJSDisabledGlobals =
     "  }\n"
     "})(this);\n";
 
+#pragma mark - 执行时限
+
+#if A2_PLUGIN_HAS_JSCORE
+/// JSCore 的看门狗线程只碰这两个 atomic 标志，不调用 ObjC 对象方法、不拿宿主锁，
+/// 避免在中断路径上引入第二处死锁。
+@interface A2JSExecutionLimitState : NSObject
+@property (atomic, assign) BOOL active;
+@property (atomic, assign) BOOL tripped;
+@end
+
+@implementation A2JSExecutionLimitState
+@end
+
+static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
+    (void)group;
+    A2JSExecutionLimitState *state = (__bridge A2JSExecutionLimitState *)context;
+    if (state == nil || !state.active) return false;
+    state.tripped = YES;
+    return true;
+}
+#endif
+
 #pragma mark - 运行时
 
 @interface A2PluginJSRuntime ()
@@ -391,12 +494,19 @@ static NSString *const kA2PluginJSDisabledGlobals =
 @property (nonatomic, strong) id pluginDefinition;
 @property (nonatomic, assign) NSUInteger definitionCallCount;
 @property (nonatomic, copy, nullable) NSString *definitionError;
-@property (nonatomic, assign) BOOL callbackTimedOut;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *callbackFailureCounts;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *storage;
 @property (nonatomic, assign) BOOL storageLoaded;
 @property (nonatomic, strong) NSDictionary<NSString *, NSString *> *localeTable;
 @property (nonatomic, assign) BOOL localeLoaded;
+
+/// 启动参数暂存：全部在插件队列上写，读取走 pendingLaunchState 的同步快照。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *pendingProperties;
+@property (nonatomic, strong) NSMutableArray<NSString *> *pendingJVMArgs;
+@property (nonatomic, strong) NSMutableArray<NSString *> *pendingGameArgs;
+#if A2_PLUGIN_HAS_JSCORE
+@property (nonatomic, strong) A2JSExecutionLimitState *executionLimitState;
+#endif
 
 - (void)logLine:(NSString *)line;
 - (BOOL)hasAnyPermission:(NSArray<NSString *> *)permissions;
@@ -428,11 +538,27 @@ static NSString *const kA2PluginJSDisabledGlobals =
                         encoding:(NSString *)encoding
                            error:(NSError **)error;
 - (BOOL)removeToken:(NSString *)token error:(NSError **)error;
+
+- (BOOL)appendLaunchArgument:(id)argumentValue
+                        kind:(NSString *)kind
+                 destination:(NSMutableArray<NSString *> *)destination
+                   error:(NSError **)error;
+- (BOOL)applyLaunchPropertyNamed:(id)nameValue
+                           value:(id)valueValue
+                           error:(NSError **)error;
+- (NSDictionary<NSString *, id> *)launchStateSnapshot;
+- (void)publishLaunchState;
+- (BOOL)toastMessage:(id)messageValue error:(NSError **)error;
+
 #if A2_PLUGIN_HAS_JSCORE
 - (nullable NSError *)evaluateScript:(NSString *)script
                              context:(JSContext *)context
                             sourceURL:(nullable NSURL *)sourceURL
-                           errorLabel:(NSString *)label;
+                           errorLabel:(NSString *)label
+                           timeoutMS:(double)timeoutMS;
+- (void)primeExecutionLimitForContext:(JSContext *)context;
+- (BOOL)armExecutionLimitForContext:(JSContext *)context timeoutMS:(double)timeoutMS;
+- (BOOL)disarmExecutionLimitForContext:(JSContext *)context;
 - (void)installBridgeInContext:(JSContext *)context;
 - (JSValue *)bridgeReplyForOperation:(JSValue *)operation
                              payload:(JSValue *)payload
@@ -465,6 +591,12 @@ static NSString *const kA2PluginJSDisabledGlobals =
             [NSString stringWithFormat:@"dev.airdevs.air2.plugin.js.%@", _pluginId].UTF8String,
             DISPATCH_QUEUE_SERIAL);
         _callbackFailureCounts = [NSMutableDictionary dictionary];
+        _pendingProperties = [NSMutableDictionary dictionary];
+        _pendingJVMArgs = [NSMutableArray array];
+        _pendingGameArgs = [NSMutableArray array];
+#if A2_PLUGIN_HAS_JSCORE
+        _executionLimitState = [A2JSExecutionLimitState new];
+#endif
         _isLoaded = NO;
         _isBooted = NO;
         _isUnloaded = NO;
@@ -506,6 +638,15 @@ static NSString *const kA2PluginJSDisabledGlobals =
             *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_FIELD",
                                @"只有 type: js 的插件有 JS 运行时");
         }
+        return NO;
+    }
+    if (!A2PluginJSExecutionInterruptAvailable()) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailable, @"E_NOT_SUPPORTED",
+                               @"当前 JavaScriptCore 缺少可中断执行 API，"
+                               @"为避免插件死循环永久占住队列，拒绝运行 JS 插件");
+        }
+        [self logLine:@"拒绝载入：JavaScriptCore 不支持执行时限中断"];
         return NO;
     }
     if (!A2PluginIsValidJSEntryPath(self.manifest.entry)) {
@@ -562,11 +703,13 @@ static NSString *const kA2PluginJSDisabledGlobals =
         JSContext *context = [[JSContext alloc] init];
         context.name = self.pluginId;
         [self installBridgeInContext:context];
+        [self primeExecutionLimitForContext:context];
 
         NSError *bootstrapError = [self evaluateScript:kA2PluginJSBootstrap
                                                context:context
                                               sourceURL:nil
-                                             errorLabel:@"air2 能力注入"];
+                                             errorLabel:@"air2 能力注入"
+                                             timeoutMS:kA2PluginJSBootstrapTimeoutMS];
         if (bootstrapError) {
             if (error) *error = bootstrapError;
             return NO;
@@ -575,7 +718,8 @@ static NSString *const kA2PluginJSDisabledGlobals =
         NSError *disableError = [self evaluateScript:kA2PluginJSDisabledGlobals
                                              context:context
                                             sourceURL:nil
-                                           errorLabel:@"禁用面安装"];
+                                           errorLabel:@"禁用面安装"
+                                           timeoutMS:kA2PluginJSBootstrapTimeoutMS];
         if (disableError) {
             if (error) *error = disableError;
             return NO;
@@ -584,7 +728,8 @@ static NSString *const kA2PluginJSDisabledGlobals =
         NSError *entryError = [self evaluateScript:script
                                            context:context
                                           sourceURL:[NSURL fileURLWithPath:standardEntry]
-                                         errorLabel:@"entry.js 执行"];
+                                         errorLabel:@"entry.js 执行"
+                                         timeoutMS:kA2PluginJSEntryTimeoutMS];
         if (entryError) {
             if (error) *error = entryError;
             return NO;
@@ -632,30 +777,112 @@ static NSString *const kA2PluginJSDisabledGlobals =
 - (nullable NSError *)evaluateScript:(NSString *)script
                              context:(JSContext *)context
                             sourceURL:(nullable NSURL *)sourceURL
-                           errorLabel:(NSString *)label {
+                           errorLabel:(NSString *)label
+                           timeoutMS:(double)timeoutMS {
+    if (![self armExecutionLimitForContext:context timeoutMS:timeoutMS]) {
+        return A2JSError(A2PluginJSRuntimeErrorUnavailable, @"E_NOT_SUPPORTED",
+                         @"无法为 %@ 安装可中断执行时限", label);
+    }
+
     JSValue *value = nil;
+    NSString *hostException = nil;
     @try {
         value = [context evaluateScript:script withSourceURL:sourceURL];
         (void)value;
     } @catch (NSException *exception) {
-        return A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
-                         @"%@ 抛出宿主异常：%@", label, exception.reason ?: exception.name);
+        hostException = exception.reason ?: exception.name ?: @"宿主异常";
     }
+
+    BOOL timedOut = [self disarmExecutionLimitForContext:context];
     JSValue *exception = context.exception;
     if (exception != nil && !exception.isUndefined) {
+        if (hostException.length == 0) hostException = exception.toString ?: @"未知 JS 异常";
         context.exception = nil;
-        NSString *message = exception.toString ?: @"未知 JS 异常";
-        return A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
-                         @"%@ 失败：%@", label, message);
+    } else {
+        context.exception = nil;
     }
-    context.exception = nil;
+
+    if (timedOut) {
+        self.timeoutCount = self.timeoutCount + 1;
+        self.lastCallback = label;
+        self.lastErrorCode = @"E_TIMEOUT";
+        self.lastErrorMessage = [NSString stringWithFormat:@"%@ 超过 %.0f ms", label, timeoutMS];
+        [self logLine:[NSString stringWithFormat:
+                       @"plugin-timeout %@ 入口 %@ 超过 %.0f ms（JSCore 已中断执行）",
+                       self.pluginId, label, timeoutMS]];
+        return A2JSError(A2PluginJSRuntimeErrorTimeout, @"E_TIMEOUT",
+                         @"%@ 超过硬超时 %.0f ms，执行已被中断", label, timeoutMS);
+    }
+    if (hostException.length > 0) {
+        if (exception != nil) context.exception = nil;
+        return A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
+                         @"%@ 抛出异常：%@", label, hostException);
+    }
     return nil;
+}
+
+- (void)primeExecutionLimitForContext:(JSContext *)context {
+    A2JSSetExecutionTimeLimitFn setLimit = A2JSSetExecutionTimeLimitFunction();
+    A2JSClearExecutionTimeLimitFn clearLimit = A2JSClearExecutionTimeLimitFunction();
+    if (setLimit == NULL || clearLimit == NULL || context == nil) return;
+    JSContextGroupRef group = JSContextGetGroup(context.JSGlobalContextRef);
+    if (group == NULL) return;
+
+    A2JSExecutionLimitState *state = self.executionLimitState;
+    state.active = NO;
+    state.tripped = NO;
+    clearLimit(group);
+
+    // 先让 JSCore 的看门狗跑一次空脚本：实测能稳定后续 timer 的唤醒节奏。
+    state.active = YES;
+    setLimit(group, 0.001, A2JSExecutionLimitCallback, (__bridge void *)state);
+    @try {
+        (void)[context evaluateScript:@"0;"];
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+    clearLimit(group);
+    state.active = NO;
+    state.tripped = NO;
+    context.exception = nil;
+}
+
+- (BOOL)armExecutionLimitForContext:(JSContext *)context timeoutMS:(double)timeoutMS {
+    A2JSSetExecutionTimeLimitFn setLimit = A2JSSetExecutionTimeLimitFunction();
+    A2JSClearExecutionTimeLimitFn clearLimit = A2JSClearExecutionTimeLimitFunction();
+    if (setLimit == NULL || clearLimit == NULL || context == nil) return NO;
+    JSContextGroupRef group = JSContextGetGroup(context.JSGlobalContextRef);
+    if (group == NULL) return NO;
+
+    A2JSExecutionLimitState *state = self.executionLimitState;
+    state.active = NO;
+    state.tripped = NO;
+    clearLimit(group);
+    state.active = YES;
+    setLimit(group, MAX(timeoutMS, 1.0) / 1000.0,
+             A2JSExecutionLimitCallback, (__bridge void *)state);
+    return YES;
+}
+
+- (BOOL)disarmExecutionLimitForContext:(JSContext *)context {
+    A2JSClearExecutionTimeLimitFn clearLimit = A2JSClearExecutionTimeLimitFunction();
+    if (clearLimit != NULL && context != nil) {
+        JSContextGroupRef group = JSContextGetGroup(context.JSGlobalContextRef);
+        if (group != NULL) clearLimit(group);
+    }
+    A2JSExecutionLimitState *state = self.executionLimitState;
+    BOOL tripped = state.tripped;
+    state.active = NO;
+    return tripped;
 }
 
 - (void)installBridgeInContext:(JSContext *)context {
     NSMutableDictionary<NSString *, id> *caps = [NSMutableDictionary dictionary];
     caps[@"version"] = @([self hasAnyPermission:@[ @"version.decorate", @"version.patch" ]]);
     caps[@"launch"] = @([self hasLaunchPermission]);
+    caps[@"launchProperties"] = @([self hasAnyPermission:@[ @"launch.properties" ]]);
+    caps[@"launchArgs"] = @([self hasAnyPermission:@[ @"launch.args" ]]);
+    caps[@"launchGameArgs"] = @([self hasAnyPermission:@[ @"launch.gameArgs" ]]);
     caps[@"uiContribute"] = @([self hasAnyPermission:@[ @"ui.contribute" ]]);
     caps[@"uiOverride"] = @([self hasAnyPermission:@[ @"ui.override" ]]);
     caps[@"instanceGuard"] = @([self hasAnyPermission:@[ @"instance.guard" ]]);
@@ -853,76 +1080,55 @@ static NSString *const kA2PluginJSDisabledGlobals =
     double softMS = A2PluginJSCallbackSoftBudgetMS(callback);
     double hardMS = A2PluginJSCallbackHardTimeoutMS(callback);
     if (hardMS <= 0) hardMS = 2000.0;
-    NSUInteger timeoutBefore = self.timeoutCount;
     double started = [NSDate timeIntervalSinceReferenceDate];
-    __block BOOL finished = NO;
-    __weak A2PluginJSRuntime *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hardMS * NSEC_PER_MSEC)),
-                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        A2PluginJSRuntime *strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-        BOOL shouldLog = NO;
-        @synchronized(strongSelf) {
-            if (!finished) {
-                strongSelf.callbackTimedOut = YES;
-                shouldLog = YES;
-            }
+
+    if (![self armExecutionLimitForContext:context timeoutMS:hardMS]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailable, @"E_NOT_SUPPORTED",
+                               @"无法为 %@ 安装可中断执行时限", callback);
         }
-        if (shouldLog) {
-            strongSelf.timeoutCount = strongSelf.timeoutCount + 1;
-            [strongSelf logLine:[NSString stringWithFormat:
-                                  @"plugin-timeout %@ 回调 %@ 超过 %.0f ms（本次结果作废）",
-                                  strongSelf.pluginId, callback, hardMS]];
-        }
-    });
+        return NO;
+    }
 
     NSString *exceptionMessage = nil;
     JSValue *value = nil;
     @try {
         value = [function callWithArguments:jsArguments];
-        JSValue *exception = context.exception;
-        if (exception != nil && !exception.isUndefined) {
-            exceptionMessage = exception.toString ?: @"未知 JS 异常";
-            context.exception = nil;
-        }
     } @catch (NSException *exception) {
         exceptionMessage = exception.reason ?: exception.name ?: @"宿主异常";
     }
 
-    BOOL timedOut = NO;
-    @synchronized(self) {
-        finished = YES;
-        timedOut = self.callbackTimedOut;
-        self.callbackTimedOut = NO;
+    BOOL timedOut = [self disarmExecutionLimitForContext:context];
+    JSValue *exception = context.exception;
+    if (exception != nil && !exception.isUndefined) {
+        if (exceptionMessage.length == 0) {
+            exceptionMessage = exception.toString ?: @"未知 JS 异常";
+        }
+        context.exception = nil;
+    } else {
+        context.exception = nil;
     }
     double durationMS = ([NSDate timeIntervalSinceReferenceDate] - started) * 1000.0;
 
-    // 看门狗是「尽力而为」：JSCore 公共 API 不能从另一条线程中断脚本，设备繁忙时
-    // dispatch_after 也可能晚到。回调返回后用实际耗时补判一次，保证硬超时语义
-    // 在「慢但最终返回」的脚本上也可验证；真正死循环仍只占住该插件自己的队列。
-    if (!timedOut && durationMS >= hardMS) {
-        timedOut = YES;
-        if (self.timeoutCount == timeoutBefore) {
-            self.timeoutCount = timeoutBefore + 1;
-            [self logLine:[NSString stringWithFormat:
-                           @"plugin-timeout %@ 回调 %@ 实际耗时 %.1f ms（补判，本次结果作废）",
-                           self.pluginId, callback, durationMS]];
-        }
-    }
+    // JSCore 的看门狗是主动中断；这里再按实际耗时补判一次，覆盖设备繁忙时
+    // 定时器晚到、但回调整体仍超过硬上限的情况。
+    if (!timedOut && durationMS >= hardMS) timedOut = YES;
 
     self.lastCallback = callback;
     self.lastDurationMilliseconds = durationMS;
 
     if (timedOut) {
+        self.timeoutCount = self.timeoutCount + 1;
         self.lastErrorCode = @"E_TIMEOUT";
         self.lastErrorMessage = [NSString stringWithFormat:@"%@ 超过 %.0f ms", callback, hardMS];
+        [self logLine:[NSString stringWithFormat:
+                       @"plugin-timeout %@ 回调 %@ 超过 %.0f ms（耗时 %.1f ms，JSCore 已中断执行）",
+                       self.pluginId, callback, hardMS, durationMS]];
         if (error) {
             *error = A2JSError(A2PluginJSRuntimeErrorTimeout, @"E_TIMEOUT",
-                               @"%@ 超过硬超时 %.0f ms，本次结果作废", callback, hardMS);
+                               @"%@ 超过硬超时 %.0f ms，执行已被中断、本次结果作废",
+                               callback, hardMS);
         }
-        [self logLine:[NSString stringWithFormat:
-                       @"plugin-timeout 已作废 %@ 的 %@ 返回值（耗时 %.1f ms）",
-                       self.pluginId, callback, durationMS]];
         return NO;
     }
 
@@ -1005,6 +1211,261 @@ static NSString *const kA2PluginJSDisabledGlobals =
     self.consecutiveFailureCount = 0;
 }
 
+#pragma mark - 启动参数 / UI 写入
+
+static BOOL A2JSHasCommandFlag(NSString *argument, NSString *flag) {
+    for (NSString *rawToken in [argument componentsSeparatedByCharactersInSet:
+                                NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+        NSString *token = [rawToken lowercaseString];
+        if (token.length == 0) continue;
+        NSString *name = [token componentsSeparatedByString:@"="].firstObject ?: @"";
+        if ([name isEqualToString:flag]) return YES;
+    }
+    return NO;
+}
+
+static BOOL A2JSContainsDangerousProperty(NSString *argument) {
+    NSString *lower = [argument lowercaseString];
+    NSRange range = [lower rangeOfString:@"-dminecraft.api."];
+    if (range.location == NSNotFound) return NO;
+    return [lower rangeOfString:@".host"].location != NSNotFound;
+}
+
+- (NSDictionary<NSString *, id> *)launchStateSnapshot {
+    @synchronized(self) {
+        return @{
+            @"schemaVersion": @1,
+            @"pluginId": self.pluginId ?: @"",
+            @"properties": [self.pendingProperties copy] ?: @{},
+            @"jvmArgs": [self.pendingJVMArgs copy] ?: @[],
+            @"gameArgs": [self.pendingGameArgs copy] ?: @[],
+            @"env": @{},
+        };
+    }
+}
+
+- (NSDictionary<NSString *, id> *)pendingLaunchState {
+    return [self launchStateSnapshot];
+}
+
+- (void)publishLaunchState {
+    A2PluginJSLaunchStateSink sink = self.launchStateSink;
+    if (sink == nil) return;
+    NSDictionary *snapshot = [self launchStateSnapshot];
+    @try {
+        sink(snapshot);
+    } @catch (NSException *exception) {
+        [self logLine:[NSString stringWithFormat:
+                       @"launchStateSink 抛出异常（已隔离）：%@",
+                       exception.reason ?: exception.name]];
+    }
+}
+
+- (BOOL)applyLaunchPropertyNamed:(id)nameValue
+                           value:(id)valueValue
+                           error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"launch.properties"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_GRANTED",
+                               @"没有 launch.properties 权限");
+        }
+        return NO;
+    }
+    NSString *name = A2JSSafeString(nameValue);
+    NSString *value = A2JSSafeString(valueValue);
+    if (name.length == 0 || name.length > 128 ||
+        [name rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound ||
+        [name containsString:@"="] || [name containsString:@"\0"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"属性名必须是 1～128 字符、不能含空白或等号");
+        }
+        return NO;
+    }
+    NSArray<NSString *> *prefixes = @[ @"fml.", @"forge.", @"neoforge.", @"mixin.",
+                                       @"fabric.", @"quilt.", @"iris.", @"sodium." ];
+    BOOL allowed = NO;
+    for (NSString *prefix in prefixes) {
+        if ([name hasPrefix:prefix]) { allowed = YES; break; }
+    }
+    if (!allowed) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"属性名不在 mod 加载器前缀白名单内：%@", name);
+        }
+        return NO;
+    }
+    if (value == nil) value = @"";
+    NSData *valueData = [value dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    if (valueData.length > kA2PluginJSLaunchPropertyValueMaxBytes ||
+        [value containsString:@"\0"] ||
+        [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                               @"属性值超过 2 KB 或含换行 / NUL");
+        }
+        return NO;
+    }
+    @synchronized(self) {
+        if (self.pendingProperties[name] == nil &&
+            self.pendingProperties.count >= kA2PluginJSLaunchPropertyMaxCount) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"启动属性最多 %lu 条",
+                                   (unsigned long)kA2PluginJSLaunchPropertyMaxCount);
+            }
+            return NO;
+        }
+        NSUInteger totalBytes = 0;
+        for (NSString *key in self.pendingProperties) {
+            totalBytes += [key dataUsingEncoding:NSUTF8StringEncoding].length;
+            totalBytes += [self.pendingProperties[key] dataUsingEncoding:NSUTF8StringEncoding].length;
+        }
+        NSUInteger delta = name.length + valueData.length;
+        if (totalBytes + delta > kA2PluginJSLaunchTotalMaxBytes) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"启动属性总量超过 16 KB");
+            }
+            return NO;
+        }
+        self.pendingProperties[name] = value;
+    }
+    return YES;
+}
+
+- (BOOL)appendLaunchArgument:(id)argumentValue
+                        kind:(NSString *)kind
+                 destination:(NSMutableArray<NSString *> *)destination
+                   error:(NSError **)error {
+    NSString *required = [kind isEqualToString:@"jvm"] ? @"launch.args" : @"launch.gameArgs";
+    if (![self.grantedPermissions containsObject:required]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_GRANTED",
+                               @"没有 %@ 权限", required);
+        }
+        return NO;
+    }
+    NSString *argument = A2JSSafeString(argumentValue);
+    NSData *argumentData = [argument dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    if (argument.length == 0 || argumentData.length > kA2PluginJSLaunchArgMaxBytes ||
+        [argument containsString:@"\0"] ||
+        [argument rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"参数必须非空、≤ 2 KB，且不能含换行 / NUL");
+        }
+        return NO;
+    }
+
+    NSString *lower = [argument lowercaseString];
+    NSArray<NSString *> *protectedFlags = @[ @"--gamedir", @"--assetsdir", @"--version",
+                                             @"--username", @"--uuid", @"--accesstoken",
+                                             @"--assetindex", @"--userproperties" ];
+    for (NSString *flag in protectedFlags) {
+        if (A2JSHasCommandFlag(lower, flag)) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                   @"受保护参数不允许插件写入：%@", flag);
+            }
+            return NO;
+        }
+    }
+    if (A2JSContainsDangerousProperty(argument)) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"-Dminecraft.api.*.host 永远禁止插件写入");
+        }
+        return NO;
+    }
+    if ([kind isEqualToString:@"jvm"]) {
+        if ([lower rangeOfString:@"-xbootclasspath"].location != NSNotFound ||
+            [lower rangeOfString:@"--patch-module"].location != NSNotFound) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                   @"启动链注入类 / 模块参数在 P3b 不允许");
+            }
+            return NO;
+        }
+        BOOL classpathFlag = A2JSHasCommandFlag(lower, @"-cp") ||
+                             A2JSHasCommandFlag(lower, @"-classpath") ||
+                             A2JSHasCommandFlag(lower, @"--class-path");
+        if (classpathFlag && ![self.grantedPermissions containsObject:@"launch.classpath"]) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                   @"写 classpath 另需 launch.classpath 权限");
+            }
+            return NO;
+        }
+        if (([lower rangeOfString:@"-javaagent"].location != NSNotFound ||
+             [lower rangeOfString:@"-agentlib"].location != NSNotFound ||
+             [lower rangeOfString:@"-agentpath"].location != NSNotFound ||
+             [lower rangeOfString:@"-xrunjdwp"].location != NSNotFound) &&
+            ![self.grantedPermissions containsObject:@"java.agent"]) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                   @"注入 agent 另需 java.agent 权限");
+            }
+            return NO;
+        }
+    }
+
+    @synchronized(self) {
+        if (destination.count >= kA2PluginJSLaunchArgsMaxCount) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"单类启动参数最多 %lu 条",
+                                   (unsigned long)kA2PluginJSLaunchArgsMaxCount);
+            }
+            return NO;
+        }
+        NSUInteger totalBytes = argumentData.length;
+        for (NSString *item in self.pendingJVMArgs) {
+            totalBytes += [item dataUsingEncoding:NSUTF8StringEncoding].length;
+        }
+        for (NSString *item in self.pendingGameArgs) {
+            totalBytes += [item dataUsingEncoding:NSUTF8StringEncoding].length;
+        }
+        if (totalBytes > kA2PluginJSLaunchTotalMaxBytes) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                   @"启动参数总量超过 16 KB");
+            }
+            return NO;
+        }
+        [destination addObject:argument];
+    }
+    return YES;
+}
+
+- (BOOL)toastMessage:(id)messageValue error:(NSError **)error {
+    NSString *message = A2JSSafeString(messageValue) ?: @"";
+    message = [message stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSData *data = [message dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    if (message.length == 0 || data.length > kA2PluginJSToastMaxBytes) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                               @"toast 文案必须非空且 ≤ 512 字节");
+        }
+        return NO;
+    }
+    message = [message stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    message = [message stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    A2PluginJSToastSink sink = self.toastSink;
+    if (sink != nil) {
+        @try {
+            sink(message);
+        } @catch (NSException *exception) {
+            [self logLine:[NSString stringWithFormat:
+                           @"toastSink 抛出异常（已隔离）：%@",
+                           exception.reason ?: exception.name]];
+        }
+    } else {
+        [self logLine:[NSString stringWithFormat:@"toast：%@", message]];
+    }
+    return YES;
+}
+
 #pragma mark - 能力桥
 
 #if A2_PLUGIN_HAS_JSCORE
@@ -1048,9 +1509,7 @@ static NSString *const kA2PluginJSDisabledGlobals =
         return NSNull.null;
     }
     if ([operation isEqualToString:@"ui.toast"]) {
-        NSString *message = A2JSSafeString(arguments[@"message"]) ?: @"";
-        [self logLine:[NSString stringWithFormat:@"toast：%@", message]];
-        return NSNull.null;
+        return [self toastMessage:arguments[@"message"] error:error] ? NSNull.null : nil;
     }
     if ([operation isEqualToString:@"i18n.t"]) {
         NSString *key = A2JSSafeString(arguments[@"key"]) ?: @"";
@@ -1127,15 +1586,45 @@ static NSString *const kA2PluginJSDisabledGlobals =
     if ([operation isEqualToString:@"launch.state"]) {
         NSArray *permissions =
             [self.grantedPermissions.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        NSDictionary *pending = [self launchStateSnapshot];
         return @{
             @"permissions": permissions,
             @"pending": @{
-                @"properties": @{},
-                @"jvmArgs": @[],
-                @"gameArgs": @[],
+                @"properties": pending[@"properties"] ?: @{},
+                @"jvmArgs": pending[@"jvmArgs"] ?: @[],
+                @"gameArgs": pending[@"gameArgs"] ?: @[],
                 @"env": @{},
             },
         };
+    }
+    if ([operation isEqualToString:@"launch.setProperty"]) {
+        if (![self applyLaunchPropertyNamed:arguments[@"name"]
+                                      value:arguments[@"value"]
+                                      error:error]) {
+            return nil;
+        }
+        [self publishLaunchState];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"launch.addArg"]) {
+        if (![self appendLaunchArgument:arguments[@"arg"]
+                                   kind:@"jvm"
+                            destination:self.pendingJVMArgs
+                                  error:error]) {
+            return nil;
+        }
+        [self publishLaunchState];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"launch.addGameArg"]) {
+        if (![self appendLaunchArgument:arguments[@"arg"]
+                                   kind:@"game"
+                            destination:self.pendingGameArgs
+                                  error:error]) {
+            return nil;
+        }
+        [self publishLaunchState];
+        return NSNull.null;
     }
 
     if (error) {

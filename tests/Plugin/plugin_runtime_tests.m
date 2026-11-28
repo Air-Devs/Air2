@@ -1,6 +1,6 @@
 //
 //  plugin_runtime_tests.m
-//  Air2 —— tests/Plugin：★P3a JSCore 运行时（安装入口 / 能力门 / 生命周期 / 隔离）★
+//  Air2 —— tests/Plugin：★P3b JSCore 运行时（真中断 / 能力门 / 生命周期 / 写 API / 隔离）★
 //  Copyright (C) 2026 Air-Devs and contributors.
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -384,7 +384,8 @@ static void testReadOnlyMetadata(void) {
         @"      granted: air2.launch.isGranted('launch.args'),\n"
         @"      state: air2.launch.getState(),\n"
         @"      addArg: typeof air2.launch.addArg,\n"
-        @"      setProperty: typeof air2.launch.setProperty\n"
+        @"      setProperty: typeof air2.launch.setProperty,\n"
+        @"      addGameArg: typeof air2.launch.addGameArg\n"
         @"    });\n"
         @"  }\n"
         @"});\n";
@@ -404,11 +405,15 @@ static void testReadOnlyMetadata(void) {
     eqInt([json[@"instances"] integerValue], 1, @"instance.list 返回实例元数据");
     ok([json[@"instance"] isEqualToString:@"1.20.1"], @"instance.get 返回实例");
     ok([json[@"granted"] boolValue], @"launch.isGranted 读的是实际授权集");
-    ok([json[@"addArg"] isEqualToString:@"undefined"], @"P3a 暂不扩写启动参数：addArg 不存在");
+    ok([json[@"addArg"] isEqualToString:@"function"],
+       @"launch.args ⇒ addArg 按权限注入");
     ok([json[@"setProperty"] isEqualToString:@"undefined"],
-       @"P3a 暂不扩写启动参数：setProperty 不存在");
+       @"没有 launch.properties ⇒ setProperty 不存在");
+    ok([json[@"addGameArg"] isEqualToString:@"undefined"],
+       @"没有 launch.gameArgs ⇒ addGameArg 不存在");
     NSDictionary *state = json[@"state"];
     ok([state[@"permissions"] containsObject:@"launch.args"], @"launch.state 返回授权只读信息");
+    ok(state[@"pending"] != nil, @"launch.state 带 pending 写入口快照");
 }
 
 #pragma mark - ③ 禁用面
@@ -566,6 +571,178 @@ static void testTimeoutBudget(void) {
        @"超时日志带 pluginId + callback");
 }
 
+static void testTrueInterruptAndRecovery(void) {
+    printf("\n--- JSCore 真中断：死循环不会永久占住插件队列 ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    ok(A2PluginJSExecutionInterruptAvailable(),
+       @"当前 JavaScriptCore 提供执行时限中断 API");
+
+    NSString *script =
+        @"definePlugin({\n"
+        @"  onLoad: function () { while (true) {} },\n"
+        @"  onBoot: function () {},\n"
+        @"  render: function () { return 'recovered-after-interrupt'; }\n"
+        @"});\n";
+    A2PluginJSRuntime *runtime = MakeRuntime(script, @[], [NSSet set], nil, NULL);
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"含死循环 onLoad 的插件仍能完成 entry 载入");
+
+    NSDate *started = [NSDate date];
+    error = nil;
+    ok(!BootRuntime(runtime, &error), @"死循环 onLoad 被硬超时中断，boot 返回 NO");
+    NSTimeInterval elapsed = -[started timeIntervalSinceNow];
+    ok([ErrorCode(error) isEqualToString:@"E_TIMEOUT"], @"死循环返回 E_TIMEOUT");
+    ok(elapsed >= 1.5 && elapsed < 4.5,
+       [NSString stringWithFormat:@"死循环在硬超时附近返回（耗时 %.2fs）", elapsed]);
+    ok(runtime.timeoutCount >= 1, @"真中断计入 timeoutCount");
+
+    error = nil;
+    id recovered = RenderRuntime(runtime, &error);
+    ok([recovered isEqualToString:@"recovered-after-interrupt"],
+       @"中断后同一个 JSContext 仍能执行 render（队列没有被永久占住）");
+
+    NSString *entryLoop =
+        @"var i = 0;\n"
+        @"while (true) { i++; }\n";
+    A2PluginJSRuntime *entryRuntime = MakeRuntime(entryLoop, @[], [NSSet set], nil, NULL);
+    started = [NSDate date];
+    error = nil;
+    ok(!LoadRuntime(entryRuntime, &error), @"entry 顶层死循环也被执行时限中断");
+    elapsed = -[started timeIntervalSinceNow];
+    ok([ErrorCode(error) isEqualToString:@"E_TIMEOUT"], @"entry 死循环返回 E_TIMEOUT");
+    ok(elapsed < 4.5, [NSString stringWithFormat:@"entry 死循环未卡死（耗时 %.2fs）", elapsed]);
+    ok(!entryRuntime.isLoaded, @"entry 超时后不会留下半初始化实例");
+}
+
+static void testWriteAPIs(void) {
+    printf("\n--- 受权限门控的启动参数写入 / 上限 / 禁止项 ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+
+    NSString *script =
+        @"definePlugin({\n"
+        @"  render: function () {\n"
+        @"    function attempt(fn) {\n"
+        @"      try { fn(); return 'ok'; }\n"
+        @"      catch (e) { return e.code || 'no-code'; }\n"
+        @"    }\n"
+        @"    var out = {\n"
+        @"      setProperty: typeof air2.launch.setProperty,\n"
+        @"      addArg: typeof air2.launch.addArg,\n"
+        @"      addGameArg: typeof air2.launch.addGameArg\n"
+        @"    };\n"
+        @"    out.prop = attempt(function () { air2.launch.setProperty('fabric.demo', '1'); });\n"
+        @"    out.arg = attempt(function () { air2.launch.addArg('-Xmx1G'); });\n"
+        @"    out.game = attempt(function () { air2.launch.addGameArg('--server=example.com'); });\n"
+        @"    out.badPrefix = attempt(function () { air2.launch.setProperty('java.class.path', 'x'); });\n"
+        @"    out.badValue = attempt(function () {\n"
+        @"      air2.launch.setProperty('fabric.big', new Array(2100).join('x'));\n"
+        @"    });\n"
+        @"    out.newlineArg = attempt(function () {\n"
+        @"      air2.launch.addArg('-Dfoo=bar\\n--username=steve');\n"
+        @"    });\n"
+        @"    out.protectedArg = attempt(function () { air2.launch.addArg('--username=steve'); });\n"
+        @"    out.mcHost = attempt(function () {\n"
+        @"      air2.launch.addArg('-Dminecraft.api.auth.host=evil.example');\n"
+        @"    });\n"
+        @"    out.tooMany = 'not-run';\n"
+        @"    out.tooMany = attempt(function () {\n"
+        @"      for (var i = 0; i < 70; i++) air2.launch.addGameArg('--server=s' + i);\n"
+        @"    });\n"
+        @"    out.state = air2.launch.getState();\n"
+        @"    return JSON.stringify(out);\n"
+        @"  }\n"
+        @"});\n";
+    A2PluginJSRuntime *runtime = MakeRuntime(script,
+                                             @[ @"launch.properties", @"launch.args", @"launch.gameArgs" ],
+                                             [NSSet setWithArray:@[ @"launch.properties",
+                                                                    @"launch.args",
+                                                                    @"launch.gameArgs" ]],
+                                             nil, NULL);
+    __block NSUInteger published = 0;
+    runtime.launchStateSink = ^(NSDictionary<NSString *, id> *state) {
+        if (state[@"properties"] != nil) published++;
+    };
+
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"有启动写入权限的插件载入");
+    NSDictionary *json = RenderJSON(runtime, &error);
+    ok(json != nil, @"写入测试 render 返回 JSON");
+    eqInt([json[@"setProperty"] isEqualToString:@"function"] ? 1 : 0, 1,
+          @"launch.properties ⇒ setProperty 注入");
+    eqInt([json[@"addArg"] isEqualToString:@"function"] ? 1 : 0, 1,
+          @"launch.args ⇒ addArg 注入");
+    eqInt([json[@"addGameArg"] isEqualToString:@"function"] ? 1 : 0, 1,
+          @"launch.gameArgs ⇒ addGameArg 注入");
+    ok([json[@"prop"] isEqualToString:@"ok"], @"合法属性写入成功");
+    ok([json[@"arg"] isEqualToString:@"ok"], @"合法 JVM 参数写入成功");
+    ok([json[@"game"] isEqualToString:@"ok"], @"合法游戏参数写入成功");
+    ok([json[@"badPrefix"] isEqualToString:@"E_FORBIDDEN_ARG"],
+       @"属性前缀不在白名单 ⇒ E_FORBIDDEN_ARG");
+    ok([json[@"badValue"] isEqualToString:@"E_BUDGET"], @"属性值超 2 KB ⇒ E_BUDGET");
+    ok([json[@"newlineArg"] isEqualToString:@"E_INVALID_ARG"],
+       @"参数含换行 ⇒ E_INVALID_ARG（不能注入第二条命令）");
+    ok([json[@"protectedArg"] isEqualToString:@"E_FORBIDDEN_ARG"],
+       @"--username 等受保护参数永远拒绝");
+    ok([json[@"mcHost"] isEqualToString:@"E_FORBIDDEN_ARG"],
+       @"-Dminecraft.api.*.host 永远拒绝");
+    ok([json[@"tooMany"] isEqualToString:@"E_BUDGET"], @"游戏参数超过 64 条 ⇒ E_BUDGET");
+    eqInt((NSInteger)published, 66,
+          @"每次成功写入都通知启动链（3 次 + 游戏参数循环 63 次；失败项不通知）");
+
+    NSDictionary *pending = runtime.pendingLaunchState;
+    ok([pending[@"properties"][@"fabric.demo"] isEqualToString:@"1"], @"快照里有合法属性");
+    eqInt((NSInteger)[pending[@"jvmArgs"] count], 1, @"快照里只有合法的 1 条 JVM 参数");
+    eqInt((NSInteger)[pending[@"gameArgs"] count], 64, @"游戏参数被截在 64 条");
+
+    A2PluginJSRuntime *propOnly = MakeRuntime(
+        @"definePlugin({ render: function () { return JSON.stringify({"
+        @" setProperty: typeof air2.launch.setProperty, addArg: typeof air2.launch.addArg,"
+        @" addGameArg: typeof air2.launch.addGameArg }); } });\n",
+        @[ @"launch.properties" ],
+        [NSSet setWithObject:@"launch.properties"], nil, NULL);
+    error = nil;
+    ok(LoadRuntime(propOnly, &error), @"只申请 launch.properties 的插件载入");
+    NSDictionary *shape = RenderJSON(propOnly, &error);
+    ok([shape[@"setProperty"] isEqualToString:@"function"], @"只有 launch.properties 时 setProperty 存在");
+    ok([shape[@"addArg"] isEqualToString:@"undefined"], @"没有 launch.args 时 addArg 不存在");
+    ok([shape[@"addGameArg"] isEqualToString:@"undefined"],
+       @"没有 launch.gameArgs 时 addGameArg 不存在");
+}
+
+static void testToastSink(void) {
+    printf("\n--- air2.ui.toast 走宿主出口，不碰主线程 ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *script =
+        @"definePlugin({\n"
+        @"  render: function () {\n"
+        @"    var out = {};\n"
+        @"    try { air2.ui.toast('你好\\n插件'); out.ok = 'ok'; }\n"
+        @"    catch (e) { out.ok = e.code; }\n"
+        @"    try { air2.ui.toast(new Array(600).join('x')); out.big = 'ok'; }\n"
+        @"    catch (e) { out.big = e.code; }\n"
+        @"    return JSON.stringify(out);\n"
+        @"  }\n"
+        @"});\n";
+    A2PluginJSRuntime *runtime = MakeRuntime(script, @[], [NSSet set], nil, NULL);
+    __block NSString *toast = nil;
+    runtime.toastSink = ^(NSString *message) { toast = [message copy]; };
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"toast 插件载入");
+    NSDictionary *json = RenderJSON(runtime, &error);
+    ok([json[@"ok"] isEqualToString:@"ok"], @"合法 toast 调用成功");
+    ok([json[@"big"] isEqualToString:@"E_BUDGET"], @"超长 toast ⇒ E_BUDGET");
+    ok([toast isEqualToString:@"你好 插件"], @"toastSink 收到归一化后的文案");
+}
+
 #pragma mark - ⑥ Phase B 调度
 
 static void testManagerPhaseB(void) {
@@ -584,9 +761,12 @@ static void testManagerPhaseB(void) {
         @"});\n";
     NSString *badScript =
         @"definePlugin({ onLoad: function () { throw new Error('bad-plugin'); } });\n";
+    NSString *spinScript =
+        @"definePlugin({ onLoad: function () { while (true) {} } });\n";
 
     NSString *goodRoot = nil;
     NSString *badRoot = nil;
+    NSString *spinRoot = nil;
     A2PluginJSRuntimeDescriptor *goodDescriptor = ({
         NSString *root = TempDirectory();
         [goodScript writeToFile:[root stringByAppendingPathComponent:@"entry.js"]
@@ -615,11 +795,26 @@ static void testManagerPhaseB(void) {
                 manifest:ManifestWithPermissions(@[], @"entry.js", @"js")
       grantedPermissions:[NSSet set]];
     });
+    A2PluginJSRuntimeDescriptor *spinDescriptor = ({
+        NSString *root = TempDirectory();
+        [spinScript writeToFile:[root stringByAppendingPathComponent:@"entry.js"]
+                     atomically:YES
+                       encoding:NSUTF8StringEncoding
+                          error:NULL];
+        spinRoot = root;
+        [[A2PluginJSRuntimeDescriptor alloc]
+         initWithPluginId:@"top.example.spin"
+           pluginVersion:@"1.0.0"
+           rootDirectory:root
+                manifest:ManifestWithPermissions(@[], @"entry.js", @"js")
+      grantedPermissions:[NSSet set]];
+    });
     (void)goodRoot;
     (void)badRoot;
+    (void)spinRoot;
 
     A2TestRuntimeSource *source = [A2TestRuntimeSource new];
-    source.descriptors = @[ goodDescriptor, badDescriptor ];
+    source.descriptors = @[ goodDescriptor, badDescriptor, spinDescriptor ];
     A2PluginJSRuntimeManager *manager =
         [[A2PluginJSRuntimeManager alloc] initWithSource:source
                                                 hostInfo:@{ @"apiVersion": @1,
@@ -632,26 +827,33 @@ static void testManagerPhaseB(void) {
 
     [manager startAfterFirstFrame];
     ok(manager.hasStarted, @"startAfterFirstFrame 标记已启动");
-    BOOL bothPresent = WaitUntil(^BOOL {
-        return [manager runtimes].count == 2;
+    BOOL allPresent = WaitUntil(^BOOL {
+        return [manager runtimes].count == 3;
     }, 3.0);
-    ok(bothPresent, @"启动后有两个独立实例");
+    ok(allPresent, @"启动后有三个独立实例");
 
     A2PluginJSRuntime *good = [manager runtimeForPluginId:@"top.example.good"];
     A2PluginJSRuntime *bad = [manager runtimeForPluginId:@"top.example.bad"];
-    ok(good != nil && bad != nil, @"按 pluginId 能取回实例");
-    ok(good.queue != bad.queue, @"每个插件一条独立串行队列");
+    A2PluginJSRuntime *spin = [manager runtimeForPluginId:@"top.example.spin"];
+    ok(good != nil && bad != nil && spin != nil, @"按 pluginId 能取回实例");
+    ok(good.queue != bad.queue && bad.queue != spin.queue,
+       @"每个插件一条独立串行队列");
     ok(WaitUntil(^BOOL { return good.isBooted; }, 3.0), @"好插件完成 onLoad/onBoot");
     ok(WaitUntil(^BOOL { return bad.lastErrorCode != nil; }, 3.0), @"坏插件记录异常");
     ok(bad.isLoaded, @"坏插件 entry 本身载入成功，只是 onLoad 失败");
     ok(!bad.isBooted, @"坏插件没有跨过 onBoot");
+    ok(WaitUntil(^BOOL {
+        return [spin.lastErrorCode isEqualToString:@"E_TIMEOUT"];
+    }, 4.0), @"死循环插件被真中断并记 E_TIMEOUT");
+    ok(!spin.isBooted, @"死循环插件没有跨过 onBoot");
 
     NSError *error = nil;
     id order = RenderRuntime(good, &error);
-    ok([order isEqualToString:@"load,boot"], @"好插件的生命周期顺序不受坏插件影响");
+    ok([order isEqualToString:@"load,boot"],
+       @"好插件的生命周期顺序不受坏插件 / 死循环插件影响");
 
     [manager startAfterFirstFrame];            // 幂等：不应重复建实例
-    eqInt((NSInteger)[manager runtimes].count, 2, @"重复 start 不会重复建实例");
+    eqInt((NSInteger)[manager runtimes].count, 3, @"重复 start 不会重复建实例");
 
     [manager stopAll];
 }
@@ -707,6 +909,9 @@ int main(void) {
         testLifecycleOrder();
         testExceptionIsolation();
         testTimeoutBudget();
+        testTrueInterruptAndRecovery();
+        testWriteAPIs();
+        testToastSink();
         testManagerPhaseB();
         testBaseSurfaces();
         printf("\n结果：PASS=%d FAIL=%d\n", gPass, gFail);

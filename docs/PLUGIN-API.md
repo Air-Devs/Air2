@@ -212,7 +212,7 @@ Object.keys(air2)              // ["host","log","i18n","storage","crypto","paths
 | `ui.closePage()` | `ui.contribute` | 关闭当前插件页面 |
 | `ui.confirm({ title, message, confirmLabel?, destructive? })` | 无 | 宿主自绘确认框，返回 `true` / `false`；最长等待 60 秒，超时 `false` |
 | `ui.promptSecret({ title, message, placeholder? })` | 无 | 宿主自绘安全输入页，返回字符串或 `null`；**插件页面里不允许画密码框** |
-| `ui.toast(message)` | 无 | 轻提示，最多 2 行 |
+| `ui.toast(message)` | 无 | 轻提示，最多 2 行；≤ 512 字节，换行归一成空格，宿主切主线程展示 |
 
 > `ui.promptSecret` 的返回值会进入插件内存。它适合「用户愿意交给插件的 API Key」，
 > **不适合**账号密码 —— 宿主不会把账号密码交给插件，插件也不应该索取。
@@ -304,6 +304,14 @@ onDownloadComplete(jobId, result) {
 | `launch.setProperty(name, value)` | `launch.properties` | `-D<name>=<value>`，`name` 必须以 `fml.` / `forge.` / `neoforge.` / `mixin.` / `fabric.` / `quilt.` / `iris.` / `sodium.` 开头（**前缀白名单**） |
 | `launch.addArg(arg)` | `launch.args`（**critical**） | 追加一条裸 JVM 参数（主类之前） |
 | `launch.addGameArg(arg)` | `launch.gameArgs`（**critical**） | 追加一条游戏参数（主类之后） |
+
+> **P3b 实现状态（2026-11-28）**：上表前三项已进入运行时能力面。写入只做
+> **校验 + 暂存**：属性名前缀、受保护参数、换行 / NUL、单条 2 KB、单类 64 条、
+> 总量 16 KB 全部在 JSCore 桥内拦截；通过后进入 `pendingLaunchState` 并经
+> `launchStateSink` 通知宿主。真正拼进 JVM / 游戏命令行由启动链消费该快照，
+> 属于 `A2LaunchSession` 的接线，未包含在 P3b 运行时单测里。
+> 另外，P3b 对 `-Xbootclasspath*` / `--patch-module` 仍一律拒绝：classpath 注入
+> 需要 `launch.classpath` 且要做路径校验，留到接入启动链时一起做。
 | `launch.addEnv(name, value)` | `launch.env` | 一条进程环境变量（静态值） |
 | `launch.addEnvFromCode(fn)` | `launch.env.code`（**critical**） | 由插件代码在启动时计算出的环境变量 |
 | `launch.setTuning(obj)` | `launch.tuning` | 结构化调优项（内存、GC、渲染开关），宿主负责翻译成参数 |
@@ -400,7 +408,13 @@ definePlugin({
 | `onUnload` | 100 ms | 1 s | 强制清理 |
 
 - 「软预算」是诊断阈值：超过记一条 `plugin-budget`，连续 30 次 → 禁用该插件。
-- 「硬超时」是宿主主动中断的边界：JSCore 侧中断执行，回调作废。
+- 「硬超时」是宿主主动中断的边界：P3b 起通过 JavaScriptCore 的
+  `JSContextGroupSetExecutionTimeLimit` 由 VM 自己终止执行，不是「打个标记等脚本返回」。
+  超时后抛出 `E_TIMEOUT`，本次结果作废；上下文会被清掉终止异常，后续回调仍可继续。
+  `entry.js` 顶层执行同样有 2 秒硬上限。运行时会在建上下文时先跑一次 1 ms 空脚本，
+  把 JSCore 看门狗的唤醒节奏稳定下来；否则首次 5 s 档在 macOS 上偶发被拖到 ~23 s。
+- 该 C API 不是 JavaScriptCore 的公开头文件；宿主用 `dlsym` 解析。解析不到时
+  **拒绝执行 JS 插件**（`E_NOT_SUPPORTED`），不会退回「死循环可以卡死队列」的旧语义。
 - `ui.confirm` / `ui.promptSecret` 等待用户时**不算**插件执行时间，但会占住该插件的串行队列
   （同一插件的其它回调排队），最长 60 秒。
 

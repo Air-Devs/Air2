@@ -25,11 +25,32 @@
 
 #import "A2PluginJSRuntimeHost.h"
 
+#import <UIKit/UIKit.h>
+
 #import "A2Log.h"
 #import "A2PluginContributionHost.h"
 #import "A2PluginInstaller.h"
 #import "A2PluginRegistry.h"
+#import "A2Toast.h"
 #import "A2VersionManager.h"
+
+/// 插件 toast 只允许投到当前最上层控制器；没有可见界面时直接丢弃（不补弹窗、不抢焦点）。
+static UIViewController *A2PluginJSTopViewController(void) {
+    UIWindow *keyWindow = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.isKeyWindow) { keyWindow = window; break; }
+        }
+        if (keyWindow != nil) break;
+    }
+    UIViewController *controller = keyWindow.rootViewController;
+    while (controller.presentedViewController != nil) {
+        controller = controller.presentedViewController;
+    }
+    return controller;
+}
 
 #pragma mark - 只读元数据
 
@@ -211,6 +232,20 @@
                           logSink:^(NSString *line) {
             [A2Log log:@"%@", line ?: @""];
         }];
+        manager.toastSink = ^(NSString *message) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIViewController *top = A2PluginJSTopViewController();
+                if (top.view.window != nil) [A2Toast show:message inView:top.view];
+            });
+        };
+        manager.launchStateSink = ^(NSDictionary<NSString *, id> *state) {
+            NSDictionary *properties = state[@"properties"] ?: @{};
+            NSArray *jvmArgs = state[@"jvmArgs"] ?: @[];
+            NSArray *gameArgs = state[@"gameArgs"] ?: @[];
+            [A2Log log:@"[A2-PLUGIN-JS] 启动参数暂存已更新：plugin=%@ properties=%lu jvm=%lu game=%lu（等待启动链接线）",
+             state[@"pluginId"] ?: @"", (unsigned long)properties.count,
+             (unsigned long)jvmArgs.count, (unsigned long)gameArgs.count];
+        };
     });
     return manager;
 }

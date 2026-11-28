@@ -135,6 +135,8 @@
                                                hostInfo:self.hostInfo
                                            dataProvider:self.dataProvider];
         runtime.logSink = self.logSink;
+        runtime.toastSink = self.toastSink;
+        runtime.launchStateSink = self.launchStateSink;
         @synchronized(self) {
             self.runtimeMap[descriptor.pluginId] = runtime;
         }

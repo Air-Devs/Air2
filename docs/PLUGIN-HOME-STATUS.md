@@ -318,5 +318,19 @@
 ### 未做（不阻塞 P2 出包，但要在发布说明里写清）
 
 - [x] 插件 `type:js` / JSCore（P3a 运行时核心：每插件独立 JSContext、能力注入、onLoad/onBoot、预算与异常隔离；v3 页面仍属 P3b）。
+- [x] **P3b 真中断 + 受控写 API（2026-11-28）**：
+  - `A2PluginJSRuntime` 为 `entry.js` 与每个回调安装 JSCore 执行时限
+    （`JSContextGroupSetExecutionTimeLimit`，dlsym 解析；缺失则拒绝运行 JS）。
+    建上下文时先用 1 ms 空脚本稳定看门狗节奏；`while(true){}` 约 2 秒被 VM 中断，
+    返回 `E_TIMEOUT`；上下文清理终止异常后可继续 `render`。`entry.js` 顶层同样 2 秒。
+  - 新增 `air2.launch.setProperty / addArg / addGameArg`，按
+    `launch.properties / launch.args / launch.gameArgs` 逐项注入；属性前缀白名单、
+    受保护参数、换行 / NUL、2 KB 单条、64 条单类、16 KB 总量均在桥内校验。
+    写入进入 `pendingLaunchState` 并通过 `launchStateSink` 通知宿主；启动链消费接线
+    （`A2LaunchSession`）不在本分支改动范围。
+  - `air2.ui.toast` 改为真实宿主导出：≤ 512 字节，主线程投递到当前最上层控制器。
+  - 单测 `plugin_runtime_tests`：134 PASS / 0 FAIL（含死循环、entry 死循环、超时后恢复、
+    Manager 多插件隔离、权限拒绝、上限、禁止项、toast）。全量 `tests/Plugin`：
+    702 PASS / 2 FAIL，2 条为 `plugin_contribution_tests` 预存在的 token 排序 / 归属失败。
 - [x] 插件内置 HTML 页面 + 网络总开关（Step 8，2026-11-28 落地；真机页面交互仍待验收）。
 - [ ] iPhone 单列策略（当前窄屏按列宽公式算 2 列，不是强制 1 列）。

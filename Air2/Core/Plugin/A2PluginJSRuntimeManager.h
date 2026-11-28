@@ -70,6 +70,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 是否已进入 Phase B（首帧后）。重复调用 `startAfterFirstFrame` 是幂等的。
 @property (nonatomic, assign, readonly, getter=hasStarted) BOOL started;
 
+/// 新建实例时统一装配的 UI / 启动链出口（可为 nil）。
+/// 必须在 `startAfterFirstFrame` 之前设置。
+@property (nonatomic, copy, nullable) A2PluginJSToastSink toastSink;
+@property (nonatomic, copy, nullable) A2PluginJSLaunchStateSink launchStateSink;
+
 /// 首帧之后调用一次：建上下文、按权限注入 air2.*、投递 onLoad/onBoot。
 /// **不阻塞主线程**：真正的载入在每个插件自己的串行队列上执行。
 - (void)startAfterFirstFrame;

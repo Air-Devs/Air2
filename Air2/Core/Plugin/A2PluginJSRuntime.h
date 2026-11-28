@@ -38,6 +38,14 @@
 //  执行入口：Phase B 的 onLoad/onBoot、后续 render/onAction 都投到这条队列。
 //  宿主主线程永远不直接调用 JS。
 //
+//  ## 可中断执行（P3b）
+//
+//  每个 JS 入口都通过 JavaScriptCore 的 `JSContextGroupSetExecutionTimeLimit`
+//  安装执行时限。超时由 JSCore 自己中断（不是「标记后等脚本自己结束」），
+//  因此 `while(true){}` 不会永久占住该插件的串行队列。该符号属于 JSCore 的
+//  非公开 C API，宿主用 dlsym 解析；解析不到时**拒绝执行插件 JS**（安全优先），
+//  不会退回「只能标记、无法中断」的旧语义。
+//
 
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
@@ -70,6 +78,10 @@ typedef NS_ENUM(NSInteger, A2PluginJSRuntimeError) {
 /// 当前进程是否带 JavaScriptCore（iOS / macOS 为 YES；Linux 类型检查为 NO）。
 FOUNDATION_EXPORT BOOL A2PluginJSCoreAvailable(void);
 
+/// 当前 JavaScriptCore 是否提供可中断执行所需的 C API。
+/// 为 NO 时 `loadWithError:` 会以 E_NOT_SUPPORTED 拒绝运行，不会退化成死循环可卡死队列。
+FOUNDATION_EXPORT BOOL A2PluginJSExecutionInterruptAvailable(void);
+
 /// 回调的软预算 / 硬超时（毫秒），口径见 `PLUGIN-API.md` 6.2。
 /// 未列出的回调按 `onLoad` 的 200 / 2000 处理。
 FOUNDATION_EXPORT double A2PluginJSCallbackSoftBudgetMS(NSString *callback);
@@ -96,6 +108,13 @@ FOUNDATION_EXPORT double A2PluginJSCallbackHardTimeoutMS(NSString *callback);
 /// 日志出口。运行时已经带 `[PLUGIN:<id>]` 前缀并做过 token 脱敏；
 /// 实现方只需要把它写进宿主日志。
 typedef void (^A2PluginJSLogSink)(NSString *line);
+
+/// 轻提示出口。在插件队列上同步调用；实现方需要自己切到主线程再碰 UIKit。
+typedef void (^A2PluginJSToastSink)(NSString *message);
+
+/// 已通过权限与格式校验、等待启动链消费的启动参数快照。
+/// 在插件队列上同步调用；实现方不得反向调用该 runtime 的 JS 入口。
+typedef void (^A2PluginJSLaunchStateSink)(NSDictionary<NSString *, id> *state);
 
 /// 一个 JS 插件实例。
 @interface A2PluginJSRuntime : NSObject
@@ -133,6 +152,17 @@ typedef void (^A2PluginJSLogSink)(NSString *line);
 
 /// 日志出口（默认 `NSLog`）。必须在 load 之前设置。
 @property (nonatomic, copy, nullable) A2PluginJSLogSink logSink;
+
+/// `air2.ui.toast` 的实际展示出口；未设置时只写诊断日志。
+@property (nonatomic, copy, nullable) A2PluginJSToastSink toastSink;
+
+/// `air2.launch.setProperty/addArg/addGameArg` 每成功写入一次后的通知。
+/// 运行时只负责权限、大小、键名与禁止项校验；真正拼进启动命令由宿主启动链接线。
+@property (nonatomic, copy, nullable) A2PluginJSLaunchStateSink launchStateSink;
+
+/// 当前已通过校验、尚未被启动链消费的启动参数快照（只读副本）。
+/// 结构固定为 `{ schemaVersion, pluginId, properties, jvmArgs, gameArgs, env }`。
+@property (nonatomic, copy, readonly) NSDictionary<NSString *, id> *pendingLaunchState;
 
 /// 建 JSContext、注入 air2.*、执行 entry.js 并校验 definePlugin。
 /// **只能在该实例的 queue 上调用**。失败时上下文被丢弃，不会留下半初始化实例。
