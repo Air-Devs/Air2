@@ -53,7 +53,9 @@ function(a2_jit_helper_embed target)
     endif()
 
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E env SWIFT_TC_LIB_DIR="${A2_SWIFT_TC_LIB_DIR}"
+        # 不要在这里手写引号：VERBATIM 会把它们原样交给 `cmake -E env`，导致脚本拿到
+        # 带引号的路径而误判「找不到 Swift 运行时」。CMake 会按需转义含空格的参数。
+        COMMAND ${CMAKE_COMMAND} -E env SWIFT_TC_LIB_DIR=${A2_SWIFT_TC_LIB_DIR}
                 /bin/bash "${A2_JIT_HELPER_SCRIPT}" ${_a2_jit_helper_args}
         COMMENT "内建 JIT：编 Air2JITHelper.appex → $<TARGET_FILE_DIR:${target}>/PlugIns"
         VERBATIM)
