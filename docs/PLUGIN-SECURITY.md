@@ -78,10 +78,10 @@
 
 | id | 风险 | 平台 | 生效 | 允许做什么 | 硬边界 |
 |---|---|---|---|---|---|
-| `files.game.read` | 中 | ios | P4 | 读游戏目录内的**数据类**文件：`options.txt`、`config/**`、`logs/**`、`mods/**`（含 jar 内容）、`resourcepacks/**`、`shaderpacks/**`、`saves/**`、`schematics/**` | 只读；不得读 `libraries/` 下的 `.jar` 本体；不得读账号/token 文件（这些文件不在游戏目录内，也不在 token 表里）；单次 ≤ 8 MB，单文件 ≤ 32 MB；返回值只给内容或 token，不给绝对路径 |
-| `files.game.write.config` | 中 | ios | P3a | 写游戏目录内的**配置类**文件：`options.txt`、`config/**`、`mods/**/*.toml`、`servers.dat` | 目标路径必须命中配置白名单；单次 ≤ 4 MB；写入走临时文件 + rename |
-| `files.game.write.content` | **critical** | ios | P3a | 写游戏目录内**内容类**文件：`mods/*.jar`、`resourcepacks/**`、`shaderpacks/**`、`saves/**`、`schematics/**` | 目标必须在游戏目录内且不在 `libraries/`；不得覆盖 `.jar` 的哈希记录；写入前把被覆盖文件复制到宿主备份区（可回滚） |
-| `files.export` | 中 | ios | P4 | 把插件可访问的文件交给系统分享面板导出（整合包、日志、配置） | 只能导出「插件已能读」的 token；导出必须经过系统分享面板，插件不能指定任意落盘路径；单次 ≤ 512 MB；导出前展示文件清单与大小 |
+| `files.game.read` | 中 | ios | P4 | 读游戏目录内的**数据类**文件：`options.txt`、`config/**`、`logs/**`、`mods/**`（含 jar 内容）、`resourcepacks/**`、`shaderpacks/**`、`saves/**`、`schematics/**` | 只读；不得读 `libraries/` 下的 `.jar` 本体；不得读账号/token 文件（这些文件不在游戏目录内，也不在 token 表里）；单次 ≤ 8 MB，单文件 ≤ 32 MB；返回值只给内容或 token，不给绝对路径；也不得碰启动器自己的主页布局（`Documents/home-layout.json` 及其 `.bak` / `.corrupt` / `.readonly`）—— 插件只能贡献卡片，加不加由用户决定（决策 2026-11-21） |
+| `files.game.write.config` | 中 | ios | P3a | 写游戏目录内的**配置类**文件：`options.txt`、`config/**`、`mods/**/*.toml`、`servers.dat` | 目标路径必须命中配置白名单；单次 ≤ 4 MB；写入走临时文件 + rename；也不得碰启动器自己的主页布局（`Documents/home-layout.json` 及其 `.bak` / `.corrupt` / `.readonly`）—— 插件只能贡献卡片，加不加由用户决定（决策 2026-11-21） |
+| `files.game.write.content` | **critical** | ios | P3a | 写游戏目录内**内容类**文件：`mods/*.jar`、`resourcepacks/**`、`shaderpacks/**`、`saves/**`、`schematics/**` | 目标必须在游戏目录内且不在 `libraries/`；不得覆盖 `.jar` 的哈希记录；写入前把被覆盖文件复制到宿主备份区（可回滚）；也不得碰启动器自己的主页布局（`Documents/home-layout.json` 及其 `.bak` / `.corrupt` / `.readonly`）—— 插件只能贡献卡片，加不加由用户决定（决策 2026-11-21） |
+| `files.export` | 中 | ios | P4 | 把插件可访问的文件交给系统分享面板导出（整合包、日志、配置） | 只能导出「插件已能读」的 token；导出必须经过系统分享面板，插件不能指定任意落盘路径；单次 ≤ 512 MB；导出前展示文件清单与大小；也不得碰启动器自己的主页布局（`Documents/home-layout.json` 及其 `.bak` / `.corrupt` / `.readonly`）—— 插件只能贡献卡片，加不加由用户决定（决策 2026-11-21） |
 
 > 拆成 `files.game.write.config` / `.content` 两个 id：因为「改配置」和「换 mod jar」是两种完全不同的
 > 信任诉求 —— 前者坏了一个 mod 设置，后者可以换掉任意 mod 的代码。合并成一个 id 会让

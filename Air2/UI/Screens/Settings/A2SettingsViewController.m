@@ -36,6 +36,7 @@
 #import "A2DiagnosticsSettings.h"
 #import "A2OnDevicePairingSettings.h"   // [A2-PAIR-ONDEVICE] 诊断 › 设备内配对（调试开关控制显示）
 #import "A2PluginListViewController.h"  // ★插件★ 设置 › 插件（安装器/注册表/权限存储的唯一 UI 入口）
+#import "A2HomePluginCardsViewController.h"  // ★插件卡片★ 设置 › 插件 › 可添加的插件卡片
 #import "A2PluginRegistry.h"            // ★插件★ 分类行的副标题（已安装数）
 #import "A2PluginContributionHost.h"    // ★插件 P2★ 共享注册表 + 插入点 ⑤ settings.section
 
@@ -204,6 +205,23 @@
             [self.navigationController pushViewController:vc animated:YES];
         };
         [sec addRow:row];
+
+        // ★插件卡片★「可添加的插件卡片」：插件贡献 → 用户手动添加 → 写进主页布局。
+        // 为什么挂在「插件」分类而不是单开一档导航：它读的是插件贡献，装 / 停用插件就在
+        // 上一行那个页面里完成 —— 同一件事的两个步骤放在一起，用户不用来回跳。
+        A2SettingsRow *cardsRow = [[A2SettingsRow alloc] init];
+        cardsRow.symbolName = @"square.grid.2x2";
+        cardsRow.title = @"可添加的插件卡片";
+        cardsRow.subtitle = @"插件只能贡献卡片，加不加由你决定";
+        cardsRow.accessory = A2SettingsRowAccessoryDisclosure;
+        cardsRow.showsSeparator = NO;
+        cardsRow.onTap = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self.navigationController pushViewController:[[A2HomePluginCardsViewController alloc] init]
+                                                 animated:YES];
+        };
+        [sec addRow:cardsRow];
 
         [_detailStack addArrangedSubview:sec];
 

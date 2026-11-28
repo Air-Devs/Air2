@@ -98,6 +98,11 @@ static NSSet<NSString *> *A2CKnownSlots(void) {
         set = [NSSet setWithArray:@[
             @"home.toolbar.action", @"home.card.badge", @"versions.list.badge",
             @"version.detail.header", @"settings.section", @"home.section", @"launch.overlay",
+            // ★home.card（2026-11-21）★ 插件「贡献一张可添加的卡片」的唯一入口：
+            // 只登记成「可添加项」，不写主页配置 —— 加不加由用户在设置里点（决策见
+            // docs/PLUGIN-HOME-STATUS.md 末尾）。它与 home.section 的区别：
+            // home.section 是插件自己的分区（宿主画），home.card 是一张进用户布局的卡。
+            @"home.card",
         ]];
     });
     return set;
@@ -983,7 +988,7 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
                 [field stringByAppendingString:@".slot"],
                 @"%@.slot「%@」不在宿主词表里：只接受 home.toolbar.action / home.card.badge / "
                 @"versions.list.badge / version.detail.header / settings.section / "
-                @"home.section / launch.overlay", field, slot);
+                @"home.section / home.card / launch.overlay", field, slot);
         return NO;
     }
 
@@ -1019,6 +1024,15 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
                 [field stringByAppendingString:@".id"],
                 @"%@ 放进 settings.section 时必须写 id：宿主用它做开关值的持久化键，"
                 @"没键就没法记住用户的选择", field);
+        return NO;
+    }
+    if ([slot isEqualToString:@"home.card"] && identifier == nil) {
+        // 主页卡片靠 (pluginId, id) 记住「哪张卡已经加过了」：没有 id 就无法去重，
+        // 用户点两次会得到两张一模一样的卡，也没法在卸载后对回它。
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".id"],
+                @"%@ 放进 home.card 时必须写 id：宿主用它记住「这张卡是否已经在用户主页上」",
+                field);
         return NO;
     }
 

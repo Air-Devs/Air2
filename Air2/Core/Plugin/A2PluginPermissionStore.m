@@ -154,6 +154,27 @@ NSString *A2PluginMilestoneName(A2PluginMilestone milestone) {
 
 #pragma mark - 目录内容（PLUGIN-SECURITY §2 / §3.2.1 / §9）
 
+/// ★插件文件能力的黑名单（决策 2026-11-21，`docs/PLUGIN-HOME-STATUS.md` 末尾第 3 条）★
+///
+/// 主页布局是**用户的东西**：插件只能「贡献卡片」，加不加由用户手动决定。
+/// 所以下面这些宿主配置路径必须从每一条 files.* 能力里排掉 —— 否则插件直接改这个
+/// 文件就能把自己的卡片塞进主页，「只有用户能加」这条限制就形同虚设。
+/// 它们也不在游戏目录里，本来就不该落进任何一条「读/写游戏目录」的白名单。
+///
+/// 为什么写成常量而不是只写进文案：文案是硬边界的**唯一公开形态**（确认页、详情页
+/// 都从这里取），一处改、处处同步；将来插件文件 API（P3a/P4）落地时，路径判定也要
+/// 引用同一张表，不允许再手写第二遍路径字符串。
+/// 派生文件（`.bak` / `.corrupt` / `.readonly`）同样受保护：它们和主文件是同一份配置。
+static NSString *const A2PluginReservedHomeLayoutPath = @"Documents/home-layout.json";
+
+/// 拼到 files.* 条目硬边界末尾的那句话（真实存在的入口 = 权限确认页 / 插件详情页）。
+static NSString *A2PluginReservedHomeLayoutBoundary(void) {
+    return [NSString stringWithFormat:
+            @"%@ 以及它的备份文件（.bak / .corrupt / .readonly）也不许碰："
+            @"那是启动器自己的主页布局，插件只能贡献卡片，加不加由用户决定。",
+            A2PluginReservedHomeLayoutPath];
+}
+
 /// 建一条目录条目。风险级不在这里写：它是 `A2PluginRiskForPermission` 的返回值，
 /// 权限集规范串也用它 —— 两处各写一份的话，「中 → critical 升级」就判定不出来。
 static A2PluginPermissionInfo *A2PermissionEntry(NSString *permissionId,
@@ -193,7 +214,8 @@ NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void) {
             @"能替换游戏目录里的 mod、资源包、光影包和存档文件。",
             @[@"写入或覆盖 mods 下的 jar", @"替换 resourcepacks / shaderpacks",
               @"改写 saves 下的存档", @"删除这些位置的文件"],
-            @"不能改游戏目录以外的文件，不能改 libraries/ 下的库，也碰不到你的账号数据。",
+            [NSString stringWithFormat:@"不能改游戏目录以外的文件，不能改 libraries/ 下的库，也碰不到你的账号数据。%@",
+             A2PluginReservedHomeLayoutBoundary()],
             @[@"插件可以把任意 mod 的 jar 换成自己的代码；下次启动游戏时这些代码会运行。",
               @"插件可以覆盖你的存档目录，把原来的世界换成它写好的内容。"])];
 
@@ -204,7 +226,8 @@ NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void) {
             @"能改配置类文件：options.txt、config、mod 的 toml 配置、servers.dat。",
             @[@"写 options.txt", @"写 config 下的文件", @"写 mods 里的 toml 配置",
               @"写 servers.dat"],
-            @"不能写 mod 的 jar，不能写存档、资源包、光影包，也不能碰游戏目录以外。",
+            [NSString stringWithFormat:@"不能写 mod 的 jar，不能写存档、资源包、光影包，也不能碰游戏目录以外。%@",
+             A2PluginReservedHomeLayoutBoundary()],
             @[])];
 
         [items addObject:A2PermissionEntry(
@@ -263,7 +286,8 @@ NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void) {
             @"能读游戏目录里的数据类文件。",
             @[@"读 options.txt 与 config", @"读 logs", @"读 mods 里的 jar 内容",
               @"读存档、资源包、光影包"],
-            @"不能读 libraries/ 里的库，也不能读账号数据；单次 ≤ 8 MB；插件拿不到绝对路径。",
+            [NSString stringWithFormat:@"不能读 libraries/ 里的库，也不能读账号数据；单次 ≤ 8 MB；"
+             @"插件拿不到绝对路径。%@", A2PluginReservedHomeLayoutBoundary()],
             @[])];
 
         [items addObject:A2PermissionEntry(
@@ -272,7 +296,8 @@ NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void) {
             @"能把你的文件交给系统分享面板（等于你自己发出去）",
             @"能把它已经能读的文件交给你选择的 App 或云盘。",
             @[@"唤起系统分享面板", @"导出它已能读的文件（单次 ≤ 512 MB）"],
-            @"必须经过系统分享面板，插件不能自己指定落盘位置。",
+            [NSString stringWithFormat:@"必须经过系统分享面板，插件不能自己指定落盘位置。%@",
+             A2PluginReservedHomeLayoutBoundary()],
             @[])];
 
         // ---- 启动参数（10 项，6 项高危）----
