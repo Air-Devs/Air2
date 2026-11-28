@@ -744,6 +744,104 @@ static void testRemovalRestoresState(void) {
     expectError(@"E_FIELD", nil, error, @"nil 贡献集报 E_FIELD");
 }
 
+#pragma mark - v3 静态页面（P3b 最小版）
+
+static NSMutableDictionary *PageManifest(void) {
+    NSMutableDictionary *manifest = BaseManifest();
+    manifest[@"formatVersion"] = @3;
+    NSMutableArray *children = [@[
+        [@{ @"component": @"text.heading",
+            @"label": [@{ @"text": @"标题" } mutableCopy] } mutableCopy],
+        [@{ @"component": @"text.caption",
+            @"label": [@{ @"text": @"说明" } mutableCopy] } mutableCopy],
+        [@{ @"component": @"button.primary",
+            @"label": [@{ @"text": @"关闭" } mutableCopy],
+            @"action": @"host.close" } mutableCopy],
+    ] mutableCopy];
+    NSMutableDictionary *root = [@{
+        @"component": @"column",
+        @"children": children,
+    } mutableCopy];
+    NSMutableDictionary *page = [@{
+        @"id": @"about",
+        @"slot": @"home.page",
+        @"title": [@{ @"text": @"关于" } mutableCopy],
+        @"mode": @"static",
+        @"root": root,
+    } mutableCopy];
+    manifest[@"ui"] = [@{ @"pages": [NSMutableArray arrayWithObject:page] } mutableCopy];
+    return manifest;
+}
+
+static void testV3StaticPages(void) {
+    printf("\n--- v3 静态页面：P3b 接受 / 安全边界 ---\n");
+    NSError *error = nil;
+    NSMutableDictionary *manifest = PageManifest();
+    A2PluginContributionSet *set = ParseWithHost(manifest, @"0.1.0",
+                                                  A2PluginHostMilestoneP3b, &error);
+    ok(set != nil, [NSString stringWithFormat:@"合法 v3 静态页在 P3b 通过（%@）",
+                    error.localizedDescription ?: @"无错误"]);
+    eqInt((NSInteger)set.pages.count, 1, @"页面条目进入贡献集");
+    eqStr(set.pages.firstObject.pageId, @"about", @"页面 id 保留");
+    eqStr(set.pages.firstObject.slot, @"home.page", @"页面 slot 保留");
+    eqStr(set.pages.firstObject.titleText, @"关于", @"页面标题保留");
+
+    A2PluginContributionRegistry *registry = [A2PluginContributionRegistry new];
+    ok([registry applyContributionSet:set error:&error], @"v3 页面贡献集可以接入注册表");
+    eqInt((NSInteger)[registry pagesForPlugin:@"top.example.hello"].count, 1,
+          @"注册表按插件取回页面");
+
+    error = nil;
+    ok(ParseWithHost(manifest, @"0.1.0", A2PluginHostMilestoneP3a, &error) == nil,
+       @"P3a 宿主仍然拒收 v3 页面");
+    expectError(@"E_FORMAT_VERSION", @"formatVersion", error, @"P3a 拒收 v3 的码");
+
+    NSMutableDictionary *dynamic = PageManifest();
+    ((NSMutableDictionary *)dynamic[@"ui"][@"pages"][0])[@"mode"] = @"dynamic";
+    error = nil;
+    ok(ParseWithHost(dynamic, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"P3b 最小版拒收 dynamic（render 未接线）");
+    expectError(@"E_FIELD", @"ui.pages[0].mode", error, @"dynamic 页面报字段错");
+
+    NSMutableDictionary *source = PageManifest();
+    ((NSMutableDictionary *)source[@"ui"][@"pages"][0])[@"source"] = @"pages/about.json";
+    [((NSMutableDictionary *)source[@"ui"][@"pages"][0]) removeObjectForKey:@"root"];
+    error = nil;
+    ok(ParseWithHost(source, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"source 外部页面文件在最小版被拒（只接受内联 root）");
+
+    NSMutableDictionary *unknownComponent = PageManifest();
+    ((NSMutableDictionary *)unknownComponent[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"webview", @"value": @"https://evil.example" };
+    error = nil;
+    ok(ParseWithHost(unknownComponent, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"页面树出现 webview / 远程内容时拒装");
+
+    NSMutableDictionary *badAction = PageManifest();
+    ((NSMutableDictionary *)badAction[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"button.primary",
+           @"label": @{ @"text": @"打开" },
+           @"action": @"host.openPage" };
+    error = nil;
+    ok(ParseWithHost(badAction, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"静态页只允许 host.close，其他动作拒装");
+
+    NSMutableDictionary *overrides = PageManifest();
+    ((NSMutableDictionary *)overrides[@"ui"])[@"overrides"] =
+        @[ @{ @"target": @"versions.list", @"mode": @"hide" } ];
+    error = nil;
+    ok(ParseWithHost(overrides, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"ui.overrides 在最小版明确拒装（不静默忽略）");
+    expectError(@"E_CONTRIB_UNKNOWN", @"ui.overrides", error, @"覆盖拒装的码与字段");
+
+    NSMutableDictionary *noPermission = PageManifest();
+    noPermission[@"permissions"] = @[ @"version.decorate" ];
+    error = nil;
+    ok(ParseWithHost(noPermission, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"声明页面但没申请 ui.contribute 被拒");
+    expectError(@"E_CONTRIB_PERM", @"permissions", error, @"页面权限门字段");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -760,6 +858,7 @@ int main(void) {
         testRegistryOrderingAndCapacity();
         testSettingsRegistry();
         testRemovalRestoresState();
+        testV3StaticPages();
         printf("\n--- 合计 ---\n");
         printf("PASS=%d FAIL=%d\n", gPass, gFail);
     }

@@ -441,6 +441,46 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
     return [left.pluginId compare:right.pluginId];
 }
 
+#pragma mark - v3 静态页面
+
+@interface A2PluginPageDescriptor ()
+@property (nonatomic, copy) NSString *pluginId;
+@property (nonatomic, copy) NSString *pluginVersion;
+@property (nonatomic, copy) NSString *pageId;
+@property (nonatomic, copy) NSString *slot;
+@property (nonatomic, copy, nullable) NSString *titleI18n;
+@property (nonatomic, copy, nullable) NSString *titleText;
+@property (nonatomic, copy, nullable) NSString *icon;
+@property (nonatomic, copy) NSDictionary<NSString *, id> *root;
+@property (nonatomic, assign) NSInteger priority;
+@property (nonatomic, assign) NSUInteger declarationIndex;
+@end
+
+@implementation A2PluginPageDescriptor
+@end
+
+/// P3b 最小静态页面允许的容器 / 叶子。与 `PLUGIN-PAGE.md` 3.2 / 3.3 的子集对齐：
+/// 先交付纯展示 + 关闭动作；list / grid / 输入 / 图片 / 绑定 / 动态 render 都未接。
+static NSSet<NSString *> *A2CPageContainers(void) {
+    static NSSet *set = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        set = [NSSet setWithArray:@[ @"column", @"row", @"card", @"section", @"scroll" ]];
+    });
+    return set;
+}
+
+static NSSet<NSString *> *A2CPageLeaves(void) {
+    static NSSet *set = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        set = [NSSet setWithArray:@[ @"text.label", @"text.caption", @"text.heading",
+                                     @"button.primary", @"button.secondary", @"button.text",
+                                     @"badge.status", @"icon.glyph", @"divider", @"spacer" ]];
+    });
+    return set;
+}
+
 #pragma mark - 贡献集
 
 @interface A2PluginContributionSet ()
@@ -451,6 +491,7 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
 @property (nonatomic, copy) NSArray<A2PluginSlotContribution *> *slotContributions;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *themeTokens;
 @property (nonatomic, strong, nullable) A2PluginVersionDecoration *versionDecoration;
+@property (nonatomic, copy) NSArray<A2PluginPageDescriptor *> *pages;
 @property (nonatomic, copy) NSArray<NSString *> *diagnostics;
 
 // 单项解析器：主校验方法在它们定义之前调用，所以先声明（ARC 下「未知类方法」是错误不是警告）。
@@ -480,6 +521,18 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
                     priority:(NSInteger)priority
                       outDec:(A2PluginVersionDecoration **)outDecoration
                        error:(NSError **)error;
++ (BOOL)parsePageItem:(id)rawItem
+                field:(NSString *)field
+             pluginId:(NSString *)pluginId
+        pluginVersion:(NSString *)pluginVersion
+      declarationIndex:(NSUInteger)index
+              outPage:(A2PluginPageDescriptor **)outPage
+                error:(NSError **)error;
++ (BOOL)validatePageNode:(id)rawNode
+                   field:(NSString *)field
+                   depth:(NSUInteger)depth
+               nodeCount:(NSUInteger *)nodeCount
+                   error:(NSError **)error;
 @end
 
 @implementation A2PluginContributionSet
@@ -665,6 +718,7 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
     NSInteger uiPriority = 0;
     NSMutableArray<A2PluginSlotContribution *> *slots = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSString *> *themeTokens = [NSMutableDictionary dictionary];
+    NSMutableArray<A2PluginPageDescriptor *> *pages = [NSMutableArray array];
     NSMutableArray<NSString *> *diagnostics = [NSMutableArray array];
 
     id uiValue = [dictionary objectForKey:@"ui"];
@@ -680,15 +734,24 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
         // 「有人把 P1 的 v3 门放宽了」这种情况不会悄悄漏到本层。
         for (id key in ui) {
             if ([key isEqual:@"priority"] || [key isEqual:@"slots"] || [key isEqual:@"theme"]) continue;
-            if ([key isEqual:@"pages"] || [key isEqual:@"overrides"]) {
-                A2CFail(error, A2PluginContributionErrorContribUnknown, [NSString stringWithFormat:@"ui.%@", key],
-                        @"ui.%@ 是 formatVersion 3 的页面/覆盖贡献点，本宿主阶段（P2）不支持",
-                        key);
+            if ([key isEqual:@"pages"]) {
+                if (milestone < A2PluginHostMilestoneP3b) {
+                    A2CFail(error, A2PluginContributionErrorContribUnknown, @"ui.pages",
+                            @"ui.pages 是 formatVersion 3 的页面贡献点，本宿主阶段（P3a）不支持");
+                    return nil;
+                }
+                continue;
+            }
+            if ([key isEqual:@"overrides"]) {
+                // 覆盖会隐藏宿主关键入口；P3b 最小版只交付内置静态页面，不做覆盖。
+                // 明确拒装，避免「装了但覆盖没生效」的静默缺功能。
+                A2CFail(error, A2PluginContributionErrorContribUnknown, @"ui.overrides",
+                        @"P3b 最小版尚未实现 ui.overrides；请去掉覆盖声明后重新打包");
                 return nil;
             }
             A2CFail(error, A2PluginContributionErrorContribUnknown,
                     [NSString stringWithFormat:@"ui.%@", key],
-                    @"未知界面贡献点「ui.%@」：ui 下只允许 priority / slots / theme", key);
+                    @"未知界面贡献点「ui.%@」：ui 下只允许 priority / slots / theme / pages", key);
             return nil;
         }
 
@@ -778,6 +841,46 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
                     }
                 }
                 index++;
+            }
+        }
+
+        // ⑥a.2 v3 页面（P3b 最小版：static + 内联 root）
+        id pagesValue = [ui objectForKey:@"pages"];
+        if (pagesValue != nil) {
+            if (!A2CIsArray(pagesValue)) {
+                A2CFail(error, A2PluginContributionErrorField, @"ui.pages",
+                        @"ui.pages 必须是数组");
+                return nil;
+            }
+            NSArray *pageArray = (NSArray *)pagesValue;
+            if (pageArray.count > 32) {
+                A2CFail(error, A2PluginContributionErrorField, @"ui.pages",
+                        @"ui.pages 最多 32 项（得到 %lu）", (unsigned long)pageArray.count);
+                return nil;
+            }
+            NSMutableSet<NSString *> *pageIds = [NSMutableSet set];
+            NSUInteger pageIndex = 0;
+            for (id rawPage in pageArray) {
+                NSString *field = [NSString stringWithFormat:@"ui.pages[%lu]",
+                                   (unsigned long)pageIndex];
+                A2PluginPageDescriptor *page = nil;
+                if (![self parsePageItem:rawPage
+                                   field:field
+                                pluginId:pluginId
+                           pluginVersion:pluginVersion
+                         declarationIndex:pageIndex
+                                 outPage:&page
+                                   error:error]) {
+                    return nil;
+                }
+                if ([pageIds containsObject:page.pageId]) {
+                    A2CFail(error, A2PluginContributionErrorDuplicate, field,
+                            @"%@ 的页面 id「%@」在同一插件内重复", field, page.pageId);
+                    return nil;
+                }
+                [pageIds addObject:page.pageId];
+                [pages addObject:page];
+                pageIndex++;
             }
         }
 
@@ -917,6 +1020,12 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
                     (unsigned long)themeTokens.count);
             return nil;
         }
+        if (pages.count > 0) {
+            A2CFail(error, A2PluginContributionErrorContribPermission, @"permissions",
+                    @"ui.pages 声明了 %lu 个页面，但没有申请 ui.contribute 权限",
+                    (unsigned long)pages.count);
+            return nil;
+        }
     }
     if (decoration != nil && ![permissions containsObject:@"version.decorate"]) {
         A2CFail(error, A2PluginContributionErrorContribPermission, @"permissions",
@@ -932,6 +1041,7 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
     set.slotContributions = [NSArray arrayWithArray:slots];
     set.themeTokens = [NSDictionary dictionaryWithDictionary:themeTokens];
     set.versionDecoration = decoration;
+    set.pages = [NSArray arrayWithArray:pages];
     set.diagnostics = [NSArray arrayWithArray:diagnostics];
     return set;
 }
@@ -1140,6 +1250,344 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
     contribution.declarationIndex = index;
 
     *outItem = contribution;
+    return YES;
+}
+
++ (BOOL)parsePageItem:(id)rawItem
+                field:(NSString *)field
+             pluginId:(NSString *)pluginId
+        pluginVersion:(NSString *)pluginVersion
+      declarationIndex:(NSUInteger)index
+              outPage:(A2PluginPageDescriptor **)outPage
+                error:(NSError **)error {
+    if (!A2CIsDictionary(rawItem)) {
+        A2CFail(error, A2PluginContributionErrorField, field, @"%@ 必须是对象", field);
+        return NO;
+    }
+    NSDictionary *item = (NSDictionary *)rawItem;
+    NSSet *allowedKeys = [NSSet setWithArray:@[
+        @"id", @"slot", @"title", @"icon", @"mode", @"root", @"priority",
+    ]];
+    for (id key in item) {
+        if (![key isKindOfClass:NSString.class] || ![allowedKeys containsObject:key]) {
+            A2CFail(error, A2PluginContributionErrorField, field,
+                    @"%@ 出现未知字段「%@」：P3b 最小版只允许 id / slot / title / icon / "
+                    @"mode / root / priority（source / state / binding 等未接）", field, key);
+            return NO;
+        }
+    }
+
+    id idValue = item[@"id"];
+    if (!A2CIsString(idValue) || !A2CIsEntryIdentifier((NSString *)idValue)) {
+        A2CFail(error, A2PluginContributionErrorField, [field stringByAppendingString:@".id"],
+                @"%@.id 必须是页面 id（小写字母开头，1～64 字符）", field);
+        return NO;
+    }
+    NSString *pageId = (NSString *)idValue;
+
+    id slotValue = item[@"slot"];
+    if (!A2CIsString(slotValue) ||
+        !([slotValue isEqual:@"home.page"] || [slotValue isEqual:@"versions.list.page"])) {
+        A2CFail(error, A2PluginContributionErrorField, [field stringByAppendingString:@".slot"],
+                @"%@.slot 只接受 home.page / versions.list.page", field);
+        return NO;
+    }
+    NSString *slot = (NSString *)slotValue;
+
+    NSError *titleError = nil;
+    NSString *titleI18n = nil;
+    NSString *titleText = nil;
+    if (![self parseLocalizedText:item[@"title"]
+                            field:[field stringByAppendingString:@".title"]
+                          outI18n:&titleI18n
+                          outText:&titleText
+                            error:&titleError]) {
+        if (error) *error = titleError;
+        return NO;
+    }
+    if (titleI18n.length == 0 && titleText.length == 0) {
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".title"],
+                @"%@.title 必须提供 text 或 i18n", field);
+        return NO;
+    }
+
+    id iconValue = item[@"icon"];
+    if (iconValue != nil &&
+        (!A2CIsString(iconValue) ||
+         !A2CIsDottedLowerIdentifier((NSString *)iconValue, YES, 64))) {
+        A2CFail(error, A2PluginContributionErrorField, [field stringByAppendingString:@".icon"],
+                @"%@.icon 必须是语义图标 ID", field);
+        return NO;
+    }
+
+    id modeValue = item[@"mode"];
+    if (!A2CIsString(modeValue) || ![(NSString *)modeValue isEqualToString:@"static"]) {
+        A2CFail(error, A2PluginContributionErrorField, [field stringByAppendingString:@".mode"],
+                @"P3b 最小版只支持 mode=\"static\"；动态 render 页面尚未接线");
+        return NO;
+    }
+
+    id rootValue = item[@"root"];
+    if (!A2CIsDictionary(rootValue)) {
+        A2CFail(error, A2PluginContributionErrorField, [field stringByAppendingString:@".root"],
+                @"static 页面必须提供内联 root 组件树");
+        return NO;
+    }
+    NSUInteger nodeCount = 0;
+    NSError *nodeError = nil;
+    if (![self validatePageNode:rootValue
+                          field:[field stringByAppendingString:@".root"]
+                          depth:1
+                      nodeCount:&nodeCount
+                          error:&nodeError]) {
+        if (error) *error = nodeError;
+        return NO;
+    }
+
+    NSInteger priority = 0;
+    id priorityValue = item[@"priority"];
+    if (priorityValue != nil) {
+        if (!A2CIsInteger(priorityValue)) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".priority"],
+                    @"%@.priority 必须是整数", field);
+            return NO;
+        }
+        priority = [(NSNumber *)priorityValue integerValue];
+        if (priority < -1000 || priority > 1000) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".priority"],
+                    @"%@.priority 必须在 -1000～1000 之间", field);
+            return NO;
+        }
+    }
+
+    A2PluginPageDescriptor *page = [A2PluginPageDescriptor new];
+    page.pluginId = pluginId;
+    page.pluginVersion = pluginVersion;
+    page.pageId = pageId;
+    page.slot = slot;
+    page.titleI18n = titleI18n;
+    page.titleText = titleText;
+    page.icon = A2CIsString(iconValue) ? (NSString *)iconValue : nil;
+    page.root = (NSDictionary *)rootValue;
+    page.priority = priority;
+    page.declarationIndex = index;
+    *outPage = page;
+    return YES;
+}
+
++ (BOOL)validatePageNode:(id)rawNode
+                   field:(NSString *)field
+                   depth:(NSUInteger)depth
+               nodeCount:(NSUInteger *)nodeCount
+                   error:(NSError **)error {
+    if (!A2CIsDictionary(rawNode)) {
+        A2CFail(error, A2PluginContributionErrorField, field, @"%@ 必须是组件对象", field);
+        return NO;
+    }
+    if (depth > 12) {
+        A2CFail(error, A2PluginContributionErrorField, field, @"页面组件树深度不能超过 12");
+        return NO;
+    }
+    *nodeCount += 1;
+    if (*nodeCount > 500) {
+        A2CFail(error, A2PluginContributionErrorField, field, @"单页组件节点不能超过 500");
+        return NO;
+    }
+
+    NSDictionary *node = (NSDictionary *)rawNode;
+    NSSet *allowedKeys = [NSSet setWithArray:@[
+        @"component", @"id", @"label", @"icon", @"action", @"children", @"value", @"maxLines",
+    ]];
+    for (id key in node) {
+        if (![key isKindOfClass:NSString.class] || ![allowedKeys containsObject:key]) {
+            A2CFail(error, A2PluginContributionErrorField, field,
+                    @"%@ 出现未知字段「%@」：P3b 最小版不支持绑定 / 样式 / 图片字段",
+                    field, key);
+            return NO;
+        }
+    }
+
+    id componentValue = node[@"component"];
+    if (!A2CIsString(componentValue)) {
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".component"], @"%@.component 必填", field);
+        return NO;
+    }
+    NSString *component = (NSString *)componentValue;
+    BOOL container = [A2CPageContainers() containsObject:component];
+    BOOL leaf = [A2CPageLeaves() containsObject:component];
+    if (!container && !leaf) {
+        A2CFail(error, A2PluginContributionErrorComponentUnknown,
+                [field stringByAppendingString:@".component"],
+                @"%@.component「%@」不在 P3b 静态页词表内", field, component);
+        return NO;
+    }
+
+    id identifierValue = node[@"id"];
+    if (identifierValue != nil &&
+        (!A2CIsString(identifierValue) ||
+         !A2CIsEntryIdentifier((NSString *)identifierValue))) {
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".id"],
+                @"%@.id 必须是页面内唯一的小写标识", field);
+        return NO;
+    }
+
+    if (container) {
+        id childrenValue = node[@"children"];
+        if (!A2CIsArray(childrenValue)) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".children"],
+                    @"%@ 是容器，必须提供 children 数组", component);
+            return NO;
+        }
+        NSArray *children = (NSArray *)childrenValue;
+        NSUInteger limit = [component isEqualToString:@"row"] ? 16 : 64;
+        if (children.count > limit) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".children"],
+                    @"%@ 的子节点最多 %lu 个", component, (unsigned long)limit);
+            return NO;
+        }
+        if ([component isEqualToString:@"scroll"] && children.count > 1) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".children"],
+                    @"scroll 只能有一个子节点");
+            return NO;
+        }
+        if ([component isEqualToString:@"section"] && node[@"label"] == nil) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".label"], @"section 必须有 label");
+            return NO;
+        }
+        if (node[@"label"] != nil) {
+            NSString *i18n = nil;
+            NSString *text = nil;
+            NSError *labelError = nil;
+            if (![self parseLocalizedText:node[@"label"]
+                                    field:[field stringByAppendingString:@".label"]
+                                  outI18n:&i18n
+                                  outText:&text
+                                    error:&labelError]) {
+                if (error) *error = labelError;
+                return NO;
+            }
+        }
+        for (NSUInteger i = 0; i < children.count; i++) {
+            NSString *childField = [NSString stringWithFormat:@"%@.children[%lu]",
+                                    field, (unsigned long)i];
+            if (![self validatePageNode:children[i]
+                                  field:childField
+                                  depth:depth + 1
+                              nodeCount:nodeCount
+                                  error:error]) {
+                return NO;
+            }
+        }
+        return YES;
+    }
+
+    if (node[@"children"] != nil) {
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".children"],
+                @"%@ 是叶子组件，不能有 children", component);
+        return NO;
+    }
+
+    BOOL needsLabel = [component hasPrefix:@"text."] ||
+                      [component hasPrefix:@"button."] ||
+                      [component isEqualToString:@"badge.status"];
+    NSString *labelI18n = nil;
+    NSString *labelText = nil;
+    if (needsLabel) {
+        NSError *labelError = nil;
+        if (![self parseLocalizedText:node[@"label"]
+                                field:[field stringByAppendingString:@".label"]
+                              outI18n:&labelI18n
+                              outText:&labelText
+                                error:&labelError]) {
+            if (error) *error = labelError;
+            return NO;
+        }
+        if (labelI18n.length == 0 && labelText.length == 0) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".label"],
+                    @"%@ 必须有 label", component);
+            return NO;
+        }
+        if (labelText.length > 256) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".label"],
+                    @"%@ 的 label 不能超过 256 字符", component);
+            return NO;
+        }
+    } else if (node[@"label"] != nil) {
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".label"], @"%@ 不接受 label", component);
+        return NO;
+    }
+
+    if ([component isEqualToString:@"icon.glyph"]) {
+        id iconValue = node[@"icon"];
+        if (!A2CIsString(iconValue) ||
+            !A2CIsDottedLowerIdentifier((NSString *)iconValue, YES, 64)) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".icon"],
+                    @"icon.glyph 必须有合法语义图标 ID");
+            return NO;
+        }
+    }
+    if ([component isEqualToString:@"spacer"]) {
+        id value = node[@"value"];
+        if (!A2CIsInteger(value) ||
+            !([value isEqual:@8] || [value isEqual:@16] || [value isEqual:@24])) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".value"],
+                    @"spacer 的 value 只允许 8 / 16 / 24");
+            return NO;
+        }
+    }
+    if ([component isEqualToString:@"badge.status"] && labelText.length > 12) {
+        A2CFail(error, A2PluginContributionErrorField,
+                [field stringByAppendingString:@".label"],
+                @"badge.status 的文案不能超过 12 字符");
+        return NO;
+    }
+    if (node[@"maxLines"] != nil) {
+        id value = node[@"maxLines"];
+        if (!A2CIsInteger(value) || [value integerValue] < 1 || [value integerValue] > 8) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".maxLines"],
+                    @"maxLines 只允许 1～8");
+            return NO;
+        }
+    }
+    if (node[@"action"] != nil) {
+        if (![component hasPrefix:@"button."]) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".action"],
+                    @"只有 button.* 可以带 action");
+            return NO;
+        }
+        NSString *actionId = nil;
+        NSError *actionError = nil;
+        if (![self parseAction:node[@"action"]
+                         field:[field stringByAppendingString:@".action"]
+                         outId:&actionId
+                         error:&actionError]) {
+            if (error) *error = actionError;
+            return NO;
+        }
+        if (![actionId isEqualToString:@"host.close"]) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".action.id"],
+                    @"P3b 静态页只支持 host.close 动作（动态页面尚未接线）");
+            return NO;
+        }
+    }
     return YES;
 }
 
@@ -1508,7 +1956,7 @@ static const void *kA2ContributionQueueKey = &kA2ContributionQueueKey;
         if (!set) return;
         // 设置项本来就是 slot 条目（ADR-023），不重复计数。
         count = set.slotContributions.count + set.themeTokens.count
-            + (set.versionDecoration ? 1 : 0);
+            + (set.versionDecoration ? 1 : 0) + set.pages.count;
     }];
     return count;
 }
@@ -1544,6 +1992,16 @@ static const void *kA2ContributionQueueKey = &kA2ContributionQueueKey;
     }
     // 插件内保持声明顺序（priority 相同时 declarationIndex 决定），跨插件按排序键。
     return [result sortedArrayUsingFunction:A2CCompareContributions context:NULL];
+}
+
+- (NSArray<A2PluginPageDescriptor *> *)pagesForPlugin:(NSString *)pluginId {
+    if (![pluginId isKindOfClass:NSString.class] || pluginId.length == 0) return @[];
+    __block NSArray<A2PluginPageDescriptor *> *pages = nil;
+    [self a2_syncOnQueue:^{
+        A2PluginContributionSet *set = [self.sets objectForKey:pluginId];
+        pages = [set.pages copy];
+    }];
+    return pages ?: @[];
 }
 
 - (nullable NSString *)themeTokenValue:(NSString *)token ownerPluginId:(NSString **)owner {
@@ -1653,6 +2111,15 @@ static const void *kA2ContributionQueueKey = &kA2ContributionQueueKey;
         [settingsKeys addObject:[NSString stringWithFormat:@"%@/%@", item.pluginId, item.identifier]];
     }
     [snapshot setObject:settingsKeys forKey:@"settingsKeys"];
+
+    NSMutableArray<NSString *> *pageKeys = [NSMutableArray array];
+    for (A2PluginContributionSet *set in [self a2_sortedSetsIn:sets]) {
+        for (A2PluginPageDescriptor *page in set.pages) {
+            [pageKeys addObject:[NSString stringWithFormat:@"%@/%@/%@",
+                                 page.pluginId, page.slot, page.pageId]];
+        }
+    }
+    [snapshot setObject:pageKeys forKey:@"pages"];
 
     return [NSDictionary dictionaryWithDictionary:snapshot];
 }

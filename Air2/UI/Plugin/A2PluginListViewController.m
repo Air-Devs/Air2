@@ -39,6 +39,7 @@
 #import "A2PluginInstaller.h"
 #import "A2PluginLaunchChainConfirm.h"
 #import "A2PluginManifest.h"
+#import "A2PluginNativePageViewController.h"
 #import "A2PluginNetworkPolicy.h"
 #import "A2PluginPageViewController.h"
 #import "A2PluginPermissionSheet.h"
@@ -891,6 +892,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     [self addSection:[self sourceSectionWithEntry:entry]];
     A2SettingsSection *pageSection = [self pageSectionWithEntry:entry manifest:manifest];
     if (pageSection) [self addSection:pageSection];
+    A2SettingsSection *v3PageSection = [self v3PagesSectionWithEntry:entry];
+    if (v3PageSection) [self addSection:v3PageSection];
     A2SettingsSection *networkSection = [self networkSectionWithEntry:entry manifest:manifest];
     if (networkSection) [self addSection:networkSection];
     for (A2SettingsSection *section in [self permissionSectionsWithManifest:manifest
@@ -998,6 +1001,41 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         row.accessory = A2SettingsRowAccessoryNone;
     }
     [section addRow:row];
+    return section;
+}
+
+/// v3 静态页面：只列出安装期已校验的页面。没有页面不画空入口。
+- (nullable A2SettingsSection *)v3PagesSectionWithEntry:(A2PluginRegistryEntry *)entry {
+    NSArray<A2PluginPageDescriptor *> *pages =
+        [[A2PluginContributionHost contributionRegistry] pagesForPlugin:entry.pluginId];
+    if (pages.count == 0) return nil;
+
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"插件页面（v3）"];
+    section.footerText = @"内置 JSON 组件树，由宿主原生渲染；不加载 HTML、远程页面或脚本。";
+    __weak typeof(self) weakSelf = self;
+    for (A2PluginPageDescriptor *page in pages) {
+        A2SettingsRow *row = [[A2SettingsRow alloc] init];
+        row.symbolName = @"rectangle.on.rectangle";
+        row.title = page.titleText.length ? page.titleText
+                                          : (page.titleI18n.length ? page.titleI18n : page.pageId);
+        row.subtitle = [page.slot isEqualToString:@"home.page"]
+            ? @"首页页面入口（最小版从插件详情打开）"
+            : @"版本列表页面（覆盖尚未接线）";
+        if (entry.isEnabled) {
+            row.accessory = A2SettingsRowAccessoryDisclosure;
+            row.onTap = ^{
+                __strong typeof(weakSelf) self = weakSelf;
+                A2PluginNativePageViewController *controller =
+                    [[A2PluginNativePageViewController alloc] initWithPage:page
+                                                                pluginName:self.pageTitle];
+                [self.navigationController pushViewController:controller animated:YES];
+            };
+        } else {
+            row.subtitle = @"插件已停用，启用后才能打开";
+            row.accessory = A2SettingsRowAccessoryNone;
+        }
+        [section addRow:row];
+    }
     return section;
 }
 

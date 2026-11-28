@@ -252,6 +252,27 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 @end
 
+#pragma mark - v3 静态页面（P3b 最小版）
+
+/// `ui.pages[]` 的一条。当前只接受 `mode: static` + 内联 `root`：
+/// 页面树由宿主原生组件渲染，**不加载远程页面 / HTML / WebView**。
+@interface A2PluginPageDescriptor : NSObject
+
+@property (nonatomic, copy, readonly) NSString *pluginId;
+@property (nonatomic, copy, readonly) NSString *pluginVersion;
+@property (nonatomic, copy, readonly) NSString *pageId;
+/// `home.page` / `versions.list.page`。
+@property (nonatomic, copy, readonly) NSString *slot;
+@property (nonatomic, copy, readonly, nullable) NSString *titleI18n;
+@property (nonatomic, copy, readonly, nullable) NSString *titleText;
+@property (nonatomic, copy, readonly, nullable) NSString *icon;
+/// 已校验的静态组件树根节点（只含宿主词表内的组件）。
+@property (nonatomic, copy, readonly) NSDictionary<NSString *, id> *root;
+@property (nonatomic, assign, readonly) NSInteger priority;
+@property (nonatomic, assign, readonly) NSUInteger declarationIndex;
+
+@end
+
 #pragma mark - 一个插件的贡献集
 
 /// 一个插件在 manifest 里声明的**全部贡献**（校验过、已规范化）。不可变。
@@ -281,6 +302,9 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 /// 版本行装饰；没声明时为 nil。
 @property (nonatomic, strong, readonly, nullable) A2PluginVersionDecoration *versionDecoration;
+
+/// v3 静态页面（`ui.pages`，按声明顺序）；没声明为空数组。
+@property (nonatomic, copy, readonly) NSArray<A2PluginPageDescriptor *> *pages;
 
 /// 降级诊断：未知 token / 未知图标 / 合并掉的重复声明。
 /// **诊断不是失败** —— 拒装才走 error。每条形如「未知主题 token「x」已忽略」。
@@ -359,6 +383,9 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 /// 全部插件的设置项（每个插件内按 (priority, layer, pluginId, declarationIndex) 升序）。
 - (NSArray<A2PluginSlotContribution *> *)settingsItems;
+
+/// 某个插件的 v3 静态页面（保序；未接入 / 没声明为空数组）。
+- (NSArray<A2PluginPageDescriptor *> *)pagesForPlugin:(NSString *)pluginId;
 
 /// 解析某个主题 token 的最终取值；`ownerPluginId` 回传胜出插件（可传 NULL）。
 /// 多个插件声明同一 token 时取排序键最靠前的那个（ADR-018：插件互相覆盖时顺序必须确定）。

@@ -925,6 +925,55 @@ static void testHTMLPagePackage(void) {
     expectReject(@"html 入口缺失给 E_FILE_SET_MISMATCH", error, @"E_FILE_SET_MISMATCH");
 }
 
+#pragma mark - 用例：v3 静态页面（P3b 最小版）
+
+static void testV3StaticPagePackage(void) {
+    printf("\n--- v3 包：P3b 主机接受静态页面 / P3a 拒收 ---\n");
+    NSString *directory = TempDirectory();
+    A2PluginRegistry *registry = nil;
+    A2PluginInstaller *installer = MakeInstaller(directory, &registry);
+
+    NSMutableDictionary *manifest = PluginManifest(@"top.example.v3page", @"1.0.0");
+    manifest[@"formatVersion"] = @3;
+    manifest[@"permissions"] = @[ @"ui.contribute" ];
+    manifest[@"ui"] = @{
+        @"pages": @[
+            @{
+                @"id": @"about",
+                @"slot": @"home.page",
+                @"title": @{ @"text": @"关于" },
+                @"mode": @"static",
+                @"root": @{
+                    @"component": @"column",
+                    @"children": @[
+                        @{ @"component": @"text.heading", @"label": @{ @"text": @"标题" } },
+                        @{ @"component": @"divider" },
+                    ],
+                },
+            },
+        ],
+    };
+    NSURL *url = WritePackage(Package(manifest, @{}), @"v3page.air2plugin");
+
+    // 默认仍是 P3a 里程碑：v3 包必须拒装。
+    NSError *error = nil;
+    A2PluginInstallResult *result = [installer installPackageAtURL:url
+                                                            source:LocalSource()
+                                                             error:&error];
+    ok(result == nil, @"未打开 allowsV3Pages 时 v3 包被拒");
+    expectReject(@"v3 包在 P3a 拒装", error, @"E_FORMAT_VERSION");
+
+    installer.allowsV3Pages = YES;
+    error = nil;
+    result = [installer installPackageAtURL:url source:LocalSource() error:&error];
+    ok(result != nil, [NSString stringWithFormat:@"P3b 打开后 v3 静态页面可安装（%@）",
+                       error.localizedDescription ?: @"无错误"]);
+    NSArray<A2PluginPageDescriptor *> *pages =
+        [installer.contributionRegistry pagesForPlugin:@"top.example.v3page"];
+    eqInt((NSInteger)pages.count, 1, @"安装器接入了 1 个 v3 页面");
+    eqStr(pages.firstObject.pageId, @"about", @"安装器保留页面 id");
+}
+
 #pragma mark - 用例：更新源（P3b 最小可用）
 
 static NSURL *UpdateSourceURL(void) {
@@ -1225,6 +1274,7 @@ int main(void) {
         testLaunchChainConfirmGate();
         testSourceValidation();
         testHTMLPagePackage();
+        testV3StaticPagePackage();
         testUpdateCatalogValidation();
         testUpdateNetworkDefaultOff();
         testUpdateInstallAndFailureKeepsOld();

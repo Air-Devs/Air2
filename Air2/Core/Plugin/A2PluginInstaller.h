@@ -159,6 +159,10 @@ typedef BOOL (^A2PluginLaunchChainGate)(A2PluginManifest *manifest,
 /// 宿主阶段是否支持 `type: js`。P1/P2 为 NO（4.2 ③ 的宿主能力门），P3a 起由装配处打开。
 @property (nonatomic, assign) BOOL allowsJSPlugins;
 
+/// 宿主阶段是否支持 v3 静态页面（`ui.pages`）。默认 NO；P3b 起由装配处打开。
+/// 打开后 `formatVersion 3` 的包才能进入安装链；覆盖（`ui.overrides`）仍拒装。
+@property (nonatomic, assign) BOOL allowsV3Pages;
+
 /// 随 App 打包、不允许卸载的插件 id（装配处传入）。
 /// 安装器**不猜**：猜错的后果是把用户自己装的插件当成内置，卸载永远失败。
 @property (nonatomic, copy) NSSet<NSString *> *builtinPluginIds;

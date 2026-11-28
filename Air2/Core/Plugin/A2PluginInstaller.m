@@ -191,6 +191,7 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
         _limits = A2PluginDefaultLimits();
         _allowsDowngrade = NO;
         _allowsJSPlugins = NO;
+        _allowsV3Pages = NO;
         _builtinPluginIds = [NSSet set];
     }
     return self;
@@ -333,6 +334,7 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
 /// P1 的能力门（`manifest.type == js && !allowsJSPlugins`）与贡献点校验共用这一个判据，
 /// 两处各写一份的话，同一个 js 包会被一层放行、一层拒装。
 - (A2PluginHostMilestone)contributionHostMilestone {
+    if (self.allowsV3Pages) return A2PluginHostMilestoneP3b;
     return self.allowsJSPlugins ? A2PluginHostMilestoneP3a : A2PluginHostMilestoneP2;
 }
 

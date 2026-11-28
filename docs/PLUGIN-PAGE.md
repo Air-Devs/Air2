@@ -1,6 +1,8 @@
 # Air2 插件页面模型（v3）
 
-> **状态**：P0 契约，P3b 实现。本文是 v3 `ui.pages` / `ui.overrides` 的**唯一权威定义**。
+> **状态**：P0 契约，P3b 最小版已落地 **static + 内联 `root`** 子集；
+> `dynamic` / `source` / `ui.overrides` 仍按文档拒装，见本节末尾「P3b 最小版边界」。
+> 本文是 v3 `ui.pages` / `ui.overrides` 的**唯一权威定义**。
 > **范围**：复杂插件页面（下载器、版本管理、整合包导出、设置面板等）。
 > **不是**：WebView、HTML、远程页面、游戏内 UI。
 > （Step 8 的内置 HTML 页面是**独立附加能力**，不走本文件的原生 JSON 页面模型；
@@ -8,6 +10,20 @@
 >
 > **决策**：ADR-022。复杂页面走**原生 JSON 页面模型**，不用 WebView 兜底。
 > `ui.web` 是 P5 的独立能力，不参与本模型。
+
+### P3b 最小版边界（2026-11-28）
+
+- **安全不冲突**：v3 页面是包内原生 JSON 组件树，由宿主用 UIKit 画；没有远程页面源、
+  没有 HTML、没有脚本执行、没有网络。与「只允许内置页面」的边界一致。
+- 已实现：`formatVersion 3` 安装链、`ui.pages` 的 `mode: "static"` + 内联 `root`，
+  容器 `column` / `row` / `card` / `section` / `scroll`，叶子 `text.*` / `button.*` /
+  `badge.status` / `icon.glyph` / `divider` / `spacer`；按钮只允许 `host.close`。
+- 页面入口：插件详情页「插件页面（v3）」逐页打开；`home.page` 的首页插入位尚未接，
+  最小版先从详情页进入（不伪造一个主页入口）。
+- 明确拒装：`mode: "dynamic"`（render 动态树）、`source` 外部页面文件、`ui.overrides`、
+  绑定 / 列表 / 输入 / 图片 / 远程资源。**不静默忽略**，错误信息会说明最小版边界。
+- 组件树限制在安装期校验：单页 ≤500 节点、深度 ≤12、容器子节点 ≤64（row ≤16）、
+  文本 ≤256 字符、页面 ≤32 个、单插件页面 id 去重。
 
 ---
 

@@ -123,6 +123,8 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
         // 安装器与贡献点校验的能力门必须同时抬到 P3a；否则会出现
         // 「能力门放行 js、贡献点校验按 P2 拒装」的两套答案。
         gA2PluginInstaller.allowsJSPlugins = YES;
+        // P3b：静态 v3 页面（内联 root）可以进安装链；ui.overrides 仍由贡献点校验拒装。
+        gA2PluginInstaller.allowsV3Pages = YES;
         // ★本类的存在理由★：安装器与七处插入点必须是同一个贡献点注册表实例。
         gA2PluginInstaller.contributionRegistry = gA2PluginContributionRegistry;
 
