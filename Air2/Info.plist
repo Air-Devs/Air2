@@ -8,6 +8,8 @@
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh-Hans</string>
+	<key>MinimumOSVersion</key>
+	<string>14.0</string>
 	<key>CFBundleDisplayName</key>
 	<string>Air2</string>
 	<key>CFBundleExecutable</key>

@@ -37,6 +37,7 @@ public final class A2Entry {
     }
 
     public static void main(String[] argv) throws Exception {
+        final long a2T0 = System.currentTimeMillis();
         String planPath = planPath(argv);
         System.out.println("[A2-JAVA] A2Entry 启动；启动计划=" + planPath);
 
@@ -57,7 +58,9 @@ public final class A2Entry {
         //   即带签名的 jar（LWJGL 官方包）**逐类做签名校验** ⇒ 首帧被拖到 102 秒。
         //   MC 不依赖 jar 签名，启动前把 META-INF/*.SF|*.RSA|*.DSA|*.EC 去掉即可让 JVM 按未签名处理。
         a2StripJarSignatures(extra);
+        System.out.println("[A2-TIME] jar 剥离/类路径准备完成 +" + (System.currentTimeMillis()-a2T0) + "ms");
         appendToSystemClassLoader(loader, extra);
+        System.out.println("[A2-TIME] 类路径已追加 +" + (System.currentTimeMillis()-a2T0) + "ms");
 
         // ★[A2-GL2] 固定管线入口抢占★（默认不生效：见 A2Gl2Gl11Bind 的判据说明）
         //   必须在这里：GL11 必须在 MC 第一次 GL 调用之前完成 RegisterNatives；
@@ -72,6 +75,7 @@ public final class A2Entry {
 
         System.out.println("[A2-JAVA] 追加类路径 " + extra.length + " 条；派发 " + plan.mainClass());
         System.out.println("[A2-JAVA] 即将派发主类（若无下一条日志 ⇒ 卡在主类静态初始化/GLFW/LWJGL 初始化）");
+        System.out.println("[A2-TIME] 即将派发主类 +" + (System.currentTimeMillis()-a2T0) + "ms");
         startStallWatchdog();
         A2MainDispatcher.dispatch(plan.mainClass(), plan.arguments(), loader);
         System.out.println("[A2-JAVA] 主类正常返回");
@@ -87,11 +91,33 @@ public final class A2Entry {
         Thread wd = new Thread(new Runnable() {
             @Override
             public void run() {
-                for (int round = 1; round <= 3; round++) {
+                for (int round = 1; round <= 10; round++) {
                     try {
                         Thread.sleep(15000L);
                     } catch (InterruptedException e) {
                         return;
+                    }
+                    // ★JIT 是否真在干活★：累计编译时间 + CodeCache 用量（数字，不靠猜）
+                    try {
+                        java.lang.management.CompilationMXBean cmx =
+                            java.lang.management.ManagementFactory.getCompilationMXBean();
+                        long cms = (cmx != null && cmx.isCompilationTimeMonitoringSupported())
+                            ? cmx.getTotalCompilationTime() : -1;
+                        long ccUsed = 0, ccMax = 0;
+                        for (java.lang.management.MemoryPoolMXBean mp :
+                                java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) {
+                            String n = mp.getName();
+                            if (n != null && n.startsWith("CodeHeap")) {
+                                ccUsed += mp.getUsage().getUsed();
+                                ccMax  += mp.getUsage().getMax();
+                                System.out.println("[A2-TIME] 池 " + n + " used="
+                                    + (mp.getUsage().getUsed() >> 20) + "MB max="
+                                    + (mp.getUsage().getMax() >> 20) + "MB");
+                            }
+                        }
+                        System.out.println("[A2-TIME] JIT 状态：累计编译 " + cms + "ms，CodeCache "
+                            + (ccUsed >> 20) + "MB / " + (ccMax >> 20) + "MB");
+                    } catch (Throwable ignored) {
                     }
                     System.out.println("[A2-WD] 第 " + round + " 次线程栈（15s×" + round + "）：");
                     for (java.util.Map.Entry<Thread, StackTraceElement[]> e

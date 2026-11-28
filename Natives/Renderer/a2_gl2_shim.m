@@ -962,12 +962,25 @@ static int a2gl2_gather(int first, int count) {
 }
 
 static void gl2_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
+    // ★1.13–1.16 的 VBO 绘制必须原样下发★
+    //   这些版本的地形/实体走 VertexBuffer（VBO + 顶点属性），不经过客户端数组；
+    //   本层若一律 gather 会得到 n=0 并把整次绘制吞掉（主菜单还能画、世界全黑）。
+    //   未启用客户端顶点数组 ⇒ 交回宿主 GL（MG/ANGLE），VBO/属性状态原封不动。
+    if (!gS.vertexArr.enabled || gS.vertexArr.ptr == NULL) {
+        if (gES3.drawArrays != NULL) gES3.drawArrays(mode, first, count);
+        return;
+    }
     const int n = a2gl2_gather(first, count);
     a2gl2_draw(mode, n);
 }
 
 static void gl2_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     if (indices == NULL || count <= 0) return;
+    // 同上：没有客户端顶点数组 ⇒ 这是 VBO/索引缓冲绘制，交回宿主 GL。
+    if (!gS.vertexArr.enabled || gS.vertexArr.ptr == NULL) {
+        if (gES3.drawElements != NULL) gES3.drawElements(mode, count, type, indices);
+        return;
+    }
     if (count > A2GL2_MAX_VERTS) count = A2GL2_MAX_VERTS;
     // 索引可能不是 0..n 连续，且客户端数组按索引取值 ⇒ 逐个摊开（不做 baseVertex）。
     // ★直接写 gVerts★：`a2gl2_fetch_vertex` 只读客户端内存/当前属性，不读 gVerts ⇒ 无别名冲突。

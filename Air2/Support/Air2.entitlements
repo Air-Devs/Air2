@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- ★2026-11-14★ 与 Henge 对齐：这三个 com.apple.developer.kernel.* 键
+	     才是"大内存"的真正来源（Metal HUD 里 3G → 6G）。
+	     调用点：packaging 脚本 ldid -S<本文件> 签 Air2 主二进制。 -->
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+	<true/>
+	<key>com.apple.developer.kernel.dynamic-codesigning</key>
+	<true/>
+	<key>get-task-allow</key>
+	<true/>
+</dict>
+</plist>

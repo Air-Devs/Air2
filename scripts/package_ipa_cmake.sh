@@ -23,6 +23,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 兼容旧脚本里使用的 ROOT_DIR 名字（entitlements 段）；set -u 下必须显式定义。
+ROOT_DIR="$ROOT"
 APP_DIR=""
 OUT_DIR="$ROOT/artifacts"
 BUNDLE_NAME="Air2"
@@ -147,6 +149,29 @@ PYEOF
 ( cd "$ROOT" && SRCROOT="$ROOT" BUILT_PRODUCTS_DIR="$STAGE" \
     CONTENTS_FOLDER_PATH="Payload/$BUNDLE_NAME.app" /bin/sh "$STAGE_SCRIPT" )
 
+# --------------------------------------------------- Java 启动核心（CMake 补步）
+# ★为什么必须在这里★：runtime_stage_script() 只搬 Frameworks/libs/java_runtimes；
+#   JavaApp 的三个 jar 由 gen_xcodeproj.py 的独立「Build Java Launch Core」阶段产出。
+#   CMake 打包没有那个阶段 ⇒ 之前所有 CMake 包都缺 Java/air2-launch.jar，
+#   游戏一启动就报「包内缺启动核心」。这里补上同一组三个 jar（名字与 A2LaunchContract 一致）。
+echo "==> 3b/5 Java 启动核心（JavaApp/build）"
+JAVA_APP="$ROOT/JavaApp"
+JAVA_BUILD="$JAVA_APP/build"
+if [ -d "$JAVA_APP" ]; then
+    BOOT="${BOOTJDK:-$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)}"
+    ( cd "$JAVA_APP" && make -s all BOOTJDK="$BOOT" ) \
+        || echo "[warn] JavaApp make 失败，尝试使用已有 build/*.jar" >&2
+fi
+mkdir -p "$APP/Java"
+for jar in air2-launch.jar air2-lwjgl-patch.jar air2-ownglfw.jar; do
+    if [ ! -f "$JAVA_BUILD/$jar" ]; then
+        echo "[fail] 缺 Java 启动产物：$JAVA_BUILD/$jar（先 make -C JavaApp）" >&2
+        exit 1
+    fi
+    cp -f "$JAVA_BUILD/$jar" "$APP/Java/"
+done
+echo "   [ok] Java/ = air2-launch.jar + air2-lwjgl-patch.jar + air2-ownglfw.jar"
+
 # ---------------------------------------------------------------- 签名
 # fail 在签名阶段就可能被置位，所以提前初始化（下面包内断言沿用同一个累加器）
 fail=0
@@ -156,6 +181,13 @@ echo "==> 4/5 ldid 签名（$LDID_BIN）"
 # ★注意★：真机 JIT 所需的 get-task-allow / dynamic-codesigning 由侧载工具
 # （StikDebug / SideStore）注入；本脚本只保证包是「签名完整、可被侧载工具接管」的。
 SIGN_ARGS=(-S)
+# ★2026-11-14 主线默认★ 大内存/"扩展寻址"/动态签名三个键是 Henge 同款，
+#   实测 SideStore 侧载后保留（Metal HUD 3G→6G）。仓库自带文件存在就用它，
+#   显式 ENTITLEMENTS=… 仍可覆盖。
+if [ -z "${ENTITLEMENTS:-}" ] && [ -f "$ROOT_DIR/Air2/Support/Air2.entitlements" ]; then
+    ENTITLEMENTS="$ROOT_DIR/Air2/Support/Air2.entitlements"
+    echo "==> 使用仓库内置 entitlements：$ENTITLEMENTS"
+fi
 if [ -n "${ENTITLEMENTS:-}" ]; then
     if [ ! -f "$ENTITLEMENTS" ]; then
         echo "[fail] ENTITLEMENTS=$ENTITLEMENTS 不存在" >&2

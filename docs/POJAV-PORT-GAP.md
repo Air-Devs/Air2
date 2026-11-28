@@ -22,7 +22,7 @@
 | # | 缺项 | 等级 | 直接后果 |
 |---|---|---|---|
 | 1 | `shaderc_include.c/.h`（`#include <minecraft:...>` 展开器） | 阻断 | `shaderc_shim.c` 编译期缺头 + 链接期 `_ame_source_has_include` 未定义 |
-| 2 | Forge/NeoForge/OptiFine 自动安装（headless processor 执行器） | 功能 | 装不了 Forge；A2 自承"启动核心尚未就绪，请手动安装" |
+| 2 | Forge/NeoForge/OptiFine 自动安装（headless processor 执行器） | 功能 | ★改用 appex 进程★ Forge/NeoForge/Cleanroom 的执行链是「下载 installer → **把 installer 交给 `Air2JITHelper.appex`，在 appex 进程内 `JLI_Launch` 跑** `net.minecraftforge.installer.ServerInstall --installClient <gameHome>`」（`A2ModLoaderInstaller` + `A2JITHelperBridge`，判据前缀 `[A2-FORGE]` / `[A2-APPEX]`，10 分钟超时 + 可取消）。为什么不用 `posix_spawn`：包内四份 JRE 都是 libjvm-only 运行镜像（**无 `bin/java`**）。为什么不在主 App 建 VM：进程内 JVM 只能建一次 ⇒ installer 跑完必须重启 App；appex 是独立进程，装完 kill 掉它即可。★铁律已实现★：装完（成功/失败/取消）立刻 kill 该 appex 再拉一个干净的供 JIT 使用（日志里必须看到 `[A2-APPEX] 新进程 pid=…`）。★两个未解风险★：① appex 与主 App 是不同数据容器，`gameHome` 可能被沙盒拒写（预检会如实报 `gameHome writable=0`）；② appex 进程本身没有 JIT 权限，installer 的 VM 可能在初始化阶段就失败。OptiFine 的 Patcher 仍需接同一条链 |
 | 3 | 陶瓦联机传输层（SOCKS5Proxy + PortForwarder + Terracotta bridge） | 功能 | 联机页只有状态机，房主/房客都连不上 |
 | 4 | 硬件键盘链路（IME 组字 + 键位表 + SDL 键态镜像） | 功能 | 妙控键盘打不了中文、组合键/小键盘/F13-F24 无效 |
 | 5 | JIT 能力探测与启动门禁（26 个函数） | 功能 | 无 JIT 环境下不再给明确失败，退化为卡死/崩溃 |
@@ -170,7 +170,7 @@
 
 | 序 | 动作 | 搬什么 | 依赖 | 工作量 |
 |---|---|---|---|---|
-| 10 | **Forge/NeoForge/OptiFine 安装** | `installer/ForgeProcessorExecutor.{h,m}`(1265) + `ForgeDirectInstaller.{h,m}`(1343) + `NeoForgeDirectInstaller.{h,m}`(1162) + `NeoForgeVersionFetcher.{h,m}`(416) + `FabricUtils`(46)；改 `A2ModLoaderInstaller.m:150-180` 的 fail 分支为调用执行器 | **底层已在**：`JavaLauncher launchHeadlessJVM`、`g_ame_suppressJvmExit`(main_hook.m:163)、`g_ame_headlessJvmFinished`。需注意"进程内 JVM 只能建一次、装完必须重启 App"的原有约束 | **大** |
+| 10 | **Forge/NeoForge/OptiFine 安装** | `installer/ForgeProcessorExecutor.{h,m}`(1265) + `ForgeDirectInstaller.{h,m}`(1343) + `NeoForgeDirectInstaller.{h,m}`(1162) + `NeoForgeVersionFetcher.{h,m}`(416) + `FabricUtils`(46)；改 `A2ModLoaderInstaller.m:150-180` 的 fail 分支为调用执行器 | **底层已在**：`JavaLauncher launchHeadlessJVM`、`g_ame_suppressJvmExit`(main_hook.m:163)、`g_ame_headlessJvmFinished`。★A2 走的是另一条路★：installer 在 `Air2JITHelper.appex` 里用 `a2_vm_launch_with_jli` 跑（appex 是独立进程 ⇒ 绕开「进程内 JVM 只能建一次、装完必须重启 App」），装完 kill 该 appex 再拉干净的（`[A2-APPEX]` 判据行） | **大** |
 | 11 | **authlib-injector 注入** | `authenticator/ThirdPartyAuthenticator.m`(1072) → `Air2/Core/Account/A2ThirdPartyAuth.m`（只取 `getJvmArgsForAuthlib` + authlib-injector 下载/版本文件/mirror）；解开 `JavaLauncher.m:2111` 的 `#if 0` 并改成 `A2AccountManager` 接口 | 依赖 A2 已有 `A2AccountManager`（第三方登录已实现）；**注意许可证**：authlib-injector 为 GPL-2.0-class 上游产物，按 A2 现有 LICENSE 口径核对后再随包分发 | **中** |
 
 ### P5 · AWT 宿主与采集

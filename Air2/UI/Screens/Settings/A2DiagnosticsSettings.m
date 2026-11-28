@@ -134,6 +134,31 @@
 
 /// 诊断页的「Duo 形态模拟」区：点一下循环切换，下次进游戏即生效；
 /// 已在游戏内则发通知让窗口立刻重排（原生侧监听 A2DuoSimChanged）。
++ (A2SettingsSection *)buildLaunchChainSectionWithHost:(UIViewController *)host {
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"启动链"];
+
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL on = [d boolForKey:@"debug.rt_p1_runtime"];
+
+    A2SettingsRow *row = [[A2SettingsRow alloc] init];
+    row.symbolName = @"bolt.horizontal.circle";
+    row.title = @"自研启动链（实验）";
+    row.subtitle = @"开：走 runtime_native 自研链；关：走原启动链（默认关）";
+    row.accessory = A2SettingsRowAccessorySwitch;
+    row.on = on;
+    row.onToggle = ^(BOOL isOn) {
+        [d setBool:isOn forKey:@"debug.rt_p1_runtime"];
+        [d synchronize];
+        [A2Log log:@"[RT-P1][SWITCH] 设置页切换：runtime 链=%@", isOn ? @"开" : @"关"];
+        [A2Toast show:(isOn ? @"自研启动链：开（下次启动生效）" : @"自研启动链：关（下次启动生效）")
+               inView:host.view];
+    };
+    [section addRow:row];
+
+    section.footerText = @"仅供排障使用：两条链的行为差异会影响 JIT/渲染器加载，非必要不要长期开启。";
+    return section;
+}
+
 + (A2SettingsSection *)buildDuoSimSectionWithHost:(UIViewController *)host {
     A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"iPhone Duo 形态模拟"];
 

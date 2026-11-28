@@ -992,6 +992,7 @@ public class GLFW {
 
     // ======================= 显示器 =======================
     public static long glfwGetPrimaryMonitor() {
+        // ★2026-11-14 回退★ 恒返回 0 会把 26.2（原本可用）带坏 ⇒ 恢复原值。
         return MONITOR_PRIMARY;
     }
 

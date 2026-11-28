@@ -88,6 +88,10 @@ typedef A2EGLBoolean  (*A2PFN_eglBindAPI)(A2EGLenum);
 typedef A2EGLBoolean  (*A2PFN_eglChooseConfig)(A2EGLDisplay, const A2EGLint *, A2EGLConfig *, A2EGLint, A2EGLint *);
 typedef A2EGLContext  (*A2PFN_eglCreateContext)(A2EGLDisplay, A2EGLConfig, A2EGLContext, const A2EGLint *);
 typedef A2EGLSurface  (*A2PFN_eglCreateWindowSurface)(A2EGLDisplay, A2EGLConfig, A2EGLNativeWindowType, const A2EGLint *);
+/// ★[A2-MG-EGL] 引导专用★：raw ANGLE 的 16x16 pbuffer（老 Air Task 36 的临时上下文载体）
+typedef A2EGLSurface  (*A2PFN_eglCreatePbufferSurface)(A2EGLDisplay, A2EGLConfig, const A2EGLint *);
+/// ★[A2-MG-EGL] 生命周期之一★（eglSwapInterval；前端有就从前端取）
+typedef A2EGLBoolean  (*A2PFN_eglSwapInterval)(A2EGLDisplay, A2EGLint);
 typedef A2EGLBoolean  (*A2PFN_eglMakeCurrent)(A2EGLDisplay, A2EGLSurface, A2EGLSurface, A2EGLContext);
 typedef A2EGLBoolean  (*A2PFN_eglSwapBuffers)(A2EGLDisplay, A2EGLSurface);
 typedef A2EGLint      (*A2PFN_eglGetError)(void);
@@ -208,9 +212,29 @@ typedef void (*A2PFN_mg_init_gles)(void);
 static A2PFN_mg_init_gles gMgInitGles     = NULL;   // MG 本体里的 `mg_init_gles`
 static int                gMgInitGlesDone = 0;      // 0 = 未调过；1 = 已调过（★幂等：整个进程只引导一次★）
 
+/// ★[A2-MG-EGL] MobileGlues 前端 EGL 生命周期接管状态★（老 Air Task 36；唯一写点是
+/// `a2_gl_bridge_mg_egl_bootstrap()` 与 `a2_gl_bridge_teardown()`）。
+///   · `gMgLifecycleActive`：1 = 六个生命周期入口（bindAPI/createContext/destroyContext/
+///     makeCurrent/swapBuffers/swapInterval）已从 `libmobileglues.dylib` 的前端解析；
+///     0 = 全部保持原来源（= 本单之前的行为，任何失败都落回这里）。
+///   · `gMgLifecycleTried`：引导只尝试一次（每轮 attach 一次；teardown 复位）。
+///   · `gEglSwapInterval`：生命周期之一（本层原先没有这个入口，故单独一枚；调用点见 attach ⑥c1）。
+static int gMgLifecycleActive = 0;
+static int gMgLifecycleTried  = 0;
+static A2PFN_eglSwapInterval gEglSwapInterval = NULL;
+
 static void *gEglHandle  = NULL;
 static void *gGlesHandle = NULL;
 static void *gRendererHandle = NULL;   // 后端本体（compat 底 = libgl4es_114.dylib）
+
+/// ★[A2-FBO] 取「前端渲染器本体」导出的 GL 入口★
+/// 为什么不能 dlsym(RTLD_DEFAULT)：MG 的 GL 对象名（texture/FBO）只有 MG 自己认；
+/// flat namespace 可能先命中 ANGLE，用 ANGLE 调 MG 的 ID ⇒ 采不到主 FBO。
+/// 调用点唯一：a2_gl2_jni_probe.m 的 A2FboBlit（1.16.5 专用上屏）。
+void *a2_gl_bridge_frontend_symbol(const char *name) {
+    if (gRendererHandle == NULL || name == NULL || name[0] == '\0') return NULL;
+    return dlsym(gRendererHandle, name);
+}
 
 
 
@@ -218,6 +242,9 @@ static A2EGLDisplay gDpy = A2_EGL_NO_DISPLAY;
 static A2EGLConfig  gCfg = NULL;
 static A2EGLContext gCtx = A2_EGL_NO_CONTEXT;
 static A2EGLSurface gSurf = A2_EGL_NO_SURFACE;
+/// ★当前表面绑定的那层 CAMetalLayer★（★唯一写点★：attach ⑥1 与改绑成功处）。
+/// 只给逐帧探针／drawable 兜底用 —— swap 时没有别的途径知道「实现真正在往哪层画」。
+static void *gSurfaceLayer = NULL;
 
 static A2PFN_eglGetDisplay        gEglGetDisplay = NULL;
 static A2PFN_eglInitialize        gEglInitialize = NULL;
@@ -227,6 +254,8 @@ static A2PFN_eglCreateContext     gEglCreateContext = NULL;
 static A2PFN_eglCreateWindowSurface gEglCreateWindowSurface = NULL;
 static A2PFN_eglMakeCurrent       gEglMakeCurrent = NULL;
 static A2PFN_eglSwapBuffers       gEglSwapBuffers = NULL;
+/// ★MG 自己的 eglSwapBuffers★（翻译层的队列在这里刷；只调 ANGLE 的 swap 时 MG 缓冲不会出队）
+static A2PFN_eglSwapBuffers       gMgEglSwapBuffers = NULL;
 static A2PFN_eglGetError          gEglGetError = NULL;
 static A2PFN_eglGetProcAddress    gEglGetProcAddress = NULL;
 static A2PFN_eglDestroySurface    gEglDestroySurface = NULL;
@@ -308,6 +337,10 @@ static void a2_gl_bridge_teardown(void) {
     //   dlsym 并重新引导（与 `gKryptonInitedHandle` 同一口径：不留上一轮的「已初始化」结论）。
     gMgInitGles = NULL;
     gMgInitGlesDone = 0;
+    // ★[A2-MG-EGL] 生命周期接管状态随本轮一起清★：下一轮 attach 必须重新引导、重新判来源
+    //   （否则新镜像会沿用上一轮的「已切前端」结论，指针却已被下面清空 ⇒ 空指针）。
+    gMgLifecycleActive = 0;
+    gMgLifecycleTried  = 0;
 
     gDpy = A2_EGL_NO_DISPLAY; gCfg = NULL;
     gCtx = A2_EGL_NO_CONTEXT; gSurf = A2_EGL_NO_SURFACE;
@@ -317,6 +350,7 @@ static void a2_gl_bridge_teardown(void) {
     gEglGetProcAddress = NULL; gEglDestroySurface = NULL; gEglDestroyContext = NULL;
     gEglTerminate = NULL; gEglQuerySurface = NULL;
     gEglGetConfigAttrib = NULL;
+    gEglSwapInterval = NULL;   // ★[A2-MG-EGL] 生命周期入口随表一起清（见上「生命周期接管状态」）
     gGLClear = NULL; gGLClearColor = NULL; gGLGetError = NULL;
     gGLViewport = NULL; gGLScissor = NULL; gGLEnable = NULL; gGLDisable = NULL; gGLGetIntegerv = NULL;
     gAttached = 0; gFrameCount = 0;
@@ -324,6 +358,7 @@ static void a2_gl_bridge_teardown(void) {
     gWidthPixels = 0; gHeightPixels = 0;
     gSurfaceWidthPixels = 0; gSurfaceHeightPixels = 0;
     gBoundRenderable = NULL;          // 表面已销毁 ⇒ 不再有「绑着的图层」
+    gSurfaceLayer = NULL;             // 同理：呈现目标随表面一起失效
     gRebindState = 0;                 // 下次 attach 后允许再改绑一次
     gRebindWaitLogged = 0;
 }
@@ -956,6 +991,245 @@ static int a2_gl_bridge_backend_is_host_egl(const char *rendererName) {
             strcmp(rendererName, A2RendererHostEAGLDylibName) == 0);
 }
 
+/// ★「MG 当门面 + ANGLE 当宿主」路线判据★（★唯一产地★，不许在别处另写条件）。
+/// 命中面 = 选中的渲染器是 `libmobileglues.dylib` 且 EGL/GL 宿主不是本二进制的假 EGL
+///   ⇒ 现实里只有 1.13–1.16 这条（1.17–1.21 走 `libeagl.dylib`，26.x 走 metallum，≤1.12.2 走 KW）。
+/// ★为什么单列★：drawable 兜底、交换归属、逐帧探针三处都只对这条路线生效；
+///   其余后端（metallum / KW / 假 EGL）命不中 ⇒ 行为与改动前逐位一致（可回退的守卫条件）。
+static int a2_gl_bridge_mg_angle_route(void) {
+    return (a2_gl_bridge_is_mobileglues() && !gHostEgl) ? 1 : 0;
+}
+
+/// ★图层口径读数★（★唯一产地★）：bounds（点）/ contentsScale / drawableSize（像素）。
+/// 返回 1 = 该图层认 `drawableSize`（= CAMetalLayer，ANGLE 的 Metal 后端要的就是它）；
+///      0 = 普通 CALayer（ANGLE 认不出 ⇒ 交换链没有呈现目标，屏幕黑）。
+/// 取不到的字段一律留 -1（不猜、不补默认值）。
+static int a2_gl_bridge_layer_metrics(void *layerPtr, double *outW, double *outH,
+                                      double *outScale, double *outDW, double *outDH) {
+    if (outW != NULL) *outW = -1.0;
+    if (outH != NULL) *outH = -1.0;
+    if (outScale != NULL) *outScale = -1.0;
+    if (outDW != NULL) *outDW = -1.0;
+    if (outDH != NULL) *outDH = -1.0;
+    if (layerPtr == NULL) return 0;
+    id layer = (__bridge id)layerPtr;
+    if (layer == nil) return 0;
+    @try {
+        NSValue *b = [layer valueForKey:@"bounds"];
+        if ([b isKindOfClass:[NSValue class]]) {
+            CGRect r = b.CGRectValue;
+            if (outW != NULL) *outW = r.size.width;
+            if (outH != NULL) *outH = r.size.height;
+        }
+        NSNumber *s = [layer valueForKey:@"contentsScale"];
+        if (outScale != NULL && [s isKindOfClass:[NSNumber class]]) *outScale = s.doubleValue;
+    } @catch (__unused NSException *e) {}
+    if (![layer respondsToSelector:NSSelectorFromString(@"drawableSize")]) return 0;
+    @try {
+        NSValue *d = [layer valueForKey:@"drawableSize"];
+        if ([d isKindOfClass:[NSValue class]]) {
+            CGSize sz = d.CGSizeValue;
+            if (outDW != NULL) *outDW = sz.width;
+            if (outDH != NULL) *outDH = sz.height;
+        }
+    } @catch (__unused NSException *e) {}
+    return 1;
+}
+
+// ============================================================================
+//  ★[A2-MG-PRESENT] 判据（只读计数；默认可见）★
+//  唯一目的：26.x + MG 黑屏时，区分下面两种情况 —— 不再靠猜。
+//    ① 我们的 swap 根本没被调用（26.x 自己呈现：GpuDevice / RenderPearl 那条 Java 侧链路）
+//    ② swap 次数正常但内容是黑的（画进了自己的离屏，或 drawable 绑错了层）
+//  三条判据各自独立成行：
+//    判据1 swap 调用计数            （= 0 ⇒ 情况 ①；> 0 且画面黑 ⇒ 继续看判据 2/3）
+//    判据2 drawable 绑定口径        （bounds/scale/drawableSize 与请求值不一致 ⇒ 情况 ②）
+//    判据3 26.x presentFrame 拦截数 （恒 0 = 本文件没有那层拦截面，用作对照，不当“没发生”的证据）
+//  ★本段只累加静态计数 + 打日志：不改任何分支、不改任何返回值、不参与任何判定★
+// ============================================================================
+static unsigned long gA2PresentSwapCalls     = 0;   // 判据1：本层 swap 被调用次数（本窗口）
+static void         *gA2PresentLastSurf      = NULL;
+static void         *gA2PresentLastLayer     = NULL;
+static unsigned long gA2PresentDrawableBinds = 0;   // 判据2：「把层当呈现目标」的次数
+static double        gA2PresentBW = -1.0, gA2PresentBH = -1.0, gA2PresentScale = -1.0;
+static double        gA2PresentDW = -1.0, gA2PresentDH = -1.0;
+static unsigned long gA2PresentFrameHits     = 0;   // 判据3：拦到的 26.x presentFrame 次数（本文件无拦截面 ⇒ 恒 0）
+static unsigned long gA2PresentEntryHits     = 0;   // 本层「呈现入口」命中次数（= swap 内调到的 present 入口）
+
+/// 只探测某个 dylib 是否**已在进程内**（RTLD_NOLOAD：不加载、不改变引用计数状态）。
+static int a2_gl_bridge_probe_dylib_loaded(const char *name) {
+    if (name == NULL) return 0;
+    void *h = dlopen(name, RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
+    if (h == NULL) return 0;
+    dlclose(h);   // RTLD_NOLOAD 命中时只加一次引用 ⇒ 成对关掉，不影响进程状态
+    return 1;
+}
+
+/// 判据1：swap 调用计数 + 最后一次 surface/layer（每 60 次一行；第 1 次即刻打，保证默认可见）
+static void a2_gl_bridge_present_log_swap(void) {
+    a2_log_criterion(@"[A2-MG-PRESENT] swap 调用计数=%lu（本窗口）最后一次 surface=%p layer=%p",
+                     gA2PresentSwapCalls, gA2PresentLastSurf, gA2PresentLastLayer);
+}
+
+/// 判据2：drawable 绑定口径（layer / bounds 点 / scale / drawableSize 像素）
+/// 这四处是「画了却上不了屏」的唯一起点；与 [A2-FRAME-PROBE] 的请求值是否同源，一眼可判。
+static void a2_gl_bridge_present_log_drawable(void *layerPtr, const char *where) {
+    gA2PresentDrawableBinds++;
+    double w = -1.0, h = -1.0, s = -1.0, dw = -1.0, dh = -1.0;
+    int hasDrawable = a2_gl_bridge_layer_metrics(layerPtr, &w, &h, &s, &dw, &dh);
+    if (layerPtr != NULL) {
+        gA2PresentLastLayer = layerPtr;
+        gA2PresentBW = w; gA2PresentBH = h; gA2PresentScale = s;
+        gA2PresentDW = dw; gA2PresentDH = dh;
+    }
+    // 取层/建面本来就只发生几次（attach、改绑、metallum 取呈现目标）⇒ 前 8 次全打，之后每 60 次一行
+    if (gA2PresentDrawableBinds <= 8 || (gA2PresentDrawableBinds % 60) == 1) {
+        a2_log_criterion(@"[A2-MG-PRESENT] drawable 绑定：layer=%p bounds=%.0fx%.0f scale=%.2f drawableSize=%.0fx%.0f"
+                         @"（第 %lu 次·%s%s）",
+                         layerPtr, w, h, s, dw, dh, gA2PresentDrawableBinds,
+                         (where != NULL) ? where : "?",
+                         hasDrawable ? "" : "·★该层不认 drawableSize（不是 CAMetalLayer）★");
+    }
+}
+
+/// 判据3：26.x 的呈现钩子 —— 我们到底有没有拦到 `GpuDevice.presentFrame`。
+/// ★口径★ 本文件的拦截面只到 EGL/GL（swap）这一层；Java 侧 `GpuDevice.presentFrame` 直连 Metal 时
+///   我们拦不到 ⇒ 这一栏**结构上恒 0**。它与判据1并列才有意义：
+///   swap=0 且本栏=0 且进程内有 metallum ⇒ 26.x 自己呈现（情况 ①）。
+static void a2_gl_bridge_present_log_framehook(void) {
+    int metLoaded = a2_gl_bridge_probe_dylib_loaded("libmetallum.dylib");
+    int mgLoaded  = a2_gl_bridge_probe_dylib_loaded("libmobileglues.dylib");
+    a2_log_criterion(@"[A2-MG-PRESENT] 26.x 呈现钩子：拦截到 presentFrame=%lu 次（本窗口）｜本层 swap=%lu 次｜"
+                     @"本层 present 入口命中=%lu 次｜MG swap 入口=%s｜进程内 metallum=%d mobileglues=%d%s",
+                     gA2PresentFrameHits, gA2PresentSwapCalls, gA2PresentEntryHits,
+                     (gMgEglSwapBuffers != NULL) ? "有" : "无", metLoaded, mgLoaded,
+                     (gA2PresentFrameHits == 0)
+                        ? "（本文件没有 26.x presentFrame 的拦截面 ⇒ 此栏结构上恒 0，只作对照）" : "");
+}
+
+/// 三条判据的整体快照：给「swap 一次都没被调用 / 预览循环在跑但游戏没出帧」的场景用。
+/// 没有这条，情况 ① 会表现为「一条 [A2-MG-PRESENT] 都没有」——那是沉默，不是证据。
+static void a2_gl_bridge_present_snapshot(const char *why) {
+    a2_log_criterion(@"[A2-MG-PRESENT] ── 快照（%s）──", (why != NULL) ? why : "?");
+    a2_gl_bridge_present_log_swap();
+    a2_log_criterion(@"[A2-MG-PRESENT] drawable 绑定：layer=%p bounds=%.0fx%.0f scale=%.2f drawableSize=%.0fx%.0f"
+                     @"（绑定次数=%lu）",
+                     gA2PresentLastLayer, gA2PresentBW, gA2PresentBH, gA2PresentScale,
+                     gA2PresentDW, gA2PresentDH, gA2PresentDrawableBinds);
+    a2_gl_bridge_present_log_framehook();
+}
+
+/// ★把「像素口径」强写进真正要给 ANGLE 的那层 CAMetalLayer★（★唯一产地★）。
+///
+/// ★为什么必须有★（结构缺陷，静态可证）：交给 ANGLE 的图层若是 `a2_gl_bridge_metal_layer_for()`
+///   现挂的子层，它的 `drawableSize` 默认是 0×0，而 UIKit/CoreAnimation **不会**替手挂的子层
+///   算 drawable（只有视图的 backing layer 会）；原代码只在 `gWidthPixels > 0` 时才设，
+///   而 `gWidthPixels` 要到 attach ⑧ 才赋值 ⇒ 建面那一刻它是 0 ⇒ drawableSize 一直 0×0
+///   ⇒ 交换链没有呈现目标 ⇒ viewport/像素全 0（真机 lastlog-324 的「0,0 0x0」）。
+///   ⇒ 这里改成「调用方直接把宿主表面像素数传进来」，与 `gWidthPixels` 的赋值时机解耦。
+///
+/// 返回 1 = 已写进去；0 = 句柄不认 drawableSize（普通 CALayer）或参数非法（调用方据此判据）。
+static int a2_gl_bridge_force_drawable_px(void *layerPtr, int wPx, int hPx, const char *where) {
+    if (layerPtr == NULL || wPx <= 0 || hPx <= 0) return 0;
+    id layer = (__bridge id)layerPtr;
+    if (layer == nil) return 0;
+    if (![layer respondsToSelector:NSSelectorFromString(@"setDrawableSize:")]) return 0;
+
+    double w0 = -1.0, h0 = -1.0, s0 = -1.0, dw0 = -1.0, dh0 = -1.0;
+    a2_gl_bridge_layer_metrics(layerPtr, &w0, &h0, &s0, &dw0, &dh0);
+    (void)dw0; (void)dh0;   // 旧值只用于判断「有没有设过」，不参与计算
+    // 目标倍率 = 像素 / 点（图层 bounds 已知时）；bounds 还取不到 ⇒ 沿用图层现有 contentsScale。
+    double scale = (w0 > 0.5) ? ((double)wPx / w0) : ((s0 > 0.0) ? s0 : 1.0);
+    if (scale <= 0.0) scale = 1.0;
+
+    BOOL boundsRepaired = NO;
+    @try {
+        [layer setValue:@(scale) forKey:@"contentsScale"];
+        // ★bounds 还是 0×0 的层（视图尚未布局）★：只写 drawableSize 也会被 CA 归零 ⇒ 一并补 bounds。
+        if (w0 <= 0.5 || h0 <= 0.5) {
+            CGRect r = CGRectMake(0.0, 0.0, (CGFloat)wPx / (CGFloat)scale,
+                                  (CGFloat)hPx / (CGFloat)scale);
+            [layer setValue:[NSValue valueWithCGRect:r] forKey:@"bounds"];
+            boundsRepaired = YES;
+        }
+        [layer setValue:[NSValue valueWithCGSize:CGSizeMake((CGFloat)wPx, (CGFloat)hPx)]
+                 forKey:@"drawableSize"];
+    } @catch (__unused NSException *e) {
+        a2_log_f(@"[A2-EGL-PROBE] %s ★写 drawableSize 失败★：%@", where, e.reason);
+        return 0;
+    }
+
+    double w1 = -1.0, h1 = -1.0, s1 = -1.0, dw1 = -1.0, dh1 = -1.0;
+    a2_gl_bridge_layer_metrics(layerPtr, &w1, &h1, &s1, &dw1, &dh1);
+    a2_log_criterion(@"[A2-EGL-PROBE] %s 写 drawableSize：请求=%dx%d px ⇒ 读回=%.0fx%.0f px"
+                     @"（bounds=%.0fx%.0f scale=%.2f 图层=%s%s）",
+                     where, wPx, hPx, dw1, dh1, w1, h1, s1,
+                     NSStringFromClass([layer class]).UTF8String,
+                     boundsRepaired ? "；bounds 原为 0×0 已补" : "");
+    return 1;
+}
+
+/// ★建面前/建面后的语义探针★（默认开；attach 与改绑各一次，逐帧探针另见 swap）。
+/// 一次把「实现回报 / 宿主图层 / 承载视图 / 所属窗口」四层口径并排列出，任何一层为 0×0
+/// 都能立刻指出是哪一层（不再靠猜）。
+static void a2_gl_bridge_log_surface_probe(void *nativeView, void *layerPtr,
+                                           A2EGLSurface surf, const char *where) {
+    int qw = -1, qh = -1;
+    int queried = 0;
+    if (gEglQuerySurface != NULL && gDpy != A2_EGL_NO_DISPLAY && surf != A2_EGL_NO_SURFACE) {
+        A2EGLint w = 0, h = 0;
+        if (gEglQuerySurface(gDpy, surf, A2_EGL_WIDTH, &w)) { qw = (int)w; queried++; }
+        if (gEglQuerySurface(gDpy, surf, A2_EGL_HEIGHT, &h)) { qh = (int)h; queried++; }
+    }
+    double lw = -1.0, lh = -1.0, ls = -1.0, ldw = -1.0, ldh = -1.0;
+    int hasDrawable = a2_gl_bridge_layer_metrics(layerPtr, &lw, &lh, &ls, &ldw, &ldh);
+    NSString *s1 = [NSString stringWithFormat:
+        @"[A2-EGL-PROBE] %s surface=%p eglQuerySurface=%dx%d%s ｜ 图层=%s bounds=%.0fx%.0f scale=%.2f drawable=%.0fx%.0f（%s）",
+        where, (void *)surf, qw, qh, (queried == 2) ? "" : "（实现未回报）",
+        (layerPtr != NULL) ? NSStringFromClass([(__bridge id)layerPtr class]).UTF8String : "(nil)",
+        lw, lh, ls, ldw, ldh, hasDrawable ? "认 drawableSize" : "★不认 drawableSize（ANGLE 认不出）★"];
+    a2_log_criterion(@"%s", s1.UTF8String);
+
+    id view = (nativeView != NULL) ? (__bridge id)nativeView : nil;
+    id win = nil;
+    NSValue *vb = nil;
+    NSNumber *vscale = nil;
+    @try {
+        if (view != nil) {
+            win = [view valueForKey:@"window"];
+            vb = [view valueForKey:@"bounds"];
+            vscale = [view valueForKey:@"contentScaleFactor"];
+        }
+    } @catch (__unused NSException *e) {}
+    CGRect vr = [vb isKindOfClass:[NSValue class]] ? vb.CGRectValue : CGRectZero;
+    NSValue *wb = nil;
+    NSNumber *wscale = nil, *wlevel = nil, *whidden = nil, *wkey = nil;
+    @try {
+        if (win != nil) {
+            wb = [win valueForKey:@"bounds"];
+            wscale = [win valueForKey:@"contentsScale"];
+            wlevel = [win valueForKey:@"windowLevel"];
+            whidden = [win valueForKey:@"hidden"];
+            wkey = [win valueForKey:@"isKeyWindow"];
+        }
+    } @catch (__unused NSException *e) {}
+    CGRect wr = [wb isKindOfClass:[NSValue class]] ? wb.CGRectValue : CGRectZero;
+    NSString *s2 = [NSString stringWithFormat:
+        @"[A2-EGL-PROBE] %s view=%s bounds=%.0fx%.0f contentScale=%.2f window=%s ｜ UIWindow=%s bounds=%.0fx%.0f scale=%.2f level=%.0f hidden=%d key=%d",
+        where,
+        (view != nil) ? NSStringFromClass([view class]).UTF8String : "(nil)",
+        vr.size.width, vr.size.height,
+        (vscale != nil) ? vscale.doubleValue : -1.0,
+        (win != nil) ? NSStringFromClass([win class]).UTF8String : "(nil)",
+        (win != nil) ? NSStringFromClass([win class]).UTF8String : "(nil)",
+        wr.size.width, wr.size.height,
+        (wscale != nil) ? wscale.doubleValue : -1.0,
+        (wlevel != nil) ? wlevel.doubleValue : 0.0,
+        (whidden != nil) ? (int)whidden.boolValue : -1,
+        (wkey != nil) ? (int)wkey.boolValue : -1];
+    a2_log_criterion(@"%s", s2.UTF8String);
+}
+
 /// ★建面用的 native window 实参★（★唯一产地★，attach 与改绑两处共用）。
 ///   · 普通后端：EGL 实现自己认识图层，直接把图层指针当 native window；
 ///   · 宿主 EGL 后端：包成 `A2FakeEglWindowSize{宽, 高, 图层}` —— 假 EGL 据此走
@@ -1255,6 +1529,24 @@ static void *a2_gl_bridge_metal_layer_for(void *renderable) {
           hostWindow ? NSStringFromClass([hostWindow class]) : @"(nil)");
     NSLog(@"[A2-GLBRIDGE] 为真 EGL 现挂 CAMetalLayer 子层（宿主=%@）", NSStringFromClass([host class]));
     return (__bridge void *)layer;
+}
+
+/// ★带像素口径的取层入口★（★唯一产地★，attach ⑥1 与改绑两处共用；见
+/// `a2_gl_bridge_force_drawable_px` 的根因说明）。
+/// 与 `a2_gl_bridge_metal_layer_for()` 的差别只有一条：拿到层之后**立刻**把宿主表面的像素数
+/// 写进它的 drawableSize —— 不依赖 `gWidthPixels`（那个值在建面时还是 0）。
+/// ★必须是本层唯一「建面用」的取层入口★：否则 ANGLE 会拿到一个 0×0 的呈现目标。
+static void *a2_gl_bridge_metal_layer_for_sized(void *renderable, int wPx, int hPx, const char *where) {
+    void *layerPtr = a2_gl_bridge_metal_layer_for(renderable);
+    // ★[A2-MG-PRESENT] 判据2★（只读）：「把哪一层当呈现目标」的唯一产地就在这里 ⇒ 计数与口径都在此打。
+    a2_gl_bridge_present_log_drawable(layerPtr, where);
+    if (layerPtr != NULL && wPx > 0 && hPx > 0) {
+        if (!a2_gl_bridge_force_drawable_px(layerPtr, wPx, hPx, where)) {
+            a2_log_f(@"[A2-EGL-PROBE] %s ★图层不认 drawableSize★（class=%s）⇒ 该层不能当 ANGLE 的呈现目标",
+                     where, NSStringFromClass([(__bridge id)layerPtr class]).UTF8String);
+        }
+    }
+    return layerPtr;
 }
 
 static A2EGLNativeWindowType a2_gl_bridge_window_arg(A2FakeEglWindowSize *box, void *renderable) {
@@ -1654,6 +1946,185 @@ static void a2_gl_bridge_mg_init_gles_if_needed(const char *why) {
     }
 }
 
+// ============================================================================
+//  ★[A2-MG-EGL] MobileGlues 前端 EGL 生命周期接管（老 Air Task 36 同款）★
+// ============================================================================
+// 参考：老 Air `Natives/ctxbridges/gl_bridge.m:1175-1422`（Task 36 大段注释 + `ame_mgBootstrap`）。
+// 那边用真机证据定下的结论，逐条搬到本层：
+//   · MG 的 `egl/context.cpp` 里 MGContext 记录只能由**前端** `eglCreateContext` 创建、
+//     由**前端** `eglMakeCurrent` 绑定（`g_current_ctx` + `mg_framebuffer_bind_context(id)`
+//     + gl_state 重指向）。一旦生命周期入口落在 raw ANGLE，`mg_context_make_current` 走
+//     「handle is not tracked」分支 ⇒ `g_current_ctx` 恒 NULL ⇒ FBO 转译/状态机退化为
+//     进程级单例 ⇒ MC 合成的画面从未进入默认帧缓冲 ⇒ `eglSwapBuffers` 成功但呈现黑帧。
+//     症状与本单一致：有声音、帧在跑、swap 成功、画面全黑。
+//   · 时序约束：前端函数内部的 `LOAD_EGL` 静态指针是**首次调用时一次性初始化**，而后端句柄
+//     `egl` 只在 `mg_init_gles()` 里绑定；`mg_init_gles()` 又要「有当前上下文」才能做正确的
+//     caps 检测 ⇒ 必须在首个前端调用之前，用 raw ANGLE 建 16x16 pbuffer + 临时 ES 上下文 →
+//     makeCurrent → `mg_init_gles()`（真实上下文在场，caps 有效）→ 销毁临时资源 → 再切前端。
+// 命中面：只有渲染器 = MobileGlues（`a2_gl_bridge_is_mobileglues()` 唯一判据）。
+//   其余后端（metallum / ANGLE / KW / gl4es / SFPEW）在函数第一行就返回，
+//   函数指针与调用顺序**一个字节都不变**。
+// ★失败口径★：任何一个前端入口缺失、或临时上下文建不起来 / 引导没跑成 ⇒ 整组不切，
+//   保持原来的来源（= 本单之前的行为），不引入新风险。
+
+/// ★MG 前端 EGL 生命周期接管 + `mg_init_gles` 引导★（老 Air `ame_mgBootstrap` 的对位实现）。
+/// 调用点：`a2_gl_bridge_attach` 的 ⑤b 之后、⑥ 建面之前（一轮一次；`gMgLifecycleTried` 保证幂等）。
+///   ★为什么必须在这一刻★：此时 MG 本体与 `mg_init_gles` 符号都已落地（③0 / ④ / ④b），
+///   而 `eglBindAPI` / `eglCreateContext` / `eglMakeCurrent` 尚未发生（⑥ 才发生）
+///   ⇒ 切完指针后的第一个生命周期调用就走前端，前端内部的一次性 `LOAD_EGL` 不会先用错来源。
+/// ★返回★ 1 = 生命周期已切前端；0 = 未命中 / 引导失败（保持原来源）。
+static int a2_gl_bridge_mg_egl_bootstrap(void) {
+    // ★命中面唯一判据★：不是 MG 就直接返回 —— 其它后端的指针与顺序零影响。
+    if (!a2_gl_bridge_is_mobileglues()) return 0;
+    if (gMgLifecycleTried) return gMgLifecycleActive;
+    gMgLifecycleTried = 1;
+
+    if (gRendererHandle == NULL || gEglHandle == NULL) {
+        a2_log_criterion(@"[A2-MG-EGL] 引导失败，保持 raw ANGLE（MG 本体=%p ANGLE 宿主=%p）",
+                         gRendererHandle, gEglHandle);
+        return 0;
+    }
+    if (gMgInitGles == NULL) {
+        // ④b 已取过；这里再取一次只为「取不到」这条判据能落到本单的锚点上（幂等）。
+        a2_gl_bridge_load_mg_init_symbol();
+    }
+
+    // ---- ① 前端（libmobileglues.dylib）里的六个生命周期入口 ----
+    A2PFN_eglBindAPI        mgBindAPI        = (A2PFN_eglBindAPI)dlsym(gRendererHandle, "eglBindAPI");
+    A2PFN_eglCreateContext  mgCreateContext  = (A2PFN_eglCreateContext)dlsym(gRendererHandle, "eglCreateContext");
+    A2PFN_eglDestroyContext mgDestroyContext = (A2PFN_eglDestroyContext)dlsym(gRendererHandle, "eglDestroyContext");
+    A2PFN_eglMakeCurrent    mgMakeCurrent    = (A2PFN_eglMakeCurrent)dlsym(gRendererHandle, "eglMakeCurrent");
+    A2PFN_eglSwapBuffers    mgSwapBuffers    = (A2PFN_eglSwapBuffers)dlsym(gRendererHandle, "eglSwapBuffers");
+    A2PFN_eglSwapInterval   mgSwapInterval   = (A2PFN_eglSwapInterval)dlsym(gRendererHandle, "eglSwapInterval");
+    a2_log_criterion(@"[A2-MG-EGL] 前端 EGL 解析：bindAPI=%p createContext=%p makeCurrent=%p swap=%p",
+                     (void *)mgBindAPI, (void *)mgCreateContext,
+                     (void *)mgMakeCurrent, (void *)mgSwapBuffers);
+    if (mgBindAPI == NULL || mgCreateContext == NULL || mgDestroyContext == NULL ||
+        mgMakeCurrent == NULL || mgSwapBuffers == NULL) {
+        // ★半套前端比不切更难定位★：能建上下文却不能销毁/换页会把崩点挪到运行期 ⇒ 整组不切。
+        a2_log_criterion(@"[A2-MG-EGL] 引导失败，保持 raw ANGLE（前端缺生命周期入口："
+                         @"bindAPI=%d createContext=%d destroyContext=%d makeCurrent=%d swapBuffers=%d）",
+                         mgBindAPI != NULL, mgCreateContext != NULL, mgDestroyContext != NULL,
+                         mgMakeCurrent != NULL, mgSwapBuffers != NULL);
+        return 0;
+    }
+
+    // ---- ② raw ANGLE（宿主）上的引导入口★不进函数指针表★：只服务本函数 ----
+    A2PFN_eglGetDisplay           rawGetDisplay      = (A2PFN_eglGetDisplay)dlsym(gEglHandle, "eglGetDisplay");
+    A2PFN_eglInitialize           rawInitialize      = (A2PFN_eglInitialize)dlsym(gEglHandle, "eglInitialize");
+    A2PFN_eglBindAPI              rawBindAPI         = (A2PFN_eglBindAPI)dlsym(gEglHandle, "eglBindAPI");
+    A2PFN_eglChooseConfig         rawChooseConfig    = (A2PFN_eglChooseConfig)dlsym(gEglHandle, "eglChooseConfig");
+    A2PFN_eglCreatePbufferSurface rawCreatePbuffer   = (A2PFN_eglCreatePbufferSurface)dlsym(gEglHandle, "eglCreatePbufferSurface");
+    A2PFN_eglCreateContext        rawCreateContext   = (A2PFN_eglCreateContext)dlsym(gEglHandle, "eglCreateContext");
+    A2PFN_eglMakeCurrent          rawMakeCurrent     = (A2PFN_eglMakeCurrent)dlsym(gEglHandle, "eglMakeCurrent");
+    A2PFN_eglDestroyContext       rawDestroyContext  = (A2PFN_eglDestroyContext)dlsym(gEglHandle, "eglDestroyContext");
+    A2PFN_eglDestroySurface       rawDestroySurface  = (A2PFN_eglDestroySurface)dlsym(gEglHandle, "eglDestroySurface");
+    if (rawGetDisplay == NULL || rawInitialize == NULL || rawBindAPI == NULL ||
+        rawChooseConfig == NULL || rawCreatePbuffer == NULL || rawCreateContext == NULL ||
+        rawMakeCurrent == NULL || rawDestroyContext == NULL || rawDestroySurface == NULL) {
+        a2_log_criterion(@"[A2-MG-EGL] 引导失败，保持 raw ANGLE（ANGLE 宿主缺引导入口："
+                         @"getDisplay=%d initialize=%d bindAPI=%d chooseConfig=%d pbuffer=%d "
+                         @"createContext=%d makeCurrent=%d destroyContext=%d destroySurface=%d）",
+                         rawGetDisplay != NULL, rawInitialize != NULL, rawBindAPI != NULL,
+                         rawChooseConfig != NULL, rawCreatePbuffer != NULL, rawCreateContext != NULL,
+                         rawMakeCurrent != NULL, rawDestroyContext != NULL, rawDestroySurface != NULL);
+        return 0;
+    }
+
+    // ---- ③ 引导用 display / config：★全部取 ANGLE 自己的那一份★ ----
+    //   为什么不用 `gDpy`：门面=MG 时 `gDpy` 可能是 MG 的 display 句柄，把 ANGLE 的 pbuffer
+    //   建到它上面会 EGL_BAD_DISPLAY。ANGLE 的 `EGL_DEFAULT_DISPLAY` 是进程级单例，
+    //   这里取到的就是同一个 display（幂等；★不 eglTerminate★，主路径还要用它）。
+    A2EGLDisplay bootDpy = rawGetDisplay(A2_EGL_DEFAULT_DISPLAY);
+    if (bootDpy == A2_EGL_NO_DISPLAY || !rawInitialize(bootDpy, NULL, NULL)) {
+        a2_log_criterion(@"[A2-MG-EGL] 引导失败，保持 raw ANGLE（ANGLE display 不可用：display=%p）",
+                         bootDpy);
+        return 0;
+    }
+    // config 必须带 PBUFFER 能力（主路径那份 config 只要 WINDOW_BIT）⇒ 这里单独选一份；
+    // ES3 拿不到就退 ES2（临时上下文只为 caps 检测，版本不参与任何结论）。
+    const A2EGLint bootCfgEs3[] = {
+        A2_EGL_SURFACE_TYPE,    A2_EGL_WINDOW_BIT | A2_EGL_PBUFFER_BIT,
+        A2_EGL_RENDERABLE_TYPE, A2_EGL_OPENGL_ES3_BIT,
+        A2_EGL_RED_SIZE,        8, A2_EGL_GREEN_SIZE, 8,
+        A2_EGL_BLUE_SIZE,       8, A2_EGL_ALPHA_SIZE, 8,
+        A2_EGL_DEPTH_SIZE,      24, A2_EGL_NONE
+    };
+    const A2EGLint bootCfgEs2[] = {
+        A2_EGL_SURFACE_TYPE,    A2_EGL_WINDOW_BIT | A2_EGL_PBUFFER_BIT,
+        A2_EGL_RENDERABLE_TYPE, A2_EGL_OPENGL_ES2_BIT,
+        A2_EGL_RED_SIZE,        8, A2_EGL_GREEN_SIZE, 8,
+        A2_EGL_BLUE_SIZE,       8, A2_EGL_ALPHA_SIZE, 8,
+        A2_EGL_DEPTH_SIZE,      24, A2_EGL_NONE
+    };
+    A2EGLConfig bootCfg = NULL;
+    A2EGLint bootCfgCount = 0;
+    A2EGLint bootVersion = 3;
+    if (!rawChooseConfig(bootDpy, bootCfgEs3, &bootCfg, 1, &bootCfgCount) ||
+        bootCfgCount < 1 || bootCfg == NULL) {
+        bootCfg = NULL; bootCfgCount = 0; bootVersion = 2;
+        if (!rawChooseConfig(bootDpy, bootCfgEs2, &bootCfg, 1, &bootCfgCount) ||
+            bootCfgCount < 1 || bootCfg == NULL) {
+            a2_log_criterion(@"[A2-MG-EGL] 引导失败，保持 raw ANGLE（ANGLE 无 PBUFFER 可用 config）");
+            return 0;
+        }
+    }
+
+    // ---- ④ 临时 pbuffer + 临时上下文（raw ANGLE）：唯一目的是让 `mg_init_gles()` 的
+    //    caps 查询（glGetString / glGetIntegerv …）发生在「有当前上下文」的正确环境里 ----
+    const A2EGLint pbAttribs[] = { A2_EGL_WIDTH, 16, A2_EGL_HEIGHT, 16, A2_EGL_NONE };
+    A2EGLSurface tmpSurf = rawCreatePbuffer(bootDpy, bootCfg, pbAttribs);
+    A2EGLContext tmpCtx = A2_EGL_NO_CONTEXT;
+    if (tmpSurf != A2_EGL_NO_SURFACE) {
+        rawBindAPI(A2_EGL_OPENGL_ES_API);
+        const A2EGLint tmpCtxAttribs[] = { A2_EGL_CONTEXT_CLIENT_VERSION, bootVersion, A2_EGL_NONE };
+        tmpCtx = rawCreateContext(bootDpy, bootCfg, A2_EGL_NO_CONTEXT, tmpCtxAttribs);
+    }
+    const int bootInPlace = (tmpSurf != A2_EGL_NO_SURFACE && tmpCtx != A2_EGL_NO_CONTEXT &&
+                             rawMakeCurrent(bootDpy, tmpSurf, tmpSurf, tmpCtx)) ? 1 : 0;
+
+    // ---- ⑤ 在临时上下文里引导 MG（★复用 ⑥c 同一个生产入口★，不另写一份 mg_init_gles 调用）----
+    int bootRC = -1;
+    if (bootInPlace) {
+        const int doneBefore = gMgInitGlesDone;
+        a2_gl_bridge_mg_init_gles_if_needed("MG 前端引导（临时 ANGLE 上下文）");
+        // rc=0 只代表「本轮真的在这一刻初始化成功」；-1 = 缺符号 / 之前已初始化（都不能算引导成功）
+        bootRC = (!doneBefore && gMgInitGlesDone) ? 0 : -1;
+    }
+
+    // ---- ⑥ ★无论成败都释放临时资源★（MG 从未见过它们，无残留状态）----
+    if (bootInPlace || tmpCtx != A2_EGL_NO_CONTEXT || tmpSurf != A2_EGL_NO_SURFACE) {
+        rawMakeCurrent(bootDpy, A2_EGL_NO_SURFACE, A2_EGL_NO_SURFACE, A2_EGL_NO_CONTEXT);
+        if (tmpCtx != A2_EGL_NO_CONTEXT) rawDestroyContext(bootDpy, tmpCtx);
+        if (tmpSurf != A2_EGL_NO_SURFACE) rawDestroySurface(bootDpy, tmpSurf);
+    }
+    a2_log_criterion(@"[A2-MG-EGL] 引导 mg_init_gles rc=%d（临时上下文已销毁）", bootRC);
+    if (bootRC != 0) {
+        a2_log_criterion(@"[A2-MG-EGL] 引导失败，保持 raw ANGLE（pbuffer=%p ctx=%p 临时上下文就位=%d；"
+                         @"mg_init_gles=%p）",
+                         tmpSurf, tmpCtx, bootInPlace, (void *)gMgInitGles);
+        return 0;
+    }
+
+    // ---- ⑦ 把生命周期入口切到前端 ----
+    //   此后 `eglCreateContext` 会建立 MGContext 记录、`eglMakeCurrent` 会绑定 g_current_ctx
+    //   与每上下文子系统、`eglSwapBuffers` 走 MG 的 presentSurface。
+    //   ★基础设施函数（display/config/surface/getProcAddress/terminate）一个都不动★：
+    //   它们仍按 `a2_gl_bridge_egl_source()` 的来源（ANGLE，或 MG 门面时的 MG 透传），
+    //   与老 Air「基础设施=raw ANGLE、生命周期=前端」同一口径。
+    gEglBindAPI        = mgBindAPI;
+    gEglCreateContext  = mgCreateContext;
+    gEglDestroyContext = mgDestroyContext;
+    gEglMakeCurrent    = mgMakeCurrent;
+    gEglSwapBuffers    = mgSwapBuffers;
+    if (mgSwapInterval != NULL) gEglSwapInterval = mgSwapInterval;
+    gMgLifecycleActive = 1;
+    a2_log_criterion(@"[A2-MG-EGL] 生命周期已切前端（bindAPI/createContext/destroyContext/makeCurrent/"
+                     @"swapBuffers%s）⇒ MG 跟踪 MGContext，FBO 转译不再退化为进程级单例",
+                     (mgSwapInterval != NULL) ? "/swapInterval" : "；前端无 eglSwapInterval");
+    return 1;
+}
+
 /// ★显式初始化 NG-GL4ES / KW★ —— 必须在**游戏 context 成为 current 之后**调用（见 attach ⑥a）。
 /// 上游原型是 `void initialize_gl4es(void)`（无返回值），所以这里的 rc 只回答「调用成没成」：
 ///   0  = 已调用（本轮；或同一镜像此前已初始化过）
@@ -1811,7 +2282,7 @@ static void a2_gl_bridge_ensure_game_view_surface(void) {
         hostWinBox.layer  = want;
         hostWinBoxPtr = &hostWinBox;
     }
-    void *eglWant = a2_gl_bridge_metal_layer_for(want);
+    void *eglWant = a2_gl_bridge_metal_layer_for_sized(want, gWidthPixels, gHeightPixels, "改绑建面前");
     A2EGLSurface newSurf = A2_EGL_NO_SURFACE;
     if (a2_gl_bridge_is_krypton()) {
         // KW 家族在 attach 里就是「NULL 属性」（对齐老 Air 建面顺序）⇒ 这里保持一致。
@@ -1827,8 +2298,10 @@ static void a2_gl_bridge_ensure_game_view_surface(void) {
                                               a2_gl_bridge_window_arg(hostWinBoxPtr, eglWant), surfAttribs);
         }
         if (newSurf == A2_EGL_NO_SURFACE) {               // 实现不认 EGL_WIDTH/HEIGHT ⇒ 退到无属性
+            // ★实参必须与上面那次同一个（eglWant）★：退回 `want` 会把普通 CALayer 交给 ANGLE，
+            //   它会建出一块「假表面」（返回 0x1、每帧采样恒 0）—— 真机 0eead9a 就是这条。
             newSurf = gEglCreateWindowSurface(gDpy, gCfg,
-                                              a2_gl_bridge_window_arg(hostWinBoxPtr, want), NULL);
+                                              a2_gl_bridge_window_arg(hostWinBoxPtr, eglWant), NULL);
         }
     }
     if (newSurf == A2_EGL_NO_SURFACE) {
@@ -1854,6 +2327,14 @@ static void a2_gl_bridge_ensure_game_view_surface(void) {
     //   必须确认这一行给出的 newSurf 是否已经从「启动器图层」换到了「CAMetalLayer」。
     a2_gl_bridge_raise_host_window(want);   // ★层级核对★ level<0 时抬到可见层（否则画了也黑）
     a2_gl_bridge_force_layer_visible(want, eglWant);   // ★可见性核对 + 强制可见★
+    // ★可见性补丁会按「视图 bounds × contentScale」重写 drawableSize★（见 force_layer_visible），
+    //   而本层可能带着渲染倍率（gWidthPixels = 表面像素 × 倍率）⇒ 在这条路线上把口径再校回一次，
+    //   保证「请求 / 图层 / 实现回报」三者同源。
+    gSurfaceLayer = eglWant;
+    if (a2_gl_bridge_mg_angle_route()) {
+        a2_gl_bridge_force_drawable_px(gSurfaceLayer, gWidthPixels, gHeightPixels, "改绑后口径校正");
+        a2_gl_bridge_log_surface_probe(gameView, gSurfaceLayer, newSurf, "改绑建面后");
+    }
     a2_log_f(@"[A2-GLBRIDGE] ★改绑成功★ 旧 surface=%p ⇒ 新 surface=%p（宿主=%p class=%s）",
              (void *)oldSurf, (void *)newSurf, (void *)eglWant,
              (eglWant != NULL) ? NSStringFromClass([(__bridge id)eglWant class]).UTF8String : "(null)");
@@ -1913,15 +2394,30 @@ static void a2_gl_bridge_frame_work(void) {
     const double t_makec = CFAbsoluteTimeGetCurrent();
 
     gFrameCount++;
+    // ★[A2-MG-PRESENT] 判据快照（每 60 帧一行，只读）★
+    //   本函数就是「游戏还没开始 swap 时的预览出帧路径」⇒ 它还在跑而 swap 计数为 0，
+    //   是情况 ① 的直接证据（26.x 自己呈现，我们这条链没被调用）。
+    if ((gFrameCount % 60) == 0) a2_gl_bridge_present_snapshot("预览帧每 60 帧");
     uint32_t glErr = 0;
 
     const int w = gWidthPixels;    // = 缩放后的 drawable 宽（像素）
     const int h = gHeightPixels;   // = 缩放后的 drawable 高（像素）
 
     // ---- ① 按缩放后的像素尺寸设 viewport / scissor（清屏与后续绘制都落在这个区域里）----
-    if (gGLViewport != NULL) gGLViewport(0, 0, w, h);
-    if (gGLEnable != NULL)   gGLEnable(A2_GL_SCISSOR_TEST);
-    if (gGLScissor != NULL)  gGLScissor(0, 0, w, h);
+    // ★尺寸为空时绝不写 viewport★：`glViewport(0,0,0,0)` 会把上下文锁在零面积上，
+    //   之后游戏再怎么画都不可见（真机 lastlog-324 的「viewport=0,0 0x0」就是这个后果）。
+    if (w > 0 && h > 0) {
+        if (gGLViewport != NULL) gGLViewport(0, 0, w, h);
+        if (gGLEnable != NULL)   gGLEnable(A2_GL_SCISSOR_TEST);
+        if (gGLScissor != NULL)  gGLScissor(0, 0, w, h);
+    } else if (a2_gl_bridge_mg_angle_route()) {
+        static int a2ZeroDrawableLogged = 0;
+        if (!a2ZeroDrawableLogged) {
+            a2ZeroDrawableLogged = 1;
+            a2_log_criterion(@"[A2-EGL-PROBE] ★本层 drawable 为空★（%dx%d）⇒ 本帧不写 viewport/scissor"
+                             @"（判据见 [A2-EGL-PROBE] 的建面探针）", w, h);
+        }
+    }
 
     if (gGLClearColor != NULL) gGLClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     if (gGLClear != NULL)      gGLClear(A2_GL_COLOR_BUFFER_BIT);
@@ -2006,6 +2502,16 @@ int a2_gl_bridge_make_current(void) {
     //   ⇒ 与老 Air 同一时点调一次 `mg_init_gles`（内部 caps 检测必须有当前上下文）。
     //   幂等：`gMgInitGlesDone` 置位后这里就是空操作；★失败只记日志，不影响返回值★。
     if (ok) a2_gl_bridge_mg_init_gles_if_needed("首次 make_current（glfwMakeContextCurrent）成功");
+    // ★[A2-MG-PRESENT] 一次性快照（只读）★：保证每次启动都至少有一组三行判据落地。
+    //   没有它的话，情况 ①（swap 从未被调用 + 预览循环也没跑）在日志里会是**完全沉默**，
+    //   沉默无法区分「探针没编进去」和「swap 真的一次没被调用」。
+    if (ok) {
+        static int a2PresentBootSnapshotDone = 0;
+        if (!a2PresentBootSnapshotDone) {
+            a2PresentBootSnapshotDone = 1;
+            a2_gl_bridge_present_snapshot("首次 make_current");
+        }
+    }
     return ok ? 0 : -2;
 }
 
@@ -2023,6 +2529,20 @@ extern void a2gl2_metallum_present_now(void);
 
 void a2_gl_bridge_swap_buffers(void) {
     if (!gAttached) return;
+
+    // ★[A2-MG-PRESENT] 判据1/3★（只读计数，不改任何分支）
+    //   判据1：本函数被调用了几次 —— 26.x 黑屏时先看这个数：
+    //          0 ⇒ 我们的 swap 根本没被调用（26.x 自己呈现，情况 ①）；
+    //          >0 ⇒ 呈现链路是通的，问题在内容/drawable（情况 ②）。
+    //   每 60 次一行；第 1 次即刻打（默认可见，不需要设任何开关）。
+    gA2PresentSwapCalls++;
+    gA2PresentEntryHits++;
+    gA2PresentLastSurf  = (void *)gSurf;
+    gA2PresentLastLayer = gSurfaceLayer;
+    if ((gA2PresentSwapCalls % 60) == 1) {
+        a2_gl_bridge_present_log_swap();
+        a2_gl_bridge_present_log_framehook();
+    }
 
     // ★2026-11-07 真机 lastlog-235★ 一进 swap 就让预览循环让路。
     //   原来 gGamePresented 是在 swap **成功之后**才置位；MC 第一次 swap 若卡住，
@@ -2160,6 +2680,8 @@ void a2_gl_bridge_swap_buffers(void) {
                 pgi(0x8CA6, &fbo);            // GL_FRAMEBUFFER_BINDING
                 pgi(0x0BA2, vp);              // GL_VIEWPORT
                 unsigned char px[4] = {0, 0, 0, 0};
+                // ★MG 是命令缓冲模型：不 glFinish 读到的是空（会误判黑屏）
+                if (gGlesHandle) { typedef void (*A2PFN_FIN)(void); A2PFN_FIN fin = (A2PFN_FIN)dlsym(gGlesHandle, "glFinish"); if (fin) fin(); }
                 prp(vp[0] + vp[2] / 2, vp[1] + vp[3] / 2, 1, 1, 0x1908, 0x1401, px);
                 a2_log_f(@"[A2-GL-DIAG] 帧采样 #%lu fbo=%d viewport=%d,%d %dx%d 中心像素=%d,%d,%d,%d",
                          a2_pxN, fbo, vp[0], vp[1], vp[2], vp[3], px[0], px[1], px[2], px[3]);
@@ -2168,7 +2690,162 @@ void a2_gl_bridge_swap_buffers(void) {
 
         // ★2026-11-08★ 优先交换「线程上真正绑定的 surface」；没有才回退 gSurf。
         void *swapSurf = (curSurfS != NULL && curSurfS != (void *)0) ? curSurfS : gSurf;
-        int swrc = gEglSwapBuffers(gDpy, swapSurf);
+
+        // ---- ★逐帧探针（默认开；只打前 60 帧）★ ----
+        //   把「谁把尺寸弄成 0」一次分清：viewport（游戏/GL 状态）× 本层请求 × 实现回报 × 图层 drawable。
+        //   判读规则就在这一行里，不再需要人工交叉比对别的日志。
+        {
+            static int a2DrawableProbeN = 0;
+            if (a2_gl_bridge_mg_angle_route() && a2DrawableProbeN < 60) {
+                a2DrawableProbeN++;
+                typedef void (*A2PFN_GIVP)(unsigned int, int *);
+                void *dh = (gGlesHandle != NULL) ? gGlesHandle : gRendererHandle;
+                A2PFN_GIVP gi = dh ? (A2PFN_GIVP)dlsym(dh, "glGetIntegerv") : NULL;
+                int vp[4] = {0, 0, 0, 0};
+                if (gi != NULL) gi(0x0BA2, vp);
+                int qw = -1, qh = -1;
+                if (gEglQuerySurface != NULL && gDpy != A2_EGL_NO_DISPLAY && gSurf != A2_EGL_NO_SURFACE) {
+                    A2EGLint w = 0, h = 0;
+                    if (gEglQuerySurface(gDpy, gSurf, A2_EGL_WIDTH, &w)) qw = (int)w;
+                    if (gEglQuerySurface(gDpy, gSurf, A2_EGL_HEIGHT, &h)) qh = (int)h;
+                }
+                double lw = -1, lh = -1, ls = -1, ldw = -1, ldh = -1;
+                int hasDrawable = a2_gl_bridge_layer_metrics(gSurfaceLayer, &lw, &lh, &ls, &ldw, &ldh);
+                const char *verdict = "正常（viewport 与 drawable 一致）";
+                if ((vp[2] <= 0 || vp[3] <= 0) && (qw > 0 || gWidthPixels > 0)) {
+                    verdict = "★viewport 为 0 而 drawable 非 0 ⇒ 是「谁把 viewport 设成 0」（游戏侧 GLFW 尺寸/MG 队列），不是面尺寸★";
+                } else if (qw == 0 || (gSurfaceWidthPixels == 0 && ldw == 0)) {
+                    verdict = "★面/图层也是 0 ⇒ 建面尺寸问题（看 [A2-EGL-PROBE]）★";
+                }
+                a2_log_criterion(@"[A2-FRAME-PROBE] #%d viewport(绘制句柄)=%d,%d %dx%d ｜ 本层请求=%dx%d px ｜ "
+                                 @"eglQuerySurface=%dx%d ｜ 图层 drawable=%.0fx%.0f bounds=%.0fx%.0f scale=%.2f%s ｜ "
+                                 @"本层 ctx=%p/%p 匹配=%d ｜ 判读=%s",
+                                 a2DrawableProbeN, vp[0], vp[1], vp[2], vp[3],
+                                 gWidthPixels, gHeightPixels, qw, qh,
+                                 ldw, ldh, lw, lh, ls, hasDrawable ? "" : "（不认 drawableSize）",
+                                 curCtxS, (void *)gCtx,
+                                 (curCtxS == (void *)gCtx) ? 1 : 0, verdict);
+            }
+        }
+        // ★2026-11-08 真机结论★ DirectGLES 下 fb0 恒黑而音频正常 ⇒ MG 的命令队列没被刷。
+        //   MG 是翻译层，它自己的 eglSwapBuffers 才负责出队/呈现；ANGLE 的 swap 只呈现 ANGLE 自己的目标。
+        //   有 MG 的 swap 就先调它，失败再回退 ANGLE。
+        int swrc;
+        static int a2_swapSrcLogged = 0;
+        // ★2026-11-14 定案：交换归属必须跟随「谁建的面」★
+        //   · gEglSource == MG（门面就是 MG 自己的整套 egl*）⇒ 面/上下文/MG 同源，交给 MG 的 swap；
+        //   · 其它（= ④a4「★退回 ANGLE 建面★」，1.13–1.16 真机现状）⇒ 面与上下文都由 ANGLE 建，
+        //     只能用 ANGLE 的 eglSwapBuffers。MG 的 eglSwapBuffers 拿别人的 dpy/surf 只能空转，
+        //     而它一旦返回 EGL_TRUE 就会把真正的交换短路掉（老条件 `!a2swapANGLE` 会让这条死循环
+        //     一直成立 ⇒ 每帧「交换成功但屏上什么都没变」）。
+        //   ★对照开关★ A2SwapViaMG=YES 强制 MG 优先（只用于 A/B）；A2SwapViaANGLE=YES 仍强制 ANGLE。
+        BOOL eglOwnedByMG = (a2_gl_bridge_egl_source() == A2GlBridgeEglSourceMG);
+        BOOL mgSwapUsable = (gMgEglSwapBuffers != NULL && gMgEglSwapBuffers != gEglSwapBuffers);
+        BOOL a2swapANGLE = [NSUserDefaults.standardUserDefaults boolForKey:@"A2SwapViaANGLE"];
+        BOOL a2swapMG    = [NSUserDefaults.standardUserDefaults boolForKey:@"A2SwapViaMG"];
+        // ★守卫★：只有「MG 当门面 + ANGLE 当宿主」这条路线（1.13–1.16）才改变默认口径；
+        //   其余后端（metallum / KW / 假 EGL）仍然是原来的「MG 优先、A2SwapViaANGLE 可强制 ANGLE」，
+        //   逐位不变。
+        BOOL routeWantsAngleSwap = (a2_gl_bridge_mg_angle_route() && !eglOwnedByMG && !a2swapMG);
+        BOOL swapViaMG = (mgSwapUsable && !routeWantsAngleSwap && !a2swapANGLE);
+        if (!a2_swapSrcLogged) {
+            a2_swapSrcLogged = 1;
+            // ★[A2-MG-EGL] 判据行的第一栏必须报**实际被调用的那份指针**★：生命周期切到
+            //   MG 前端之后 `gEglSwapBuffers` 就是 MG 自己的 swap（与 `gMgEglSwapBuffers`
+            //   同一个地址），此时再写「ANGLE 的 eglSwapBuffers」就是假标签。
+            //   ★只影响这一行的措辞，不动上面任何判定★（两者相等时调哪个都一样）。
+            const BOOL swapIsMG = swapViaMG ||
+                (gMgEglSwapBuffers != NULL && gEglSwapBuffers == gMgEglSwapBuffers);
+            a2_log_criterion(@"[A2-GLBRIDGE] swap 归属：%s（EGL 源=%s ⇒ 面/上下文由它建；"
+                             @"MG swap=%p ANGLE swap=%p；A2SwapViaMG=%d A2SwapViaANGLE=%d）",
+                             swapIsMG ? "MG 自己的 eglSwapBuffers（任务队列在此出队）"
+                                      : "ANGLE 的 eglSwapBuffers（面与上下文都是 ANGLE 建的）",
+                             eglOwnedByMG ? "MG 门面"
+                                          : (gMgLifecycleActive ? "ANGLE 建面 + MG 前端生命周期" : "ANGLE 门面"),
+                             (void *)gMgEglSwapBuffers, (void *)gEglSwapBuffers,
+                             a2swapMG ? 1 : 0, a2swapANGLE ? 1 : 0);
+        }
+        if (swapViaMG) {
+            swrc = gMgEglSwapBuffers(gDpy, swapSurf);
+            if (swrc == 0) swrc = gEglSwapBuffers(gDpy, swapSurf);
+            // ★swap 之后补采★：MG 是缓冲式翻译层，命令在它自己的 swap 里才出队，
+            //   所以「swap 前」的中心像素恒 0 是必然的（之前一直误解这条）。
+            {
+                typedef void (*A2PFNGI)(unsigned int, int *);
+                typedef void (*A2PFNRP)(int, int, int, int, unsigned int, unsigned int, void *);
+                void *h = (gGlesHandle != NULL) ? gGlesHandle : gRendererHandle;
+                A2PFNGI gi = h ? (A2PFNGI)dlsym(h, "glGetIntegerv") : NULL;
+                A2PFNRP rp = h ? (A2PFNRP)dlsym(h, "glReadPixels") : NULL;
+                static unsigned long n2 = 0;
+                if (gi && rp && ((n2++ % 60) == 1)) {
+                    int vp[4] = {0,0,0,0};
+                    gi(0x0BA2, vp);
+                    unsigned char px[4] = {0,0,0,0};
+                    // ★MG 是命令缓冲模型：不 glFinish 读到的是空（会误判黑屏）
+                    if (gGlesHandle) { typedef void (*A2PFN_FIN)(void); A2PFN_FIN fin = (A2PFN_FIN)dlsym(gGlesHandle, "glFinish"); if (fin) fin(); }
+                    rp(vp[0] + vp[2]/2, vp[1] + vp[3]/2, 1, 1, 0x1908, 0x1401, px);
+                    a2_log_criterion(@"[A2-GL-DIAG] swap 后采样 #%lu 中心像素=%d,%d,%d,%d",
+                                     n2, px[0], px[1], px[2], px[3]);
+                    // ★关键分歧★：上面的采样走的是 MG 的 glReadPixels（gGlesHandle）。
+                    //   若 MC 的调用其实是直奔 ANGLE（flat namespace 里的 libGLESv2），
+                    //   那 MG 视角必然"空"——用 RTLD_DEFAULT 再读一次，两个来源并列输出：
+                    //     MG=0  ANGLE≠0 ⇒ 绘制走 ANGLE，问题在呈现/交换
+                    //     MG=0  ANGLE=0 ⇒ 两边都没内容，绘制根本没发生或落在别的上下文
+                    // ★口径订正（本单根因之一）★ 第二个来源必须取 **ANGLE 自己的句柄**。
+                    //   原来用 `dlsym(RTLD_DEFAULT, "glGetIntegerv")`：本工程默认 RTLD_LOCAL（见
+                    //   a2_gl_bridge_rtld_flags），flat namespace 里解析到的是 dyld 共享缓存里的
+                    //   **系统 GLES** —— 本进程从没给它建过上下文 ⇒ glGetIntegerv 是空调用，
+                    //   读出来永远是「viewport=0,0 0x0、像素 0,0,0,0」。旧的「ANGLE viewport=0,0 0x0」
+                    //   就是这条假读数（真机 lastlog-324）。
+                    //   ⇒ 现在：主来源 = gGlesHandle（ANGLE MTL 后端，与绘制同一实现）；
+                    //            另列 flat 口径（旧读法）只为留痕 —— 它恒 0 不代表没画。
+                    void *angleH = (gGlesHandle != NULL) ? gGlesHandle : gRendererHandle;
+                    A2PFNRP gi2 = angleH ? (A2PFNRP)dlsym(angleH, "glReadPixels") : NULL;
+                    typedef int (*A2PFN_GIV)(unsigned int, int *);
+                    A2PFN_GIV gi3 = angleH ? (A2PFN_GIV)dlsym(angleH, "glGetIntegerv") : NULL;
+                    A2PFN_GIV giFlatI = (A2PFN_GIV)dlsym(RTLD_DEFAULT, "glGetIntegerv");
+                    if (gi2 != NULL && gi3 != NULL) {
+                        int vp2[4] = {0,0,0,0};
+                        gi3(0x0BA2, vp2);
+                        unsigned char px2[4] = {0,0,0,0};
+                        // ★MG 是命令缓冲模型：不 glFinish 读到的是空（会误判黑屏）
+                        if (gGlesHandle) { typedef void (*A2PFN_FIN)(void); A2PFN_FIN fin = (A2PFN_FIN)dlsym(gGlesHandle, "glFinish"); if (fin) fin(); }
+                        gi2(vp2[0] + vp2[2]/2, vp2[1] + vp2[3]/2, 1, 1, 0x1908, 0x1401, px2);
+                        int vpFlat[4] = {0,0,0,0};
+                        if (giFlatI != NULL) giFlatI(0x0BA2, vpFlat);
+                        a2_log_criterion(@"[A2-GL-DIAG] 双源对照 #%lu MG=%d,%d,%d,%d ANGLE=%d,%d,%d,%d"
+                                         @"（ANGLE viewport=%d,%d %dx%d ｜ flat 口径 viewport=%d,%d %dx%d%s）",
+                                         n2, px[0], px[1], px[2], px[3],
+                                         px2[0], px2[1], px2[2], px2[3],
+                                         vp2[0], vp2[1], vp2[2], vp2[3],
+                                         vpFlat[0], vpFlat[1], vpFlat[2], vpFlat[3],
+                                         (gGlesHandle != NULL) ? "" : "（gGlesHandle 空 ⇒ 读的是渲染器句柄）");
+                    } else {
+                        a2_log_criterion(@"[A2-GL-DIAG] 双源对照 #%lu 取不到 ANGLE 的 glReadPixels（句柄=%p 未导出）",
+                                         n2, angleH);
+                    }
+                }
+            }
+        } else {
+            // ★MG + ANGLE 路线（1.13–1.16）：先给 MG 一次出队机会，再由 ANGLE 真正呈现★
+            //   顺序不能反：老代码先调 MG 的 swap，它返回 EGL_TRUE（对它自己那份空状态而言"成功"）
+            //   就把 `if (swrc == 0)` 的兜底挡掉了 ⇒ ANGLE 的 eglSwapBuffers 一帧都没执行过
+            //   ⇒ 每帧"交换成功"，屏上永远不变（真机 lastlog-324）。
+            //   现在：MG 的返回值**不采信**（它拿别人的 dpy/surf 只能空转），只借它把命令队列出队；
+            //   呈现一律交给 ANGLE（面与上下文都是它建的）。
+            //   三档（同一行日志回显）：默认 = 预刷 + ANGLE 呈现；A2SwapViaANGLE=YES = 纯 ANGLE
+            //   （只验 ANGLE 一侧）；A2SwapViaMG=YES = 回到老的纯 MG 交换（A/B 对照）。
+            if (routeWantsAngleSwap && !a2swapANGLE && mgSwapUsable) {
+                int mgrc = gMgEglSwapBuffers(gDpy, swapSurf);
+                static int a2_mgFlushLogged = 0;
+                if (!a2_mgFlushLogged) {
+                    a2_mgFlushLogged = 1;
+                    a2_log_criterion(@"[A2-GLBRIDGE] MG 队列预刷 rc=%d（不采信返回值；呈现由 ANGLE 的 eglSwapBuffers 完成）",
+                                     mgrc);
+                }
+            }
+            swrc = gEglSwapBuffers(gDpy, swapSurf);
+        }
         static unsigned long a2_swN = 0;
         a2_swN++;
         if (a2_swN == 1) {
@@ -2591,6 +3268,12 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     // ★eglSwapBuffers 也进必需集★：它就是「上屏/换页」本身，缺了这份表就不完整
     //   （`a2_gl_bridge_egl_entry_missing()` 的判据集与这里必须逐字一致）。
     gEglSwapBuffers         = (A2PFN_eglSwapBuffers)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglSwapBuffers", &missing);
+    // ★MG 自己的 eglSwapBuffers★：翻译层的命令队列在这里出队；没有就保持 NULL。
+    if (gMgEglSwapBuffers == NULL && gRendererHandle != NULL) {
+        gMgEglSwapBuffers = (A2PFN_eglSwapBuffers)dlsym(gRendererHandle, "eglSwapBuffers");
+    }
+    a2_log_criterion(@"[A2-GLBRIDGE] swap 符号：MG=%p ANGLE=%p",
+                     (void *)gMgEglSwapBuffers, (void *)gEglSwapBuffers);
     if (missing) {
         // ★attach 中止（保命）★：必需入口缺一 ⇒ 不打空指针、不再往下建面。
         //   点名用 `a2_gl_bridge_egl_entry_missing()`（唯一判据），与上面逐符号的阻断行互补：
@@ -2631,6 +3314,14 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
                          @"（display/config/context/surface 仍由原后端建；档位=%d 兼容层=%d）",
                          gSfpewStandalone, (gSfpewTier && !gSfpewStandalone) ? 1 : 0);
     }
+
+    // ---- ⑤c ★[A2-MG-EGL] MobileGlues 前端 EGL 生命周期接管 + mg_init_gles 引导★ ----
+    //   位置是契约：① 在 ⑤ 取表**之后**（否则下面这些入口会被重新覆盖回原来源）；
+    //                ② 在 ⑥ 的 `eglBindAPI` / `eglCreateContext` / `eglMakeCurrent` **之前**
+    //                   （前端内部的一次性 `LOAD_EGL` 必须第一次就用对来源）。
+    //   命中面只有 MG：非 MG 后端在第一行就返回，函数指针与调用顺序一个字节不动。
+    //   失败 ⇔ 保持原来源（本单之前的行为），不做任何降级以外的动作。
+    a2_gl_bridge_mg_egl_bootstrap();
 
     // ---- ⑥ 建 EGL display / config / context / surface ----
     gDpy = gEglGetDisplay(A2_EGL_DEFAULT_DISPLAY);
@@ -2732,6 +3423,26 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         drawableH = host->surface.heightPoints;
         a2_log_f(@"%s 宿主未给像素尺寸 ⇒ 请求值与 drawable 一律改用点尺寸（%dx%d）",
                  A2GlBridgeJudgementTag, drawableW, drawableH);
+    }
+    // ★最后一层兜底★（1.13–1.16 + MG/ANGLE 路线）：宿主既没给像素也没给点（窗口尚未布局 /
+    //   取到了另一扇窗）时，直接从承载视图自己的 bounds × contentScaleFactor 算像素 ——
+    //   否则下面会带着 0×0 去建面，viewport 随之被设成 0×0（真机 lastlog-324 的那条症状）。
+    if ((drawableW <= 0 || drawableH <= 0) && a2_gl_bridge_mg_angle_route()) {
+        A2GlBridgeRect vb = a2_gl_bridge_view_bounds(host->surface.nativeView);
+        double vscale = 0.0;
+        @try {
+            NSNumber *cs = [(__bridge id)host->surface.nativeView valueForKey:@"contentScaleFactor"];
+            if ([cs isKindOfClass:[NSNumber class]]) vscale = cs.doubleValue;
+        } @catch (__unused NSException *e) { vscale = 0.0; }
+        if (vscale <= 0.0) vscale = (double)host->surface.contentScaleX;
+        if (vscale <= 0.0) vscale = 1.0;
+        int fw = (int)(vb.width * vscale + 0.5);
+        int fh = (int)(vb.height * vscale + 0.5);
+        a2_log_f(@"%s ★宿主尺寸为空★（px=%dx%d pt=%dx%d）⇒ 改用承载视图 bounds=%.0fx%.0f × %.2f = %dx%d px",
+                 A2GlBridgeJudgementTag, host->surface.widthPixels, host->surface.heightPixels,
+                 host->surface.widthPoints, host->surface.heightPoints,
+                 vb.width, vb.height, vscale, fw, fh);
+        if (fw > 0 && fh > 0) { drawableW = fw; drawableH = fh; }
     }
     if (!a2_gl_bridge_align_drawable(renderable, drawableW, drawableH,
                                      host->surface.widthPoints, host->surface.contentScaleX)) {
@@ -2851,7 +3562,12 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
             A2_EGL_NONE
         };
         // 真 EGL（ANGLE）只认 CAMetalLayer；假 EGL 走自己的 A2FakeEglWindowSize 契约，不改。
-        void *eglRenderable = hostEglBackend ? renderable : a2_gl_bridge_metal_layer_for(renderable);
+        // ★必须用 sized 入口★：它把宿主像素数直接写进该层的 drawableSize（此时 gWidthPixels 还是 0，
+        //   老路径因此把 0×0 的层交给 ANGLE ⇒ 交换链无呈现目标）。
+        void *eglRenderable = hostEglBackend ? renderable
+                                             : a2_gl_bridge_metal_layer_for_sized(renderable, drawableW, drawableH,
+                                                                                  "attach 建面前");
+        gSurfaceLayer = eglRenderable;
         gSurf = gEglCreateWindowSurface(gDpy, gCfg,
                                         a2_gl_bridge_window_arg(hostWinBoxPtr, eglRenderable), surfAttribs);
         if (gSurf == A2_EGL_NO_SURFACE) {
@@ -2887,6 +3603,51 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         }
     }
 
+    // ---- ⑥1b ★建面后的尺寸校验与修复★（只在「MG 当门面 + ANGLE 当宿主」路线生效）----
+    //   ① 默认打一行四层口径探针（surface / 图层 / 视图 / 窗口），任何一层 0×0 一眼可见；
+    //   ② 实现回报 0×0 的 surface 一律「重写 drawableSize + 重建一次」，并把重建后的回报再打一行。
+    //   ★为什么必须校验★：ANGLE 对 0×0 的 window surface 不报错（建面 rc=成功），
+    //   失败要等到每帧 viewport=0,0 0x0、中心像素恒 0 才显形 —— 那时已经很难回溯是哪一层为 0。
+    if (!isKrypton && a2_gl_bridge_mg_angle_route()) {
+        a2_gl_bridge_log_surface_probe(host->surface.nativeView, gSurfaceLayer, gSurf, "attach 建面后");
+        if (gEglQuerySurface != NULL) {
+            A2EGLint qw = 0, qh = 0;
+            int okW = gEglQuerySurface(gDpy, gSurf, A2_EGL_WIDTH, &qw);
+            int okH = gEglQuerySurface(gDpy, gSurf, A2_EGL_HEIGHT, &qh);
+            if (okW && okH && (qw <= 0 || qh <= 0)) {
+                a2_log_criterion(@"[A2-EGL-PROBE] ★surface 回报 0×0★ 实测=%dx%d（请求=%dx%d）"
+                                 @"⇒ 重写图层 drawableSize 后重建表面一次",
+                                 (int)qw, (int)qh, drawableW, drawableH);
+                a2_gl_bridge_force_drawable_px(gSurfaceLayer, drawableW, drawableH, "0×0 重建前");
+                const A2EGLint retryAttribs[] = {
+                    A2_EGL_WIDTH,  (A2EGLint)drawableW,
+                    A2_EGL_HEIGHT, (A2EGLint)drawableH,
+                    A2_EGL_NONE
+                };
+                A2EGLSurface retry = gEglCreateWindowSurface(gDpy, gCfg, gSurfaceLayer, retryAttribs);
+                if (retry == A2_EGL_NO_SURFACE) {
+                    retry = gEglCreateWindowSurface(gDpy, gCfg, gSurfaceLayer, NULL);
+                }
+                if (retry == A2_EGL_NO_SURFACE) {
+                    a2_log_f(@"[A2-EGL-PROBE] ★重建失败★ eglError=0x%x；沿用原表面（viewport 按请求值 %dx%d 设）",
+                             (unsigned)(gEglGetError ? gEglGetError() : 0), drawableW, drawableH);
+                } else {
+                    A2EGLSurface oldSurf = gSurf;
+                    gSurf = retry;
+                    if (gEglDestroySurface != NULL && oldSurf != A2_EGL_NO_SURFACE) {
+                        gEglDestroySurface(gDpy, oldSurf);
+                    }
+                    A2EGLint rw = 0, rh = 0;
+                    if (gEglQuerySurface(gDpy, gSurf, A2_EGL_WIDTH, &rw) &&
+                        gEglQuerySurface(gDpy, gSurf, A2_EGL_HEIGHT, &rh)) {
+                        a2_log_criterion(@"[A2-EGL-PROBE] 重建后 surface=%p 实现回报=%dx%d",
+                                         (void *)gSurf, (int)rw, (int)rh);
+                    }
+                }
+            }
+        }
+    }
+
     if (!gEglMakeCurrent(gDpy, gSurf, gSurf, gCtx)) {
         a2_log_f(@"%s ★阻断★：EGL 建面失败：eglMakeCurrent 返回 false（eglError=0x%x）",
                  A2GlBridgeJudgementTag, (unsigned)(gEglGetError ? gEglGetError() : 0));
@@ -2903,6 +3664,17 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     //   ★为什么必须在这里★：`mg_init_gles` 内部做 caps 检测，没有当前上下文时拿到的 caps 是空的
     //   ⇒ 真机 lastlog-108 的表现就是 LWJGL `GL.createCapabilities` 卡死（日志停在 `Backend library:`）。
     a2_gl_bridge_mg_init_gles_if_needed("attach ⑥ eglMakeCurrent 成功");
+
+    // ---- ⑥c1 ★[A2-MG-EGL] 前端 eglSwapInterval★ ----
+    //   生命周期切到前端之后，换页周期口径也必须由前端设：MG 的 swap 是把它自己的命令队列
+    //   转交给 presentSurface，raw ANGLE 那份 interval 对这条队列无效（老 Air Task 76 同一结论）。
+    //   ★只在「已切前端」且前端真的导出该入口时调一次★；interval=1 就是 EGL 的默认值，
+    //   语义上是幂等设定 —— 不改任何后端的帧率策略（其它后端既不会走到这里，也没有这个指针）。
+    if (gMgLifecycleActive && gEglSwapInterval != NULL) {
+        const A2EGLBoolean siOK = gEglSwapInterval(gDpy, 1);
+        a2_log_f(@"[A2-MG-EGL] 前端 eglSwapInterval(%p, 1) rc=%d（MG 前端换页口径）",
+                 (void *)gEglSwapInterval, (int)siOK);
+    }
 
     // ---- ⑥a ★NG-GL4ES / KW：makeCurrent 之后注册解析器 → 再显式初始化（NO_INIT_CONSTRUCTOR）★ ----
     //   顺序就是老 Air 的契约：`gl4es_family_boot.m:79-83` 先 `set_getprocaddress(resolver)`、
@@ -3043,6 +3815,40 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     gFrameCb = host->frameCallback;
     gFrameUser = host->frameUser;
 
+    // ★2026-11-08 层级自检★（黑屏 + 控件点不动）：一次打全 window/layer 的实际归属。
+    //   ★a2_log_criterion 不支持 %@★ ⇒ 统一先用 ObjC 格式化，再以 %s 输出。
+    {
+        void *layerPtr = a2_gl_bridge_metal_layer_for(renderable);
+        CALayer *rl = (layerPtr != NULL) ? (__bridge CALayer *)layerPtr : nil;
+        UIWindow *win = UIApplication.sharedApplication.keyWindow;
+        if (win == nil) {
+            for (UIWindow *w in UIApplication.sharedApplication.windows) { win = w; break; }
+        }
+        NSString *line1 = [NSString stringWithFormat:@"[A2-LAYER] window=%p key=%d level=%.0f rootVC=%@",
+                           win, (int)win.isKeyWindow, win.windowLevel,
+                           win.rootViewController ? NSStringFromClass(win.rootViewController.class) : @"(nil)"];
+        a2_log_criterion(@"%s", line1.UTF8String);
+        if (rl != nil) {
+            BOOL inTree = NO;
+            CALayer *root = win.layer;
+            for (CALayer *p = rl; p != nil && root != nil; p = p.superlayer) {
+                if (p == root) { inTree = YES; break; }
+            }
+            NSString *line2 = [NSString stringWithFormat:
+                @"[A2-LAYER] layer=%p class=%@ frame=%@ hidden=%d opacity=%.2f superlayer=%p inWindowTree=%d",
+                rl, NSStringFromClass(rl.class), NSStringFromCGRect(rl.frame),
+                (int)rl.hidden, rl.opacity, rl.superlayer, (int)inTree];
+            a2_log_criterion(@"%s", line2.UTF8String);
+            if (root != nil) {
+                NSString *line3 = [NSString stringWithFormat:@"[A2-LAYER] window.layer.sublayers=%lu 顶层=%@",
+                                   (unsigned long)root.sublayers.count,
+                                   root.sublayers.lastObject ? NSStringFromClass(root.sublayers.lastObject.class) : @"(nil)"];
+                a2_log_criterion(@"%s", line3.UTF8String);
+            }
+        } else {
+            a2_log_criterion(@"[A2-LAYER] renderable 不是 CALayer（%p）", layerPtr);
+        }
+    }
     a2_log_f(@"%s 附着完成：后端=%s 已接上宿主表面（drawable=%dx%d 像素；帧回调=%s）",
              A2GlBridgeJudgementTag, rendererName, gWidthPixels, gHeightPixels,
              (gFrameCb != NULL) ? "宿主已提供" : "宿主未提供");

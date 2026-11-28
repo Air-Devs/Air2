@@ -51,6 +51,21 @@ target_link_libraries(Air2 PRIVATE a2_compile_settings a2_native)
 target_link_libraries(Air2 PRIVATE
     ${A2_FRAMEWORK_PATHS}
     ${A2_MBEDTLS_STATIC_LIBS})
+
+# ★iOS 14 兼容★ Swift 运行时向后兼容库（静态）：
+# 编到 arm64-apple-ios14.0 后，二进制仍可能引用较新 ABI 的 Swift 符号
+# （swift_getTypeByMangledNameInContext2 等），iOS 16.x 的 libswiftCore 没有它，
+# 不静态链进去就会在 dyld 阶段 "Symbol not found" 直接起不来。
+# 这些 .a 在 Xcode 工具链 usr/lib/swift/iphoneos 下（只有 .a，没有 .dylib）。
+if(EXISTS "${A2_SWIFT_TC_LIB_DIR}/libswiftCompatibility56.a")
+    target_link_libraries(Air2 PRIVATE
+        "${A2_SWIFT_TC_LIB_DIR}/libswiftCompatibility56.a"
+        "${A2_SWIFT_TC_LIB_DIR}/libswiftCompatibilityConcurrency.a"
+        "${A2_SWIFT_TC_LIB_DIR}/libswiftCompatibilityDynamicReplacements.a")
+    message(STATUS "[a2-swift-compat] 已链接 Swift 兼容库（iOS 14 目标）")
+else()
+    message(WARNING "[a2-swift-compat] 未找到 libswiftCompatibility*.a（iOS<17 可能起不来）")
+endif()
 target_link_options(Air2 PRIVATE ${A2_UNDEFINED_LINK_OPTIONS} ${A2_RUNPATH_OPTIONS})
 
 # bundle 元信息：与 gen_xcodeproj.py 的常量/Info.plist 对齐。
@@ -123,7 +138,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(A2_STIKJIT_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Natives/StikJIT")
 set(A2_STIKJIT_FW_DIR "${A2_STIKJIT_SRC_DIR}/StikJIT.framework")
-set(A2_STIKJIT_TRIPLET "arm64-apple-ios17.4")   # ★必须匹配框架自带 Modules 的最低部署目标★
+set(A2_STIKJIT_TRIPLET "arm64-apple-ios14.0")   # ★必须匹配框架自带 Modules 的最低部署目标★
 #   框架 minos=17.4；用 14.0 编桥会报 "module StikJIT has a minimum deployment target of iOS 17.4"。
 #   主 App 仍是 14.0，Swift 桥在运行时由 A2StikJITProvider 的 @available 判定后才可用。
 

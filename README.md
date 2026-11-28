@@ -36,6 +36,8 @@ Objective-C 负责界面、交互与宿主，Java 层复用 pojav 系的启动�
 | 业务逻辑 | Objective-C | 账号、版本管理、下载、设置 |
 | 启动核心 | Java（复用 pojav 系） | 类加载、参数拼装、LWJGL 补丁 |
 | 图形 | MobileGlues / metallum / ANGLE / gl4es | GL→Vulkan→MoltenVK 或 GL→Metal，多后端可选 |
+| 插件 | JSCore 沙箱（能力注入） | manifest 校验 → 贡献点 → 权限授予；插件不可直改主页 |
+| 主页 | 网格卡片模型 | 10 类内置卡片 + 插件贡献卡（用户手动添加），四档尺寸、多方案 |
 | 构建 | CMake + ldid（附 Xcode 工程） | 产物为 `.ipa` |
 
 ### 后端来源
@@ -66,7 +68,9 @@ Air2/
 │   │   ├── Download/            # 下载引擎（分片、断点续传、镜像）
 │   │   ├── Addons/              # Mod / 资源包 / 光影 / 整合包
 │   │   ├── Renderer/            # 渲染后端注册与选择
-│   │   ├── Path/                # 路径与沙盒布局
+│   │   ├── Path/                # 路径与沙盒布局（多游戏文件夹 / 版本隔离矩阵）
+│   │   ├── Plugin/              # 插件系统（manifest 校验、安装、贡献点、权限）
+│   │   ├── Home/                # 自定义主页（布局模型、卡片源、多方案）
 │   │   └── Settings/            # 设置注册表与持久化
 │   ├── UI/                      # 全部界面
 │   │   ├── Screens/             # 页面级视图

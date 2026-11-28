@@ -46,9 +46,14 @@ NS_ASSUME_NONNULL_BEGIN
 + (A2SettingsSection *)buildControlsSectionWithHost:(UIViewController *)host;
 @end
 
-/// 游戏 —— 版本隔离档位
+/// 游戏 —— ★游戏文件夹（多游戏根）+ 版本隔离矩阵（全局默认）★
+/// 持久化 = A2Settings（gameHome / isolationPreset / isolationCategories）；
+/// 路径解析 = A2GamePath + A2IsolationPlan；识别/新建/切换 = A2GameDirCatalog。
 @interface A2GameSettings : NSObject
+/// ① 游戏文件夹：当前项 / 切换 / 新建
 + (A2SettingsSection *)buildWithHost:(UIViewController *)host;
+/// ② 版本隔离 · 全局默认：5 档位 + 13 类逐项开关
++ (A2SettingsSection *)buildIsolationSectionWithHost:(UIViewController *)host;
 @end
 
 /// 游戏 —— ★内存档位（自动/手动）+ 手动堆上限预设★。
@@ -63,6 +68,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 选中未内置项 ⇒ 启动时如实阻断（不静默回退）。接线见 docs/ARCHITECTURE.md [RENDER-SEL]/[JRE-SEL]。
 @interface A2RuntimeSettings : NSObject
 + (A2SettingsSection *)buildWithHost:(UIViewController *)host;
+/// 游戏 —— ★MobileGlues 配置面板（实验）★：后端 / DSA / GL 版本 / GLSL 缓存 / 错误忽略。
+/// 落盘 = Documents/MG/config.json（键与安卓端同名）；改完下次启动生效。
++ (A2SettingsSection *)buildMobileGluesSectionWithHost:(UIViewController *)host;
 @end
 
 /// 关于 —— 版本信息、开源许可、运行日志、源代码、更新检查

@@ -173,14 +173,17 @@
     // 索引对应 setupNav 里的分类顺序
     if (index == 0) {
         [_detailStack addArrangedSubview:[A2GameSettings buildWithHost:self]];
+        [_detailStack addArrangedSubview:[A2GameSettings buildIsolationSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2MemorySettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2RuntimeSettings buildWithHost:self]];
+        [_detailStack addArrangedSubview:[A2RuntimeSettings buildMobileGluesSectionWithHost:self]];
     } else if (index == 1) {
         [_detailStack addArrangedSubview:[A2AppearanceSettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2AppearanceSettings buildSourceSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2AppearanceSettings buildControlsSectionWithHost:self]];
     } else if (index == 2) {
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildWithHost:self]];
+        [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildLaunchChainSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildDuoSimSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2OnDevicePairingSettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2JITSettings buildWithHost:self]];

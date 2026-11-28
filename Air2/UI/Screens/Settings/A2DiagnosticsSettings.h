@@ -35,6 +35,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// iPhone Duo 形态模拟（内屏整屏/分屏/折叠外屏 × 竖横屏）—— 没有真机时验证布局用。
 + (A2SettingsSection *)buildDuoSimSectionWithHost:(UIViewController *)host;
 
+/// 启动链选择：自研启动链（runtime_native）开关。默认关；
+/// 关闭时仍走原来的启动链，开箱行为不变。
++ (A2SettingsSection *)buildLaunchChainSectionWithHost:(UIViewController *)host;
+
 @end
 
 NS_ASSUME_NONNULL_END

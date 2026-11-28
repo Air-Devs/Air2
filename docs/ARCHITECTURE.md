@@ -64,8 +64,26 @@ Swift ↔ Objective-C ↔ JVM 的**唯一**跨界通道。
 | `Addons/` | Mod / 资源包 / 光影 / 整合包的识别、依赖解析、安装 |
 | `Renderer/` | 渲染后端抽象与注册表（Metal / kopper / VirGL / GL4ES…） |
 | `Plugin/` | 插件系统数据层与安装器：`manifest.json` 解析校验、`registry.json` 原子读写、`.air2plugin` 包的解压安全校验、安装 / 卸载 / 回退、启动看门狗（boot marker） |
-| `Path/` | 沙盒路径规划，所有路径只在此处拼装 |
+| `Path/` | 沙盒路径规划，所有路径只在此处拼装（含**游戏文件夹识别** `A2GameDirCatalog` 与**隔离矩阵** `A2IsolationMatrix`） |
 | `Settings/` | 设置项注册表、类型安全的读写、默认值、迁移 |
+
+**版本隔离的单一真相**（fab22）：
+
+```
+Documents/minecraft/            ← 根；下面任意子目录都可以是一个游戏根
+├── 我的生存/  (.a2gamedir)      ← 独立游戏文件夹（识别：.a2gamedir 或 versions/）
+├── versions/  主游戏文件夹
+└── instances/
+```
+
+| 层 | 类 / 方法 | 说明 |
+|---|---|---|
+| 判定 | `A2IsolationMatrix` + `A2IsolationPlan` | 13 类可隔离项 × 5 档位（0 完全共享 / 1 轻 / 2 标准 / 3 完全（推荐）/ 4 自定义）；全局默认存 `A2Settings.isolationPreset`/`isolationCategories`，实例覆盖存 `{版本目录}/.air_version/config.json` 的 `isolationPreset`/`isolationCategories`/`isolationExtraDirs`（-1 = 跟随全局） |
+| 路径 | `A2GamePath gameDirectoryForVersion:plan:` / `pathForCategory:versionName:plan:` / `prepareDirectoriesForVersion:plan:` | 任一类隔离 ⇒ gameDir = `versions/<id>/`；未隔离的类别在版本目录里建**指向游戏根目录的软链接**（只改路径解析，不搬文件） |
+| 消费 | `A2Version.gameDirectory` / `modsDirectory` / `pathForCategory:` | 启动 `--gameDir`、模组下载落点、存档列表、光影包搜索链全部读这一处 |
+| 光影链 | `A2GamePath shaderpackSearchDirectoriesForVersion:plan:` | ① 版本隔离目录 ② 游戏文件夹顶层 ③ `Documents/minecraft/shaderpacks` ④ 旧口径 `Documents/shaderpacks` |
+
+旧的三档（关闭 / 仅 Mod / 全部）在读取时自动迁移：关闭→0、全部→3、仅 Mod→4（自定义，只有 mods）。迁移只改「今后写到哪里」，不动已有文件。
 
 **禁止**：`import SwiftUI`、`import UIKit`。
 
