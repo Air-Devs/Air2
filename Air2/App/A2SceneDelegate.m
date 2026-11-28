@@ -25,6 +25,7 @@
 #import "A2RootViewController.h"
 #import "A2ThemeManager.h"
 #import "A2Log.h"
+#import "A2PluginJSRuntimeHost.h"   // ★插件 Phase B★ 首帧后启动 JSCore（入口内部再切后台）
 
 @implementation A2SceneDelegate
 
@@ -63,6 +64,15 @@ willConnectToSession:(UISceneSession *)session
     [A2ThemeManager.shared notifyThemeChanged];
 
     [A2Log log:@"SceneDelegate: 根视图已上屏，启动流程完成"];
+
+    // ★插件 Phase B（JSCore）★：首帧之后才执行插件代码。
+    // `makeKeyAndVisible` 只是把窗口挂上，真正的首帧在本次 runloop 的 CA commit 之后；
+    // 50 ms 后触发，给首帧留出上屏时间。startAfterFirstFrame 内部再切后台队列，
+    // 不在主线程读注册表 / 建 JSCore 上下文。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [A2PluginJSRuntimeHost startAfterFirstFrame];
+    });
 }
 
 /// 主题变更时同步窗口外观

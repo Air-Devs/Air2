@@ -72,6 +72,9 @@ CONTRIBUTION_SRC = os.path.join(PLUGIN_DIR, "A2PluginContribution.m")
 # ★Step 8★ 内置 HTML 页面：联网开关（registry networkAllowed）+ 只读资源解析。
 NETWORK_POLICY_SRC = os.path.join(PLUGIN_DIR, "A2PluginNetworkPolicy.m")
 PAGE_RESOURCE_SRC = os.path.join(PLUGIN_DIR, "A2PluginPageResource.m")
+# ★P3a★ JSCore 运行时（每插件独立 JSContext / 能力注入 / 生命周期 / 预算）。
+JS_RUNTIME_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntime.m")
+JS_RUNTIME_MANAGER_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntimeManager.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -109,6 +112,14 @@ TARGETS = [
         "test": os.path.join(HERE, "plugin_page_tests.m"),
         "sources": [MANIFEST_SRC, REGISTRY_SRC, NETWORK_POLICY_SRC, PAGE_RESOURCE_SRC, LOG_SRC],
         "libraries": [],
+    },
+    {
+        # P3a：JSCore 运行时（type:js entry / 能力门 / 禁用面 / 生命周期 / 预算 / 隔离）。
+        # JavaScriptCore 是 Apple 系统框架；Linux 上只做类型检查，运行时用例会标 skip。
+        "name": "plugin_runtime_tests",
+        "test": os.path.join(HERE, "plugin_runtime_tests.m"),
+        "sources": [MANIFEST_SRC, JS_RUNTIME_SRC, JS_RUNTIME_MANAGER_SRC],
+        "libraries": ["-framework", "JavaScriptCore", "-framework", "Security"],
     },
     {
         # P2：贡献点（manifest v2 纯 JSON 声明 + 纯内存注册表）。

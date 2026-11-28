@@ -491,7 +491,7 @@
       }
     },
     "entry": {
-      "description": "type=js / type=html 时必填：入口在包内的相对路径。js 是脚本；html 必须位于 html/ 目录且以 .html 结尾，不允许远程 URL。",
+      "description": "type=js / type=html 时必填：入口在包内的相对路径。js 必须以 .js 结尾；html 必须位于 html/ 目录且以 .html 结尾，不允许远程 URL。",
       "type": "string",
       "maxLength": 255,
       "pattern": "^(?!\\.)(?!.*\\.\\.)(?!/)[A-Za-z0-9._/-]+$"
@@ -681,7 +681,13 @@
         "required": ["type"]
       },
       "then": {
-        "required": ["entry"]
+        "required": ["entry"],
+        "properties": {
+          "entry": {
+            "description": "JS 入口脚本：包内相对路径，必须以 .js 结尾；不允许远程 URL / 绝对路径。",
+            "pattern": "^(?!.*\\.\\.)(?!.*//)(?!.*/\\.)[A-Za-z0-9._/-]+\\.js$"
+          }
+        }
       }
     },
     {

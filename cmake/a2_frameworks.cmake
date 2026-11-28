@@ -41,6 +41,7 @@ set(A2_SYSTEM_FRAMEWORKS
     ImageIO
     BackgroundTasks     # BGTaskScheduler（配对保活）
     WebKit              # Step 8：内置 HTML 页面（WKWebView / WKURLSchemeHandler）
+    JavaScriptCore      # P3a：插件 JS 运行时（每插件独立 JSContext）
 )
 
 set(A2_FRAMEWORK_PATHS "")

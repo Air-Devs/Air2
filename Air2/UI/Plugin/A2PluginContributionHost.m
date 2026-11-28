@@ -109,6 +109,10 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
         gA2PluginContributionRegistry = [A2PluginContributionRegistry new];
 
         gA2PluginInstaller = [[A2PluginInstaller alloc] initWithRegistry:gA2PluginPackageRegistry];
+        // ★P3a★ 从这一步起宿主有 JSCore 运行时（`A2PluginJSRuntimeHost`），
+        // 安装器与贡献点校验的能力门必须同时抬到 P3a；否则会出现
+        // 「能力门放行 js、贡献点校验按 P2 拒装」的两套答案。
+        gA2PluginInstaller.allowsJSPlugins = YES;
         // ★本类的存在理由★：安装器与七处插入点必须是同一个贡献点注册表实例。
         gA2PluginInstaller.contributionRegistry = gA2PluginContributionRegistry;
 

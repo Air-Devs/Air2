@@ -465,6 +465,17 @@ BOOL A2PluginIsValidHTMLEntryPath(NSString *entry) {
     return entry.length > @"html/.html".length;
 }
 
+BOOL A2PluginIsValidJSEntryPath(NSString *entry) {
+    if (![entry isKindOfClass:NSString.class] || entry.length == 0) return NO;
+    if (A2PluginInspectPackagePath(entry, 255) != A2PluginPathVerdictOK) return NO;
+    // 入口只能是脚本文件：远程 URL / 绝对路径 / `..` 已由包内路径规则拒掉，
+    // 这里再把「不是 .js」的候选（manifest.json、html/**.html、assets/**）挡在门外。
+    if (![entry hasSuffix:@".js"]) return NO;
+    if ([entry rangeOfString:@"//"].location != NSNotFound) return NO;
+    if ([entry rangeOfString:@"/."].location != NSNotFound) return NO;
+    return entry.length > @".js".length;
+}
+
 /// 包内相对路径的检查，按「哪个环节不通过」返回对应错误码，便于测试与文案分档。
 static A2PluginError A2CheckPackagePath(NSString *path, NSUInteger maxLength) {
     switch (A2PluginInspectPackagePath(path, maxLength)) {
@@ -1036,6 +1047,12 @@ A2PluginLimits A2PluginDefaultLimits(void) {
     }
     if (type == A2PluginTypeJS && !entry) {
         A2Fail(error, A2PluginErrorField, @"entry", @"type 为 js 时必须提供 entry");
+        return nil;
+    }
+    if (type == A2PluginTypeJS && entry && !A2PluginIsValidJSEntryPath(entry)) {
+        A2Fail(error, A2PluginErrorField, @"entry",
+               @"entry「%@」不是合法的 JS 入口：必须是包内 .js 相对路径，"
+               @"不能是远程 URL、绝对路径或包内其它文件", entry);
         return nil;
     }
     if (type == A2PluginTypeHTML && !entry) {

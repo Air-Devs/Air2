@@ -196,6 +196,12 @@ FOUNDATION_EXPORT NSInteger A2PluginCompareVersions(NSString *a, NSString *b);
 /// 远程 URL（`http(s)://`）会先被包内路径规则拒掉，不会走到这里。
 FOUNDATION_EXPORT BOOL A2PluginIsValidHTMLEntryPath(NSString *_Nullable entry);
 
+/// JS 插件的入口脚本路径是否合法（P3a）。
+/// 规则：包内相对路径（复用 `A2PluginInspectPackagePath`，因此远程 URL / 绝对路径 /
+/// `..` / 反斜杠 / 隐藏文件都拒）+ 必须以 `.js` 结尾。
+/// `type: js` 的 `entry` 只走这一条判据，避免把 `manifest.json` 或页面文件当脚本执行。
+FOUNDATION_EXPORT BOOL A2PluginIsValidJSEntryPath(NSString *_Nullable entry);
+
 /// 包内相对路径的判定结果。安装器与 manifest 校验共用这一处规则 ——
 /// 两边各写一套的后果是「zip 放行了、manifest 拒了」这种只有用户才会遇到的怪状态。
 typedef NS_ENUM(NSInteger, A2PluginPathVerdict) {

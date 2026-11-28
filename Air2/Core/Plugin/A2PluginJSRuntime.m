@@ -1,0 +1,1581 @@
+//
+//  A2PluginJSRuntime.m
+//  Air2
+//
+//  Copyright (C) 2026 Air-Devs and contributors.
+//
+//  This program is free software: you can redistribute it and/or modify
+//  it under the terms of the GNU General Public License as published by
+//  the Free Software Foundation, either version 3 of the License, or
+//  (at your option) any later version.
+//
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//  GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License
+//  along with this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.txt>.
+//
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+//  见头文件。这里只写 JSCore 相关的实现与边界：
+//    · 所有 JSValue / JSContext 只在 `queue` 上创建和使用；
+//    · 能力面（air2.*）在 bootstrap 里一次构造并冻结；
+//    · eval / Function 构造器 / WebAssembly / fetch / require / DOM 在 entry 执行前删除；
+//    · 回调异常与超时都被 @try / watchdog 隔离，回调失败不冒泡到宿主。
+//
+
+#import "A2PluginJSRuntime.h"
+
+#if __has_include(<JavaScriptCore/JavaScriptCore.h>)
+#import <JavaScriptCore/JavaScriptCore.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <Security/Security.h>
+#define A2_PLUGIN_HAS_JSCORE 1
+#else
+#define A2_PLUGIN_HAS_JSCORE 0
+#endif
+
+NSString *const A2PluginJSRuntimeErrorDomain = @"dev.airdevs.air2.plugin.js";
+
+/// 入口脚本的上限：32 MB 是单文件上限，但脚本再大就不应该在启动路径上解释执行。
+static const NSUInteger kA2PluginJSEntryMaxBytes = 8 * 1024 * 1024;
+
+/// 回调返回值上限（PLUGIN-API 6.3：单个回调返回值 ≤ 1 MB）。
+static const NSUInteger kA2PluginJSResultMaxBytes = 1024 * 1024;
+
+/// 存储上限（PLUGIN-SECURITY 5.5 / 7：单键 ≤ 64 KB，总量 ≤ 1 MB）。
+static const NSUInteger kA2PluginJSStorageKeyMaxBytes = 64 * 1024;
+static const NSUInteger kA2PluginJSStorageTotalMaxBytes = 1024 * 1024;
+
+/// 连续异常 / 预算违规的停用阈值（PLUGIN-API 6.1 / 6.2）。
+static const NSUInteger kA2PluginJSFailureThreshold = 3;
+static const NSUInteger kA2PluginJSBudgetThreshold = 30;
+
+BOOL A2PluginJSCoreAvailable(void) {
+#if A2_PLUGIN_HAS_JSCORE
+    return YES;
+#else
+    return NO;
+#endif
+}
+
+double A2PluginJSCallbackSoftBudgetMS(NSString *callback) {
+    if ([callback isEqualToString:@"onLoad"] || [callback isEqualToString:@"onBoot"]) return 200.0;
+    if ([callback isEqualToString:@"onVersionList"] ||
+        [callback isEqualToString:@"onLaunch"] ||
+        [callback isEqualToString:@"onLaunchResult"]) return 50.0;
+    if ([callback isEqualToString:@"contribute"] ||
+        [callback isEqualToString:@"render"] ||
+        [callback isEqualToString:@"onDownloadProgress"]) return 16.0;
+    if ([callback isEqualToString:@"onAction"]) return 2000.0;
+    if ([callback isEqualToString:@"onPageOpen"] ||
+        [callback isEqualToString:@"onPageClose"] ||
+        [callback isEqualToString:@"onDownloadComplete"] ||
+        [callback isEqualToString:@"onUnload"]) return 100.0;
+    if ([callback isEqualToString:@"onBeforeOpen"] ||
+        [callback isEqualToString:@"onBeforeEdit"]) return 60000.0;
+    return 200.0;
+}
+
+double A2PluginJSCallbackHardTimeoutMS(NSString *callback) {
+    if ([callback isEqualToString:@"onLoad"] || [callback isEqualToString:@"onBoot"]) return 2000.0;
+    if ([callback isEqualToString:@"onVersionList"] ||
+        [callback isEqualToString:@"onLaunch"] ||
+        [callback isEqualToString:@"onLaunchResult"]) return 500.0;
+    if ([callback isEqualToString:@"contribute"] ||
+        [callback isEqualToString:@"render"] ||
+        [callback isEqualToString:@"onDownloadProgress"]) return 200.0;
+    if ([callback isEqualToString:@"onAction"]) return 10000.0;
+    if ([callback isEqualToString:@"onPageOpen"] ||
+        [callback isEqualToString:@"onPageClose"] ||
+        [callback isEqualToString:@"onDownloadComplete"] ||
+        [callback isEqualToString:@"onUnload"]) return 1000.0;
+    if ([callback isEqualToString:@"onBeforeOpen"] ||
+        [callback isEqualToString:@"onBeforeEdit"]) return 60000.0;
+    return 2000.0;
+}
+
+#pragma mark - 小工具
+
+static NSError *A2JSError(A2PluginJSRuntimeError code, NSString *stableCode,
+                          NSString *format, ...) NS_FORMAT_FUNCTION(3, 4);
+
+static NSError *A2JSError(A2PluginJSRuntimeError code, NSString *stableCode,
+                          NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    return [NSError errorWithDomain:A2PluginJSRuntimeErrorDomain
+                               code:code
+                           userInfo:@{
+                               NSLocalizedDescriptionKey: message ?: @"插件运行时错误",
+                               A2PluginErrorCodeKey: stableCode ?: @"E_IO",
+                           }];
+}
+
+static NSString *A2JSErrorCode(NSError *error) {
+    return error.userInfo[A2PluginErrorCodeKey] ?: @"E_IO";
+}
+
+/// 日志脱敏：长度 ≥ 32 的 base64 / hex 串一律替换成 `<redacted>`（PLUGIN-SECURITY 2.9）。
+static NSString *A2JSRedact(NSString *text) {
+    static NSRegularExpression *regex = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        regex = [NSRegularExpression regularExpressionWithPattern:@"[A-Za-z0-9+/=_-]{32,}"
+                                                          options:0
+                                                            error:NULL];
+    });
+    if (![text isKindOfClass:NSString.class] || text.length == 0 || regex == nil) return text ?: @"";
+    return [regex stringByReplacingMatchesInString:text
+                                          options:0
+                                            range:NSMakeRange(0, text.length)
+                                     withTemplate:@"<redacted>"];
+}
+
+/// 只接受可以跨 JSCore ↔ 宿主边界的 JSON 值（PLUGIN-API 6.3）。
+static BOOL A2JSIsJSONValue(id value) {
+    if (value == nil || value == NSNull.null) return YES;
+    if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class]) return YES;
+    if ([value isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)value) {
+            if (!A2JSIsJSONValue(item)) return NO;
+        }
+        return YES;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (id key in (NSDictionary *)value) {
+            if (![key isKindOfClass:NSString.class]) return NO;
+            if (!A2JSIsJSONValue(((NSDictionary *)value)[key])) return NO;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL A2JSValidateJSONResult(id value, NSError **error) {
+    if (!A2JSIsJSONValue(value)) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"回调返回值不是 JSON 值（不允许函数 / 对象引用 / undefined）");
+        }
+        return NO;
+    }
+    NSError *jsonError = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value ?: NSNull.null
+                                                   options:NSJSONWritingFragmentsAllowed
+                                                     error:&jsonError];
+    if (data == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"回调返回值无法序列化：%@",
+                               jsonError.localizedDescription ?: @"未知原因");
+        }
+        return NO;
+    }
+    if (data.length > kA2PluginJSResultMaxBytes) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"回调返回值 %lu 字节，超过 1 MB", (unsigned long)data.length);
+        }
+        return NO;
+    }
+    return YES;
+}
+
+static NSString *A2JSSafeString(id value) {
+    return [value isKindOfClass:NSString.class] ? (NSString *)value : nil;
+}
+
+static NSDictionary<NSString *, id> *A2JSPayloadDictionary(id payload) {
+    return [payload isKindOfClass:NSDictionary.class] ? (NSDictionary *)payload : @{};
+}
+
+static NSDictionary *A2JSDefaultHostInfo(void) {
+    NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+    if (!A2PluginIsValidVersion(version)) version = @"0.1.0";
+    NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
+    NSString *osVersion = [NSString stringWithFormat:@"%ld.%ld",
+                           (long)os.majorVersion, (long)os.minorVersion];
+    NSString *locale = NSLocale.preferredLanguages.firstObject ?: NSLocale.currentLocale.localeIdentifier;
+    return @{
+        @"apiVersion": @1,
+        @"hostVersion": version,
+        @"platform": @"ios",
+        @"osVersion": osVersion,
+        @"locale": locale ?: @"en",
+        @"nativePluginsSupported": @NO,
+        @"uiCapabilities": @{
+            @"color.glass": @YES,
+            @"motion.spring": @YES,
+            @"haptics": @YES,
+            @"blur.backdrop": @NO,
+            @"grid.columns": @3,
+            @"minTapTarget": @44,
+        },
+    };
+}
+
+/// 已知回调名：definePlugin 里出现同名字段时必须是函数。
+static NSArray<NSString *> *A2JSCallbackNames(void) {
+    static NSArray<NSString *> *names = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = @[
+            @"onLoad", @"onBoot", @"onVersionList", @"onLaunch", @"onLaunchResult",
+            @"onUnload", @"contribute", @"render", @"onAction", @"onPageOpen",
+            @"onPageClose", @"onBeforeOpen", @"onBeforeEdit", @"onDownloadProgress",
+            @"onDownloadComplete",
+        ];
+    });
+    return names;
+}
+
+#pragma mark - JS bootstrap / 禁用面
+
+/// 构造 air2.*。capabilities 由宿主在上下文创建时决定：
+/// 未授权对象/方法在这里根本不会出现，entry.js 拿到的是最终形状。
+static NSString *const kA2PluginJSBootstrap =
+    @"(function (g) {\n"
+    "  'use strict';\n"
+    "  var call = g.__air2Call;\n"
+    "  var caps = g.__air2Caps || {};\n"
+    "  function invoke(op, payload) {\n"
+    "    var reply = call(op, payload === undefined ? null : payload);\n"
+    "    if (!reply || reply.ok !== true) {\n"
+    "      var info = (reply && reply.error) || {};\n"
+    "      var err = new Error(info.message || '插件 API 调用失败');\n"
+    "      err.code = info.code || 'E_IO';\n"
+    "      throw err;\n"
+    "    }\n"
+    "    return reply.value;\n"
+    "  }\n"
+    "  function deepFreeze(value) {\n"
+    "    if (value === null || typeof value !== 'object') return value;\n"
+    "    if (Object.isFrozen(value)) return value;\n"
+    "    Object.freeze(value);\n"
+    "    var keys = Object.keys(value);\n"
+    "    for (var i = 0; i < keys.length; i++) deepFreeze(value[keys[i]]);\n"
+    "    return value;\n"
+    "  }\n"
+    "  var air2 = {};\n"
+    "  var hostTarget = deepFreeze(g.__air2Host || {});\n"
+    "  var hostHandler = {\n"
+    "    set: function () { throw new TypeError('air2.host 是只读视图'); },\n"
+    "    defineProperty: function () { throw new TypeError('air2.host 是只读视图'); },\n"
+    "    deleteProperty: function () { throw new TypeError('air2.host 是只读视图'); }\n"
+    "  };\n"
+    "  try { air2.host = new Proxy(hostTarget, hostHandler); }\n"
+    "  catch (e) { air2.host = hostTarget; }\n"
+    "  air2.log = Object.freeze({\n"
+    "    debug: function (message) { invoke('log', { level: 'debug', message: String(message) }); },\n"
+    "    info: function (message) { invoke('log', { level: 'info', message: String(message) }); },\n"
+    "    warn: function (message) { invoke('log', { level: 'warn', message: String(message) }); },\n"
+    "    error: function (message) { invoke('log', { level: 'error', message: String(message) }); }\n"
+    "  });\n"
+    "  air2.i18n = Object.freeze({\n"
+    "    t: function (key, params) { return invoke('i18n.t', { key: String(key), params: params || null }); }\n"
+    "  });\n"
+    "  air2.storage = Object.freeze({\n"
+    "    get: function (key) { return invoke('storage.get', { key: String(key) }); },\n"
+    "    set: function (key, value) { invoke('storage.set', { key: String(key), value: value }); },\n"
+    "    remove: function (key) { invoke('storage.remove', { key: String(key) }); },\n"
+    "    keys: function () { return invoke('storage.keys', null); }\n"
+    "  });\n"
+    "  air2.crypto = Object.freeze({\n"
+    "    digest: function (algo, data) { return invoke('crypto.digest', { algo: String(algo), data: String(data) }); },\n"
+    "    randomBytes: function (count) { return invoke('crypto.randomBytes', { count: Number(count) }); }\n"
+    "  });\n"
+    "  air2.paths = Object.freeze({\n"
+    "    pluginData: 'plugin:data',\n"
+    "    pluginCache: 'plugin:cache',\n"
+    "    pluginAsset: 'plugin:asset',\n"
+    "    tmp: 'plugin:tmp'\n"
+    "  });\n"
+    "  air2.files = Object.freeze({\n"
+    "    list: function (token) { return invoke('files.list', { token: String(token) }); },\n"
+    "    stat: function (token) { return invoke('files.stat', { token: String(token) }); },\n"
+    "    read: function (token, options) { return invoke('files.read', { token: String(token), encoding: (options && options.encoding) || 'utf8' }); },\n"
+    "    remove: function (token) { invoke('files.remove', { token: String(token) }); }\n"
+    "  });\n"
+    "  air2.instance = Object.freeze({\n"
+    "    list: function () { return invoke('instance.list', null); },\n"
+    "    get: function (id) { return invoke('instance.get', { id: String(id) }); }\n"
+    "  });\n"
+    "  air2.ui = Object.freeze({\n"
+    "    toast: function (message) { invoke('ui.toast', { message: String(message) }); }\n"
+    "  });\n"
+    "  if (caps.version) {\n"
+    "    air2.version = Object.freeze({\n"
+    "      list: function () { return invoke('version.list', null); },\n"
+    "      current: function () { return invoke('version.current', null); },\n"
+    "      get: function (id) { return invoke('version.get', { id: String(id) }); }\n"
+    "    });\n"
+    "  }\n"
+    "  if (caps.launch) {\n"
+    "    air2.launch = Object.freeze({\n"
+    "      isGranted: function (permissionId) { return invoke('launch.isGranted', { id: String(permissionId) }); },\n"
+    "      getState: function () { return invoke('launch.state', null); }\n"
+    "    });\n"
+    "  }\n"
+    "  Object.freeze(air2);\n"
+    "  Object.defineProperty(g, 'air2', { value: air2, writable: false, configurable: false, enumerable: true });\n"
+    "  delete g.__air2Call;\n"
+    "  delete g.__air2Caps;\n"
+    "  delete g.__air2Host;\n"
+    "  delete g.__air2Plugin;\n"
+    "})(this);\n";
+
+/// 禁用面：删除 RCE / 网络 / 模块 / DOM 全局，并把所有函数构造器换成抛 TypeError 的桩。
+static NSString *const kA2PluginJSDisabledGlobals =
+    @"(function (g) {\n"
+    "  'use strict';\n"
+    "  var protos = [];\n"
+    "  function addProto(value) { try { if (value) protos.push(value); } catch (e) {} }\n"
+    "  try { addProto(Object.getPrototypeOf(function () {})); } catch (e) {}\n"
+    "  try { addProto(Object.getPrototypeOf(async function () {})); } catch (e) {}\n"
+    "  try { addProto(Object.getPrototypeOf(function* () {})); } catch (e) {}\n"
+    "  try { addProto(Object.getPrototypeOf(async function* () {})); } catch (e) {}\n"
+    "  var deny = function () { throw new TypeError('Air2 禁止动态代码执行'); };\n"
+    "  for (var i = 0; i < protos.length; i++) {\n"
+    "    try {\n"
+    "      Object.defineProperty(protos[i], 'constructor', {\n"
+    "        value: deny, writable: false, configurable: false, enumerable: false\n"
+    "      });\n"
+    "    } catch (e) {}\n"
+    "  }\n"
+    "  var names = ['eval', 'Function', 'WebAssembly', 'fetch', 'XMLHttpRequest', 'WebSocket',\n"
+    "    'require', 'module', 'exports', 'process', 'window', 'document', 'global', 'navigator',\n"
+    "    'localStorage', 'sessionStorage', 'importScripts', 'setTimeout', 'setInterval',\n"
+    "    'clearTimeout', 'clearInterval'];\n"
+    "  for (var j = 0; j < names.length; j++) {\n"
+    "    var name = names[j];\n"
+    "    try { delete g[name]; } catch (e) {}\n"
+    "    if (typeof g[name] !== 'undefined') {\n"
+    "      try {\n"
+    "        Object.defineProperty(g, name, { value: undefined, writable: false,\n"
+    "          configurable: false, enumerable: false });\n"
+    "      } catch (e) {}\n"
+    "    }\n"
+    "  }\n"
+    "})(this);\n";
+
+#pragma mark - 运行时
+
+@interface A2PluginJSRuntime ()
+@property (nonatomic, copy, readwrite) NSString *pluginId;
+@property (nonatomic, copy, readwrite) NSString *pluginVersion;
+@property (nonatomic, strong, readwrite) dispatch_queue_t queue;
+@property (nonatomic, assign, readwrite) BOOL isLoaded;
+@property (nonatomic, assign, readwrite) BOOL isBooted;
+@property (nonatomic, assign, readwrite) BOOL isUnloaded;
+@property (nonatomic, assign, readwrite) BOOL isCrashDisabled;
+@property (nonatomic, copy, readwrite, nullable) NSString *lastCallback;
+@property (nonatomic, copy, readwrite, nullable) NSString *lastErrorCode;
+@property (nonatomic, copy, readwrite, nullable) NSString *lastErrorMessage;
+@property (nonatomic, assign, readwrite) double lastDurationMilliseconds;
+@property (nonatomic, assign, readwrite) NSUInteger timeoutCount;
+@property (nonatomic, assign, readwrite) NSUInteger budgetViolationCount;
+@property (nonatomic, assign, readwrite) NSUInteger exceptionCount;
+@property (nonatomic, assign, readwrite) NSUInteger consecutiveFailureCount;
+
+@property (nonatomic, copy) NSString *rootDirectory;
+@property (nonatomic, strong) A2PluginManifest *manifest;
+@property (nonatomic, copy) NSSet<NSString *> *grantedPermissions;
+@property (nonatomic, copy) NSDictionary<NSString *, id> *hostInfo;
+@property (nonatomic, strong, nullable) id<A2PluginJSRuntimeDataProvider> dataProvider;
+@property (nonatomic, strong) id context;
+@property (nonatomic, strong) id pluginDefinition;
+@property (nonatomic, assign) NSUInteger definitionCallCount;
+@property (nonatomic, copy, nullable) NSString *definitionError;
+@property (nonatomic, assign) BOOL callbackTimedOut;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *callbackFailureCounts;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *storage;
+@property (nonatomic, assign) BOOL storageLoaded;
+@property (nonatomic, strong) NSDictionary<NSString *, NSString *> *localeTable;
+@property (nonatomic, assign) BOOL localeLoaded;
+
+- (void)logLine:(NSString *)line;
+- (BOOL)hasAnyPermission:(NSArray<NSString *> *)permissions;
+- (BOOL)hasLaunchPermission;
+- (NSUInteger)noteFailureForCallback:(NSString *)callback;
+- (void)clearFailureForCallback:(NSString *)callback;
+- (NSString *)localizedStringForKey:(NSString *)key params:(NSDictionary *)params;
+- (void)loadLocaleIfNeeded;
+- (NSString *)storageFilePath;
+- (void)loadStorageIfNeeded;
+- (nullable NSString *)storageKeyFromArguments:(NSDictionary *)arguments error:(NSError **)error;
+- (BOOL)saveStorageWithError:(NSError **)error;
+- (BOOL)storeValue:(id)value forKey:(NSString *)key error:(NSError **)error;
+- (BOOL)removeStorageValueForKey:(NSString *)key error:(NSError **)error;
+- (nullable NSString *)digestString:(id)algoValue data:(id)dataValue error:(NSError **)error;
+- (nullable NSString *)randomBytesWithCount:(id)countValue error:(NSError **)error;
+- (nullable NSString *)rootPathForToken:(NSString *)token
+                               readOnly:(BOOL *)readOnly
+                               relative:(NSString **)relative;
+- (nullable NSString *)pathForToken:(NSString *)token
+                           readOnly:(BOOL *)readOnly
+                              error:(NSError **)error;
+- (NSDictionary *)metadataForPath:(NSString *)path
+                            token:(NSString *)token
+                         relative:(NSString *)relative;
+- (nullable NSArray *)listToken:(NSString *)token error:(NSError **)error;
+- (nullable NSDictionary *)statToken:(NSString *)token error:(NSError **)error;
+- (nullable NSString *)readToken:(NSString *)token
+                        encoding:(NSString *)encoding
+                           error:(NSError **)error;
+- (BOOL)removeToken:(NSString *)token error:(NSError **)error;
+#if A2_PLUGIN_HAS_JSCORE
+- (nullable NSError *)evaluateScript:(NSString *)script
+                             context:(JSContext *)context
+                            sourceURL:(nullable NSURL *)sourceURL
+                           errorLabel:(NSString *)label;
+- (void)installBridgeInContext:(JSContext *)context;
+- (JSValue *)bridgeReplyForOperation:(JSValue *)operation
+                             payload:(JSValue *)payload
+                             context:(JSContext *)context;
+- (nullable id)valueForOperation:(NSString *)operation
+                       arguments:(NSDictionary<NSString *, id> *)arguments
+                           error:(NSError **)error;
+#endif
+@end
+
+@implementation A2PluginJSRuntime
+
+- (instancetype)initWithPluginId:(NSString *)pluginId
+                   pluginVersion:(NSString *)pluginVersion
+                   rootDirectory:(NSString *)rootDirectory
+                        manifest:(A2PluginManifest *)manifest
+              grantedPermissions:(NSSet<NSString *> *)grantedPermissions
+                        hostInfo:(NSDictionary<NSString *, id> *)hostInfo
+                    dataProvider:(id<A2PluginJSRuntimeDataProvider>)dataProvider {
+    self = [super init];
+    if (self) {
+        _pluginId = [pluginId copy] ?: @"";
+        _pluginVersion = [pluginVersion copy] ?: @"";
+        _rootDirectory = [rootDirectory copy] ?: @"";
+        _manifest = manifest;
+        _grantedPermissions = [grantedPermissions copy] ?: [NSSet set];
+        _hostInfo = [hostInfo copy] ?: A2JSDefaultHostInfo();
+        _dataProvider = dataProvider;
+        _queue = dispatch_queue_create(
+            [NSString stringWithFormat:@"dev.airdevs.air2.plugin.js.%@", _pluginId].UTF8String,
+            DISPATCH_QUEUE_SERIAL);
+        _callbackFailureCounts = [NSMutableDictionary dictionary];
+        _isLoaded = NO;
+        _isBooted = NO;
+        _isUnloaded = NO;
+        _isCrashDisabled = NO;
+    }
+    return self;
+}
+
+- (void)logLine:(NSString *)line {
+    NSString *text = A2JSRedact(line ?: @"");
+    A2PluginJSLogSink sink = self.logSink;
+    if (sink != nil) {
+        sink(text);
+        return;
+    }
+    NSLog(@"[PLUGIN:%@] %@", self.pluginId, text);
+}
+
+#pragma mark - 载入
+
+- (BOOL)loadWithError:(NSError **)error {
+#if !A2_PLUGIN_HAS_JSCORE
+    if (error) {
+        *error = A2JSError(A2PluginJSRuntimeErrorUnavailable, @"E_NOT_SUPPORTED",
+                           @"当前平台没有 JavaScriptCore，无法运行 type: js 插件");
+    }
+    return NO;
+#else
+    if (self.isLoaded) return YES;
+    if (self.isUnloaded) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailableState, @"E_NOT_SUPPORTED",
+                               @"插件运行时已卸载");
+        }
+        return NO;
+    }
+    if (self.manifest.type != A2PluginTypeJS) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_FIELD",
+                               @"只有 type: js 的插件有 JS 运行时");
+        }
+        return NO;
+    }
+    if (!A2PluginIsValidJSEntryPath(self.manifest.entry)) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_FIELD",
+                               @"manifest.entry 不是合法的 .js 包内路径");
+        }
+        return NO;
+    }
+
+    NSString *entryPath = [self.rootDirectory stringByAppendingPathComponent:self.manifest.entry];
+    NSString *root = [self.rootDirectory stringByStandardizingPath];
+    NSString *standardEntry = [entryPath stringByStandardizingPath];
+    if (!([standardEntry isEqualToString:root] ||
+          [standardEntry hasPrefix:[root stringByAppendingString:@"/"]])) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_FIELD",
+                               @"entry 解析后跑出了插件目录");
+        }
+        return NO;
+    }
+
+    NSData *entryData = [NSData dataWithContentsOfFile:standardEntry];
+    if (entryData.length == 0) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"读不到入口脚本：%@", self.manifest.entry);
+        }
+        return NO;
+    }
+    if (entryData.length > kA2PluginJSEntryMaxBytes) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_BUDGET",
+                               @"入口脚本 %lu 字节，超过 8 MB",
+                               (unsigned long)entryData.length);
+        }
+        return NO;
+    }
+    NSString *script = [[NSString alloc] initWithData:entryData encoding:NSUTF8StringEncoding];
+    if (script.length == 0) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"入口脚本不是 UTF-8：%@", self.manifest.entry);
+        }
+        return NO;
+    }
+
+    self.definitionCallCount = 0;
+    self.definitionError = nil;
+    self.pluginDefinition = nil;
+    self.context = nil;
+
+    @try {
+        JSContext *context = [[JSContext alloc] init];
+        context.name = self.pluginId;
+        [self installBridgeInContext:context];
+
+        NSError *bootstrapError = [self evaluateScript:kA2PluginJSBootstrap
+                                               context:context
+                                              sourceURL:nil
+                                             errorLabel:@"air2 能力注入"];
+        if (bootstrapError) {
+            if (error) *error = bootstrapError;
+            return NO;
+        }
+
+        NSError *disableError = [self evaluateScript:kA2PluginJSDisabledGlobals
+                                             context:context
+                                            sourceURL:nil
+                                           errorLabel:@"禁用面安装"];
+        if (disableError) {
+            if (error) *error = disableError;
+            return NO;
+        }
+
+        NSError *entryError = [self evaluateScript:script
+                                           context:context
+                                          sourceURL:[NSURL fileURLWithPath:standardEntry]
+                                         errorLabel:@"entry.js 执行"];
+        if (entryError) {
+            if (error) *error = entryError;
+            return NO;
+        }
+
+        if (self.definitionError.length > 0) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorDefinition, @"E_FIELD",
+                                   @"definePlugin 失败：%@", self.definitionError);
+            }
+            return NO;
+        }
+        if (self.definitionCallCount == 0 || self.pluginDefinition == nil) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorDefinition, @"E_FIELD",
+                                   @"entry.js 没有调用 definePlugin(object)");
+            }
+            return NO;
+        }
+
+        self.context = context;
+        self.isLoaded = YES;
+        [self logLine:[NSString stringWithFormat:
+                       @"已载入 %@ v%@（权限 %lu 项，JSCore %@）",
+                       self.pluginId, self.pluginVersion,
+                       (unsigned long)self.grantedPermissions.count,
+                       A2PluginJSCoreAvailable() ? @"可用" : @"不可用"]];
+        return YES;
+    } @catch (NSException *exception) {
+        self.context = nil;
+        self.pluginDefinition = nil;
+        self.isLoaded = NO;
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
+                               @"载入插件时宿主捕获到异常：%@", exception.reason ?: exception.name);
+        }
+        [self logLine:[NSString stringWithFormat:
+                       @"载入失败 %@：%@", self.pluginId, exception.reason ?: exception.name]];
+        return NO;
+    }
+#endif
+}
+
+#if A2_PLUGIN_HAS_JSCORE
+- (nullable NSError *)evaluateScript:(NSString *)script
+                             context:(JSContext *)context
+                            sourceURL:(nullable NSURL *)sourceURL
+                           errorLabel:(NSString *)label {
+    JSValue *value = nil;
+    @try {
+        value = [context evaluateScript:script withSourceURL:sourceURL];
+        (void)value;
+    } @catch (NSException *exception) {
+        return A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
+                         @"%@ 抛出宿主异常：%@", label, exception.reason ?: exception.name);
+    }
+    JSValue *exception = context.exception;
+    if (exception != nil && !exception.isUndefined) {
+        context.exception = nil;
+        NSString *message = exception.toString ?: @"未知 JS 异常";
+        return A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
+                         @"%@ 失败：%@", label, message);
+    }
+    context.exception = nil;
+    return nil;
+}
+
+- (void)installBridgeInContext:(JSContext *)context {
+    NSMutableDictionary<NSString *, id> *caps = [NSMutableDictionary dictionary];
+    caps[@"version"] = @([self hasAnyPermission:@[ @"version.decorate", @"version.patch" ]]);
+    caps[@"launch"] = @([self hasLaunchPermission]);
+    caps[@"uiContribute"] = @([self hasAnyPermission:@[ @"ui.contribute" ]]);
+    caps[@"uiOverride"] = @([self hasAnyPermission:@[ @"ui.override" ]]);
+    caps[@"instanceGuard"] = @([self hasAnyPermission:@[ @"instance.guard" ]]);
+
+    context[@"__air2Caps"] = caps;
+    context[@"__air2Host"] = self.hostInfo;
+    context[@"__air2Plugin"] = @{
+        @"id": self.pluginId,
+        @"version": self.pluginVersion,
+        @"entry": self.manifest.entry ?: @"",
+    };
+
+    __weak A2PluginJSRuntime *weakSelf = self;
+    __weak JSContext *weakContext = context;
+
+    JSValue *(^callBlock)(JSValue *, JSValue *) = ^JSValue *(JSValue *operation, JSValue *payload) {
+        A2PluginJSRuntime *strongSelf = weakSelf;
+        JSContext *strongContext = weakContext;
+        if (strongSelf == nil || strongContext == nil) {
+            return [JSValue valueWithUndefinedInContext:strongContext ?: context];
+        }
+        return [strongSelf bridgeReplyForOperation:operation
+                                           payload:payload
+                                           context:strongContext];
+    };
+    context[@"__air2Call"] = callBlock;
+
+    void (^defineBlock)(JSValue *) = ^(JSValue *definition) {
+        A2PluginJSRuntime *strongSelf = weakSelf;
+        JSContext *strongContext = weakContext;
+        if (strongSelf == nil || strongContext == nil) return;
+
+        strongSelf.definitionCallCount = strongSelf.definitionCallCount + 1;
+        if (strongSelf.definitionCallCount > 1) {
+            strongSelf.definitionError = @"definePlugin 只能调用一次";
+            return;
+        }
+        if (!definition.isObject || definition.isNull) {
+            strongSelf.definitionError = @"definePlugin 需要一个对象参数";
+            return;
+        }
+        JSContextRef contextRef = strongContext.JSGlobalContextRef;
+        for (NSString *name in A2JSCallbackNames()) {
+            JSValue *value = definition[name];
+            if (value == nil || value.isUndefined || value.isNull) continue;
+            JSObjectRef object = JSValueToObject(contextRef, value.JSValueRef, NULL);
+            if (object == NULL || !JSObjectIsFunction(contextRef, object)) {
+                strongSelf.definitionError =
+                    [NSString stringWithFormat:@"definePlugin.%@ 不是函数", name];
+                return;
+            }
+        }
+        strongSelf.pluginDefinition = definition;
+    };
+    context[@"definePlugin"] = defineBlock;
+}
+#endif
+
+- (BOOL)hasAnyPermission:(NSArray<NSString *> *)permissions {
+    for (NSString *permission in permissions) {
+        if ([self.grantedPermissions containsObject:permission]) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)hasLaunchPermission {
+    for (NSString *permission in self.grantedPermissions) {
+        if ([permission hasPrefix:@"launch."] || [permission isEqualToString:@"java.agent"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+#pragma mark - 生命周期
+
+- (BOOL)bootWithInfo:(NSDictionary<NSString *, id> *)bootInfo error:(NSError **)error {
+    if (!self.isLoaded || self.isUnloaded) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailableState, @"E_NOT_SUPPORTED",
+                               @"插件还没有载入或已经卸载");
+        }
+        return NO;
+    }
+    if (self.isBooted) return YES;
+
+    NSError *loadError = nil;
+    if (![self invokeCallbackNamed:@"onLoad" arguments:@[] result:NULL error:&loadError]) {
+        if (error) *error = loadError;
+        return NO;
+    }
+    NSError *bootError = nil;
+    NSDictionary *info = bootInfo ?: @{};
+    if (![self invokeCallbackNamed:@"onBoot" arguments:@[ info ] result:NULL error:&bootError]) {
+        if (error) *error = bootError;
+        return NO;
+    }
+    self.isBooted = YES;
+    [self logLine:[NSString stringWithFormat:@"onLoad/onBoot 完成：%@", self.pluginId]];
+    return YES;
+}
+
+- (nullable id)renderPage:(NSString *)pageId
+                    state:(nullable id)state
+                    error:(NSError **)error {
+    NSError *invokeError = nil;
+    id result = nil;
+    NSArray *arguments = @[ pageId ?: @"", state ?: NSNull.null ];
+    if (![self invokeCallbackNamed:@"render"
+                         arguments:arguments
+                            result:&result
+                             error:&invokeError]) {
+        if (error) *error = invokeError;
+        return nil;
+    }
+    return result;
+}
+
+- (BOOL)performAction:(NSString *)pageId
+               action:(NSString *)actionId
+              payload:(nullable id)payload
+                state:(nullable id)state
+               result:(id _Nullable * _Nullable)result
+                error:(NSError **)error {
+    NSArray *arguments = @[ pageId ?: @"", actionId ?: @"",
+                            payload ?: NSNull.null, state ?: NSNull.null ];
+    return [self invokeCallbackNamed:@"onAction"
+                           arguments:arguments
+                              result:result
+                               error:error];
+}
+
+- (BOOL)invokeCallbackNamed:(NSString *)callback
+                  arguments:(NSArray *)arguments
+                     result:(id _Nullable * _Nullable)result
+                      error:(NSError **)error {
+    if (result != NULL) *result = nil;
+#if !A2_PLUGIN_HAS_JSCORE
+    if (error) {
+        *error = A2JSError(A2PluginJSRuntimeErrorUnavailable, @"E_NOT_SUPPORTED",
+                           @"当前平台没有 JavaScriptCore");
+    }
+    return NO;
+#else
+    if (!self.isLoaded || self.isUnloaded) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailableState, @"E_NOT_SUPPORTED",
+                               @"插件还没有载入或已经卸载");
+        }
+        return NO;
+    }
+    if (self.isCrashDisabled) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailableState, @"E_NOT_SUPPORTED",
+                               @"插件已因连续异常停用");
+        }
+        return NO;
+    }
+    if (callback.length == 0) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"回调名不能为空");
+        }
+        return NO;
+    }
+
+    JSContext *context = (JSContext *)self.context;
+    JSValue *definition = (JSValue *)self.pluginDefinition;
+    if (context == nil || definition == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorUnavailableState, @"E_NOT_SUPPORTED",
+                               @"插件上下文不存在");
+        }
+        return NO;
+    }
+
+    JSValue *function = definition[callback];
+    if (function == nil || function.isUndefined || function.isNull) {
+        return YES;                         // 未定义的回调 = 本次无事可做
+    }
+    if (!function.isObject) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FIELD",
+                               @"%@ 不是函数", callback);
+        }
+        return NO;
+    }
+
+    NSMutableArray<JSValue *> *jsArguments = [NSMutableArray arrayWithCapacity:arguments.count];
+    for (id argument in arguments ?: @[]) {
+        id safe = argument ?: NSNull.null;
+        [jsArguments addObject:[JSValue valueWithObject:safe inContext:context]];
+    }
+
+    double softMS = A2PluginJSCallbackSoftBudgetMS(callback);
+    double hardMS = A2PluginJSCallbackHardTimeoutMS(callback);
+    if (hardMS <= 0) hardMS = 2000.0;
+    NSUInteger timeoutBefore = self.timeoutCount;
+    double started = [NSDate timeIntervalSinceReferenceDate];
+    __block BOOL finished = NO;
+    __weak A2PluginJSRuntime *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hardMS * NSEC_PER_MSEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        A2PluginJSRuntime *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        BOOL shouldLog = NO;
+        @synchronized(strongSelf) {
+            if (!finished) {
+                strongSelf.callbackTimedOut = YES;
+                shouldLog = YES;
+            }
+        }
+        if (shouldLog) {
+            strongSelf.timeoutCount = strongSelf.timeoutCount + 1;
+            [strongSelf logLine:[NSString stringWithFormat:
+                                  @"plugin-timeout %@ 回调 %@ 超过 %.0f ms（本次结果作废）",
+                                  strongSelf.pluginId, callback, hardMS]];
+        }
+    });
+
+    NSString *exceptionMessage = nil;
+    JSValue *value = nil;
+    @try {
+        value = [function callWithArguments:jsArguments];
+        JSValue *exception = context.exception;
+        if (exception != nil && !exception.isUndefined) {
+            exceptionMessage = exception.toString ?: @"未知 JS 异常";
+            context.exception = nil;
+        }
+    } @catch (NSException *exception) {
+        exceptionMessage = exception.reason ?: exception.name ?: @"宿主异常";
+    }
+
+    BOOL timedOut = NO;
+    @synchronized(self) {
+        finished = YES;
+        timedOut = self.callbackTimedOut;
+        self.callbackTimedOut = NO;
+    }
+    double durationMS = ([NSDate timeIntervalSinceReferenceDate] - started) * 1000.0;
+
+    // 看门狗是「尽力而为」：JSCore 公共 API 不能从另一条线程中断脚本，设备繁忙时
+    // dispatch_after 也可能晚到。回调返回后用实际耗时补判一次，保证硬超时语义
+    // 在「慢但最终返回」的脚本上也可验证；真正死循环仍只占住该插件自己的队列。
+    if (!timedOut && durationMS >= hardMS) {
+        timedOut = YES;
+        if (self.timeoutCount == timeoutBefore) {
+            self.timeoutCount = timeoutBefore + 1;
+            [self logLine:[NSString stringWithFormat:
+                           @"plugin-timeout %@ 回调 %@ 实际耗时 %.1f ms（补判，本次结果作废）",
+                           self.pluginId, callback, durationMS]];
+        }
+    }
+
+    self.lastCallback = callback;
+    self.lastDurationMilliseconds = durationMS;
+
+    if (timedOut) {
+        self.lastErrorCode = @"E_TIMEOUT";
+        self.lastErrorMessage = [NSString stringWithFormat:@"%@ 超过 %.0f ms", callback, hardMS];
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorTimeout, @"E_TIMEOUT",
+                               @"%@ 超过硬超时 %.0f ms，本次结果作废", callback, hardMS);
+        }
+        [self logLine:[NSString stringWithFormat:
+                       @"plugin-timeout 已作废 %@ 的 %@ 返回值（耗时 %.1f ms）",
+                       self.pluginId, callback, durationMS]];
+        return NO;
+    }
+
+    if (exceptionMessage.length > 0) {
+        NSUInteger failures = [self noteFailureForCallback:callback];
+        self.exceptionCount = self.exceptionCount + 1;
+        self.lastErrorCode = @"E_PLUGIN_EXCEPTION";
+        self.lastErrorMessage = [NSString stringWithFormat:@"%@：%@", callback, exceptionMessage];
+        [self logLine:[NSString stringWithFormat:
+                       @"error 插件异常已隔离 plugin=%@ callback=%@ count=%lu：%@",
+                       self.pluginId, callback, (unsigned long)failures, exceptionMessage]];
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorScript, @"E_PLUGIN_EXCEPTION",
+                               @"%@ 抛出异常：%@", callback, exceptionMessage);
+        }
+        return NO;
+    }
+
+    if (durationMS > softMS) {
+        self.budgetViolationCount = self.budgetViolationCount + 1;
+        [self logLine:[NSString stringWithFormat:
+                       @"plugin-budget %@ 的 %@ 耗时 %.1f ms（软预算 %.0f ms，第 %lu 次）",
+                       self.pluginId, callback, durationMS, softMS,
+                       (unsigned long)self.budgetViolationCount]];
+        if (self.budgetViolationCount >= kA2PluginJSBudgetThreshold) {
+            self.isCrashDisabled = YES;
+            [self logLine:[NSString stringWithFormat:
+                           @"已停用 %@：连续 %lu 次超过软预算",
+                           self.pluginId, (unsigned long)self.budgetViolationCount]];
+        }
+    }
+
+    id resultValue = nil;
+    if (value != nil && !value.isUndefined) {
+        @try {
+            resultValue = value.isNull ? NSNull.null : [value toObject];
+        } @catch (NSException *exception) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                   @"%@ 的返回值无法桥接：%@", callback,
+                                   exception.reason ?: exception.name);
+            }
+            [self noteFailureForCallback:callback];
+            return NO;
+        }
+    }
+
+    NSError *resultError = nil;
+    if (!A2JSValidateJSONResult(resultValue, &resultError)) {
+        if (error) *error = resultError;
+        self.lastErrorCode = A2JSErrorCode(resultError);
+        self.lastErrorMessage = resultError.localizedDescription;
+        [self noteFailureForCallback:callback];
+        return NO;
+    }
+
+    [self clearFailureForCallback:callback];
+    self.lastErrorCode = nil;
+    self.lastErrorMessage = nil;
+    if (result != NULL) *result = resultValue;
+    return YES;
+#endif
+}
+
+- (NSUInteger)noteFailureForCallback:(NSString *)callback {
+    NSUInteger count = [self.callbackFailureCounts[callback] unsignedIntegerValue] + 1;
+    self.callbackFailureCounts[callback] = @(count);
+    self.consecutiveFailureCount = count;
+    if (count >= kA2PluginJSFailureThreshold) {
+        self.isCrashDisabled = YES;
+        [self logLine:[NSString stringWithFormat:
+                       @"已停用 %@：%@ 连续 %lu 次抛异常",
+                       self.pluginId, callback, (unsigned long)count]];
+    }
+    return count;
+}
+
+- (void)clearFailureForCallback:(NSString *)callback {
+    [self.callbackFailureCounts removeObjectForKey:callback ?: @""];
+    self.consecutiveFailureCount = 0;
+}
+
+#pragma mark - 能力桥
+
+#if A2_PLUGIN_HAS_JSCORE
+- (JSValue *)bridgeReplyForOperation:(JSValue *)operation
+                             payload:(JSValue *)payload
+                             context:(JSContext *)context {
+    NSString *op = operation.isString ? operation.toString : @"";
+    id payloadObject = nil;
+    @try {
+        payloadObject = payload.isUndefined || payload.isNull ? nil : [payload toObject];
+    } @catch (NSException *exception) {
+        payloadObject = nil;
+    }
+    NSDictionary *arguments = A2JSPayloadDictionary(payloadObject);
+
+    NSError *error = nil;
+    id value = [self valueForOperation:op arguments:arguments error:&error];
+    if (error != nil) {
+        NSDictionary *reply = @{
+            @"ok": @NO,
+            @"error": @{
+                @"code": A2JSErrorCode(error),
+                @"message": error.localizedDescription ?: @"插件 API 调用失败",
+            },
+        };
+        return [JSValue valueWithObject:reply inContext:context];
+    }
+    NSDictionary *reply = @{
+        @"ok": @YES,
+        @"value": value ?: NSNull.null,
+    };
+    return [JSValue valueWithObject:reply inContext:context];
+}
+
+- (nullable id)valueForOperation:(NSString *)operation
+                       arguments:(NSDictionary<NSString *, id> *)arguments
+                           error:(NSError **)error {
+    if ([operation isEqualToString:@"log"]) {
+        NSString *message = A2JSSafeString(arguments[@"message"]) ?: @"";
+        [self logLine:message];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"ui.toast"]) {
+        NSString *message = A2JSSafeString(arguments[@"message"]) ?: @"";
+        [self logLine:[NSString stringWithFormat:@"toast：%@", message]];
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"i18n.t"]) {
+        NSString *key = A2JSSafeString(arguments[@"key"]) ?: @"";
+        NSDictionary *params = A2JSPayloadDictionary(arguments[@"params"]);
+        return [self localizedStringForKey:key params:params];
+    }
+    if ([operation isEqualToString:@"storage.get"]) {
+        NSString *key = [self storageKeyFromArguments:arguments error:error];
+        if (!key) return nil;
+        [self loadStorageIfNeeded];
+        return self.storage[key] ?: NSNull.null;
+    }
+    if ([operation isEqualToString:@"storage.set"]) {
+        NSString *key = [self storageKeyFromArguments:arguments error:error];
+        if (!key) return nil;
+        return [self storeValue:arguments[@"value"] forKey:key error:error] ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"storage.remove"]) {
+        NSString *key = [self storageKeyFromArguments:arguments error:error];
+        if (!key) return nil;
+        return [self removeStorageValueForKey:key error:error] ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"storage.keys"]) {
+        [self loadStorageIfNeeded];
+        return [self.storage.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    }
+    if ([operation isEqualToString:@"crypto.digest"]) {
+        return [self digestString:arguments[@"algo"] data:arguments[@"data"] error:error];
+    }
+    if ([operation isEqualToString:@"crypto.randomBytes"]) {
+        return [self randomBytesWithCount:arguments[@"count"] error:error];
+    }
+    if ([operation isEqualToString:@"files.list"]) {
+        return [self listToken:A2JSSafeString(arguments[@"token"]) error:error];
+    }
+    if ([operation isEqualToString:@"files.stat"]) {
+        return [self statToken:A2JSSafeString(arguments[@"token"]) error:error];
+    }
+    if ([operation isEqualToString:@"files.read"]) {
+        return [self readToken:A2JSSafeString(arguments[@"token"])
+                      encoding:A2JSSafeString(arguments[@"encoding"]) ?: @"utf8"
+                         error:error];
+    }
+    if ([operation isEqualToString:@"files.remove"]) {
+        return [self removeToken:A2JSSafeString(arguments[@"token"]) error:error]
+                   ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"instance.list"]) {
+        return [self.dataProvider a2_instanceList] ?: @[];
+    }
+    if ([operation isEqualToString:@"instance.get"]) {
+        NSString *identifier = A2JSSafeString(arguments[@"id"]) ?: @"";
+        return [self.dataProvider a2_instanceWithId:identifier] ?: NSNull.null;
+    }
+    if ([operation isEqualToString:@"version.list"]) {
+        return [self.dataProvider a2_versionList] ?: @[];
+    }
+    if ([operation isEqualToString:@"version.current"]) {
+        return [self.dataProvider a2_currentVersion] ?: NSNull.null;
+    }
+    if ([operation isEqualToString:@"version.get"]) {
+        NSString *identifier = A2JSSafeString(arguments[@"id"]) ?: @"";
+        NSArray<NSDictionary<NSString *, id> *> *versions =
+            [self.dataProvider a2_versionList] ?: @[];
+        for (NSDictionary *item in versions) {
+            if ([item[@"id"] isEqual:identifier]) return item;
+        }
+        return NSNull.null;
+    }
+    if ([operation isEqualToString:@"launch.isGranted"]) {
+        NSString *permission = A2JSSafeString(arguments[@"id"]) ?: @"";
+        return @([self.grantedPermissions containsObject:permission]);
+    }
+    if ([operation isEqualToString:@"launch.state"]) {
+        NSArray *permissions =
+            [self.grantedPermissions.allObjects sortedArrayUsingSelector:@selector(compare:)];
+        return @{
+            @"permissions": permissions,
+            @"pending": @{
+                @"properties": @{},
+                @"jvmArgs": @[],
+                @"gameArgs": @[],
+                @"env": @{},
+            },
+        };
+    }
+
+    if (error) {
+        *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                           @"P3a 不提供 air2.%s：%@", operation.UTF8String,
+                           @"写操作 / 网络 / 页面模型留到后续里程碑");
+    }
+    return nil;
+}
+#endif
+
+#pragma mark - 只读数据 / 存储 / 文件
+
+- (NSString *)localizedStringForKey:(NSString *)key params:(NSDictionary *)params {
+    [self loadLocaleIfNeeded];
+    NSString *value = self.localeTable[key];
+    if (![value isKindOfClass:NSString.class]) return key ?: @"";
+    if (![params isKindOfClass:NSDictionary.class]) return value;
+    NSMutableString *result = [value mutableCopy];
+    for (NSString *name in params) {
+        id replacement = params[name];
+        NSString *text = [replacement isKindOfClass:NSString.class]
+            ? (NSString *)replacement : [replacement description];
+        [result replaceOccurrencesOfString:[NSString stringWithFormat:@"{%@}", name]
+                                withString:text ?: @""
+                                   options:0
+                                     range:NSMakeRange(0, result.length)];
+    }
+    return result;
+}
+
+- (void)loadLocaleIfNeeded {
+    if (self.localeLoaded) return;
+    self.localeLoaded = YES;
+    self.localeTable = @{};
+    NSDictionary<NSString *, NSString *> *locales = self.manifest.locales;
+    if (locales.count == 0) return;
+
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    NSString *preferred = NSLocale.preferredLanguages.firstObject;
+    if (preferred.length > 0) {
+        [candidates addObject:preferred];
+        NSArray *parts = [preferred componentsSeparatedByString:@"-"];
+        if (parts.count > 1) {
+            [candidates addObject:[parts[0] stringByAppendingFormat:@"-%@", parts[1]]];
+        }
+        if (parts.count > 0) [candidates addObject:parts[0]];
+    }
+    [candidates addObject:@"en"];
+    for (NSString *tag in locales) [candidates addObject:tag];
+
+    for (NSString *candidate in candidates) {
+        NSString *path = nil;
+        for (NSString *tag in locales) {
+            if ([tag caseInsensitiveCompare:candidate] == NSOrderedSame ||
+                [tag hasPrefix:[candidate stringByAppendingString:@"-"]]) {
+                path = locales[tag];
+                break;
+            }
+        }
+        if (path == nil) continue;
+        if (A2PluginInspectPackagePath(path, 255) != A2PluginPathVerdictOK) continue;
+        NSString *full = [self.rootDirectory stringByAppendingPathComponent:path];
+        NSData *data = [NSData dataWithContentsOfFile:full];
+        if (data.length == 0) continue;
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if ([json isKindOfClass:NSDictionary.class]) {
+            self.localeTable = (NSDictionary *)json;
+            return;
+        }
+    }
+}
+
+- (NSString *)storageFilePath {
+    return [[self.rootDirectory stringByAppendingPathComponent:@"data"]
+            stringByAppendingPathComponent:@"storage.json"];
+}
+
+- (void)loadStorageIfNeeded {
+    if (self.storageLoaded) return;
+    self.storageLoaded = YES;
+    self.storage = [NSMutableDictionary dictionary];
+    NSData *data = [NSData dataWithContentsOfFile:self.storageFilePath];
+    if (data.length == 0) return;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if ([json isKindOfClass:NSDictionary.class]) {
+        self.storage = [(NSDictionary *)json mutableCopy];
+    }
+}
+
+- (nullable NSString *)storageKeyFromArguments:(NSDictionary *)arguments error:(NSError **)error {
+    NSString *key = A2JSSafeString(arguments[@"key"]);
+    if (key.length == 0 || key.length > 256) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"storage 的 key 必须是 1～256 字符的字符串");
+        }
+        return nil;
+    }
+    return key;
+}
+
+- (BOOL)saveStorageWithError:(NSError **)error {
+    NSError *jsonError = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:self.storage
+                                                   options:NSJSONWritingSortedKeys
+                                                     error:&jsonError];
+    if (data == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"storage 值无法序列化：%@",
+                               jsonError.localizedDescription ?: @"未知原因");
+        }
+        return NO;
+    }
+    if (data.length > kA2PluginJSStorageTotalMaxBytes) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                               @"storage 总量 %lu 字节，超过 1 MB", (unsigned long)data.length);
+        }
+        return NO;
+    }
+    NSString *directory = [self.storageFilePath stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:NULL];
+    NSError *writeError = nil;
+    if (![data writeToFile:self.storageFilePath options:NSDataWritingAtomic error:&writeError]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"storage 写盘失败：%@",
+                               writeError.localizedDescription ?: @"未知原因");
+        }
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)storeValue:(id)value forKey:(NSString *)key error:(NSError **)error {
+    id safeValue = value ?: NSNull.null;
+    if (!A2JSIsJSONValue(safeValue)) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"storage 只接受 JSON 值");
+        }
+        return NO;
+    }
+    NSError *jsonError = nil;
+    NSData *valueData = [NSJSONSerialization dataWithJSONObject:safeValue
+                                                       options:NSJSONWritingFragmentsAllowed
+                                                         error:&jsonError];
+    if (valueData == nil || valueData.length > kA2PluginJSStorageKeyMaxBytes) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                               @"storage 单键超过 64 KB 或无法序列化");
+        }
+        return NO;
+    }
+    [self loadStorageIfNeeded];
+    NSMutableDictionary *candidate = [self.storage mutableCopy];
+    candidate[key] = safeValue;
+    self.storage = candidate;
+    if (![self saveStorageWithError:error]) {
+        self.storageLoaded = NO;
+        self.storage = nil;
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)removeStorageValueForKey:(NSString *)key error:(NSError **)error {
+    [self loadStorageIfNeeded];
+    NSMutableDictionary *candidate = [self.storage mutableCopy];
+    [candidate removeObjectForKey:key];
+    self.storage = candidate;
+    if (![self saveStorageWithError:error]) {
+        self.storageLoaded = NO;
+        self.storage = nil;
+        return NO;
+    }
+    return YES;
+}
+
+- (nullable NSString *)digestString:(id)algoValue data:(id)dataValue error:(NSError **)error {
+    NSString *algo = A2JSSafeString(algoValue) ?: @"sha256";
+    NSString *data = A2JSSafeString(dataValue) ?: @"";
+    NSData *bytes = [data dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    unsigned char digest[CC_SHA512_DIGEST_LENGTH];
+    CC_LONG length = 0;
+    if ([algo isEqualToString:@"sha1"]) {
+        CC_SHA1(bytes.bytes, (CC_LONG)bytes.length, digest);
+        length = CC_SHA1_DIGEST_LENGTH;
+    } else if ([algo isEqualToString:@"sha256"]) {
+        CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, digest);
+        length = CC_SHA256_DIGEST_LENGTH;
+    } else if ([algo isEqualToString:@"sha512"]) {
+        CC_SHA512(bytes.bytes, (CC_LONG)bytes.length, digest);
+        length = CC_SHA512_DIGEST_LENGTH;
+    } else {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"crypto.digest 只支持 sha1 / sha256 / sha512");
+        }
+        return nil;
+    }
+    NSMutableString *hex = [NSMutableString stringWithCapacity:length * 2];
+    for (CC_LONG i = 0; i < length; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+- (nullable NSString *)randomBytesWithCount:(id)countValue error:(NSError **)error {
+    NSInteger count = [countValue respondsToSelector:@selector(integerValue)]
+        ? [countValue integerValue] : -1;
+    if (count < 0 || count > 64) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"crypto.randomBytes 的 n 必须在 0～64 之间");
+        }
+        return nil;
+    }
+    if (count == 0) return @"";
+    uint8_t buffer[64];
+    if (SecRandomCopyBytes(kSecRandomDefault, (size_t)count, buffer) != errSecSuccess) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"crypto.randomBytes 取随机数失败");
+        }
+        return nil;
+    }
+    NSData *data = [NSData dataWithBytes:buffer length:(NSUInteger)count];
+    return [data base64EncodedStringWithOptions:0];
+}
+
+#pragma mark - 文件 token
+
+- (nullable NSString *)rootPathForToken:(NSString *)token
+                              readOnly:(BOOL *)readOnly
+                              relative:(NSString **)relative {
+    if (![token isKindOfClass:NSString.class] || token.length == 0) return nil;
+    if (![token hasPrefix:@"plugin:"]) return nil;
+    NSString *rest = [token substringFromIndex:@"plugin:".length];
+    NSArray<NSString *> *parts = [rest componentsSeparatedByString:@"/"];
+    if (parts.count == 0 || [parts[0] length] == 0) return nil;
+    NSString *kind = parts[0];
+    NSString *root = nil;
+    if ([kind isEqualToString:@"data"]) {
+        root = [self.rootDirectory stringByAppendingPathComponent:@"data"];
+    } else if ([kind isEqualToString:@"cache"]) {
+        root = [self.rootDirectory stringByAppendingPathComponent:@"cache"];
+    } else if ([kind isEqualToString:@"asset"]) {
+        root = [self.rootDirectory stringByAppendingPathComponent:@"assets"];
+        if (readOnly) *readOnly = YES;
+    } else if ([kind isEqualToString:@"tmp"]) {
+        root = [self.rootDirectory stringByAppendingPathComponent:@"tmp"];
+    } else {
+        return nil;
+    }
+    NSMutableArray<NSString *> *safeParts = [NSMutableArray array];
+    for (NSUInteger i = 1; i < parts.count; i++) {
+        NSString *part = parts[i];
+        if (part.length == 0) return nil;                // 空段 / 双斜杠
+        if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) return nil;
+        if ([part rangeOfCharacterFromSet:
+              [NSCharacterSet characterSetWithCharactersInString:@"\\"]].location != NSNotFound) {
+            return nil;
+        }
+        if ([part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+            return nil;
+        }
+        [safeParts addObject:part];
+    }
+    if (relative) *relative = [safeParts componentsJoinedByString:@"/"];
+    return root;
+}
+
+- (nullable NSString *)pathForToken:(NSString *)token
+                           readOnly:(BOOL *)readOnly
+                              error:(NSError **)error {
+    NSString *relative = nil;
+    BOOL isReadOnly = NO;
+    NSString *root = [self rootPathForToken:token readOnly:&isReadOnly relative:&relative];
+    if (root == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"无效的文件 token：%@", token ?: @"(nil)");
+        }
+        return nil;
+    }
+    NSString *standardRoot = [root stringByStandardizingPath];
+    NSString *candidate = relative.length > 0
+        ? [standardRoot stringByAppendingPathComponent:relative]
+        : standardRoot;
+    candidate = [candidate stringByStandardizingPath];
+    if (!([candidate isEqualToString:standardRoot] ||
+          [candidate hasPrefix:[standardRoot stringByAppendingString:@"/"]])) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"文件 token 跑出了插件目录");
+        }
+        return nil;
+    }
+    if (readOnly) *readOnly = isReadOnly;
+    return candidate;
+}
+
+- (NSDictionary *)metadataForPath:(NSString *)path
+                            token:(NSString *)token
+                         relative:(NSString *)relative {
+    NSDictionary<NSFileAttributeKey, id> *attributes =
+        [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+    if (attributes == nil) return nil;
+    BOOL isDirectory = [attributes[NSFileType] isEqual:NSFileTypeDirectory];
+    NSDate *mtime = attributes[NSFileModificationDate];
+    return @{
+        @"name": relative.lastPathComponent ?: @"",
+        @"token": token ?: @"",
+        @"size": @([attributes[NSFileSize] unsignedLongLongValue]),
+        @"isDir": @(isDirectory),
+        @"mtime": @(mtime ? mtime.timeIntervalSince1970 : 0),
+    };
+}
+
+- (nullable NSArray *)listToken:(NSString *)token error:(NSError **)error {
+    NSString *path = [self pathForToken:token readOnly:NULL error:error];
+    if (path == nil) return nil;
+    NSFileManager *manager = NSFileManager.defaultManager;
+    BOOL isDirectory = NO;
+    if (![manager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
+        return @[];
+    }
+    NSString *prefix = [token hasSuffix:@"/"] ? token : [token stringByAppendingString:@"/"];
+    NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath:path error:NULL] ?: @[];
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:names.count];
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *childPath = [path stringByAppendingPathComponent:name];
+        NSString *childToken = [prefix stringByAppendingString:name];
+        NSDictionary *meta = [self metadataForPath:childPath token:childToken relative:name];
+        if (meta) [result addObject:meta];
+    }
+    return result;
+}
+
+- (nullable NSDictionary *)statToken:(NSString *)token error:(NSError **)error {
+    NSString *relative = nil;
+    NSString *path = [self pathForToken:token readOnly:NULL error:error];
+    if (path == nil) return nil;
+    NSString *root = [self rootPathForToken:token readOnly:NULL relative:&relative];
+    (void)root;
+    return [self metadataForPath:path token:token relative:relative];
+}
+
+- (nullable NSString *)readToken:(NSString *)token
+                        encoding:(NSString *)encoding
+                           error:(NSError **)error {
+    BOOL readOnly = NO;
+    NSString *path = [self pathForToken:token readOnly:&readOnly error:error];
+    if (path == nil) return nil;
+    NSDictionary<NSFileAttributeKey, id> *attributes =
+        [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+    if (attributes == nil || [attributes[NSFileType] isEqual:NSFileTypeDirectory]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"读不到文件 token：%@", token ?: @"(nil)");
+        }
+        return nil;
+    }
+    unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
+    if (size > 8ULL * 1024ULL * 1024ULL) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                               @"文件 %llu 字节，超过单次读取 8 MB", size);
+        }
+        return nil;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"读不到文件 token：%@", token ?: @"(nil)");
+        }
+        return nil;
+    }
+    if ([encoding isEqualToString:@"base64"]) {
+        return [data base64EncodedStringWithOptions:0];
+    }
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (text == nil) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"文件不是 UTF-8，请用 base64 读取");
+        }
+        return nil;
+    }
+    return text;
+}
+
+- (BOOL)removeToken:(NSString *)token error:(NSError **)error {
+    BOOL readOnly = NO;
+    NSString *path = [self pathForToken:token readOnly:&readOnly error:error];
+    if (path == nil) return NO;
+    if (readOnly) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"plugin:asset 是只读的");
+        }
+        return NO;
+    }
+    NSError *removeError = nil;
+    if (![[NSFileManager defaultManager] removeItemAtPath:path error:&removeError]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                               @"删除文件失败：%@",
+                               removeError.localizedDescription ?: @"未知原因");
+        }
+        return NO;
+    }
+    return YES;
+}
+
+#pragma mark - 卸载
+
+- (void)unload {
+    if (self.isUnloaded) return;
+    if (self.isLoaded && !self.isCrashDisabled) {
+        NSError *unloadError = nil;
+        (void)[self invokeCallbackNamed:@"onUnload" arguments:@[] result:NULL error:&unloadError];
+        if (unloadError != nil) {
+            [self logLine:[NSString stringWithFormat:
+                           @"onUnload 未正常完成（%@）：%@",
+                           A2JSErrorCode(unloadError),
+                           unloadError.localizedDescription ?: @"未知原因"]];
+        }
+    }
+    self.isUnloaded = YES;
+    self.isLoaded = NO;
+    self.isBooted = NO;
+    self.pluginDefinition = nil;
+    self.context = nil;
+    [self logLine:[NSString stringWithFormat:@"已卸载 %@", self.pluginId]];
+}
+
+@end

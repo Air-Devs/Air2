@@ -39,6 +39,7 @@
 #import "A2LaunchOverlay.h"     // 启动遮罩：游戏异常退出时先收掉它（崩溃页要看得见）
 #import "A2LaunchAlertPresenter.h"   // 宿主查找的唯一实现（+topViewController）
 #import "A2VersionManager.h"    // A2Version.gameDirectory：crash-reports 落在实例目录下
+#import "A2PluginContributionHost.h"   // ★插件 Phase A★ 装配 registry/installer/贡献点表（不执行插件代码）
 
 #pragma mark - 游戏异常退出（崩溃遮罩）
 
@@ -269,6 +270,10 @@ didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id> *
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         [A2RendererImporter.shared reloadAll];
     });
+
+    // ★插件 Phase A（bootstrap）★：只读 registry、建贡献点表、装配安装器；
+    // 不建 JSCore、不执行 entry.js。首帧后的 Phase B 在 A2SceneDelegate 触发。
+    [A2PluginContributionHost assembleIfNeeded];
 
     [A2Log log:@"AppDelegate: didFinishLaunching 完成"];
 
