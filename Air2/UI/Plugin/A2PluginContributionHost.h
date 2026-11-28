@@ -64,6 +64,7 @@
 
 @class A2PluginInstaller;
 @class A2PluginRegistry;
+@class A2PluginSettingsStore;
 @class A2SettingsSection;
 
 NS_ASSUME_NONNULL_BEGIN
@@ -82,6 +83,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 安装器（已接上上面那个贡献点注册表）。插件管理页用它做安装 / 启停 / 卸载。
 + (A2PluginInstaller *)installer;
+
+/// `settings.section` 开关值的宿主存储（与注册表同一 Plugins 目录）。
++ (A2PluginSettingsStore *)settingsStore;
 
 /// 装配一次（幂等）：建三件套 + Phase A 建表（把「已装且已启用」的插件贡献接回注册表）。
 /// 启动早期由 `A2AppDelegate` 调一次；其余入口也会懒调，绝不会看到「装了一半」的状态。

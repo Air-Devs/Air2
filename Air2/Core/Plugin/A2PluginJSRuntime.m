@@ -354,6 +354,9 @@ static NSString *const kA2PluginJSBootstrap =
     "    remove: function (key) { invoke('storage.remove', { key: String(key) }); },\n"
     "    keys: function () { return invoke('storage.keys', null); }\n"
     "  });\n"
+    "  air2.settings = Object.freeze({\n"
+    "    get: function (key) { return invoke('settings.get', { key: String(key) }); }\n"
+    "  });\n"
     "  air2.crypto = Object.freeze({\n"
     "    digest: function (algo, data) { return invoke('crypto.digest', { algo: String(algo), data: String(data) }); },\n"
     "    randomBytes: function (count) { return invoke('crypto.randomBytes', { count: Number(count) }); }\n"
@@ -1515,6 +1518,20 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
         NSString *key = A2JSSafeString(arguments[@"key"]) ?: @"";
         NSDictionary *params = A2JSPayloadDictionary(arguments[@"params"]);
         return [self localizedStringForKey:key params:params];
+    }
+    if ([operation isEqualToString:@"settings.get"]) {
+        NSString *key = A2JSSafeString(arguments[@"key"]);
+        if (key.length == 0 || key.length > 128) {
+            if (error) {
+                *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                   @"settings.get 的 key 必须是 1～128 字符");
+            }
+            return nil;
+        }
+        A2PluginJSSettingsValueProvider provider = self.settingsValueProvider;
+        if (provider == nil) return NSNull.null;
+        id value = provider(self.pluginId, key);
+        return value ?: NSNull.null;
     }
     if ([operation isEqualToString:@"storage.get"]) {
         NSString *key = [self storageKeyFromArguments:arguments error:error];

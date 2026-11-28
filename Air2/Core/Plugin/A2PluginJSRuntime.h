@@ -116,6 +116,10 @@ typedef void (^A2PluginJSToastSink)(NSString *message);
 /// 在插件队列上同步调用；实现方不得反向调用该 runtime 的 JS 入口。
 typedef void (^A2PluginJSLaunchStateSink)(NSDictionary<NSString *, id> *state);
 
+/// `air2.settings.get(key)` 的只读数据源：宿主按 pluginId 隔离后返回该插件的
+/// `settings.section` 开关值（当前是 NSNumber 布尔），没有则返回 nil。
+typedef id _Nullable (^A2PluginJSSettingsValueProvider)(NSString *pluginId, NSString *key);
+
 /// 一个 JS 插件实例。
 @interface A2PluginJSRuntime : NSObject
 
@@ -163,6 +167,9 @@ typedef void (^A2PluginJSLaunchStateSink)(NSDictionary<NSString *, id> *state);
 /// 当前已通过校验、尚未被启动链消费的启动参数快照（只读副本）。
 /// 结构固定为 `{ schemaVersion, pluginId, properties, jvmArgs, gameArgs, env }`。
 @property (nonatomic, copy, readonly) NSDictionary<NSString *, id> *pendingLaunchState;
+
+/// `air2.settings.get` 的只读出口；必须在 load 之前设置。未设置时返回 null。
+@property (nonatomic, copy, nullable) A2PluginJSSettingsValueProvider settingsValueProvider;
 
 /// 建 JSContext、注入 air2.*、执行 entry.js 并校验 definePlugin。
 /// **只能在该实例的 queue 上调用**。失败时上下文被丢弃，不会留下半初始化实例。

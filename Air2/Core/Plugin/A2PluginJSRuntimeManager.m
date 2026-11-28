@@ -137,6 +137,7 @@
         runtime.logSink = self.logSink;
         runtime.toastSink = self.toastSink;
         runtime.launchStateSink = self.launchStateSink;
+        runtime.settingsValueProvider = self.settingsValueProvider;
         @synchronized(self) {
             self.runtimeMap[descriptor.pluginId] = runtime;
         }

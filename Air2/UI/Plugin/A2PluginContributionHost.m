@@ -36,6 +36,7 @@
 #import "A2Metrics.h"
 #import "A2PluginInstaller.h"
 #import "A2PluginRegistry.h"
+#import "A2PluginSettingsStore.h"
 #import "A2SettingsRow.h"
 #import "A2SettingsSection.h"
 #import "A2ThemeManager.h"
@@ -49,6 +50,7 @@ static NSString *const kA2PluginUILogPrefix = @"[A2-PLUGIN-UI]";
 static A2PluginRegistry *gA2PluginPackageRegistry = nil;
 static A2PluginContributionRegistry *gA2PluginContributionRegistry = nil;
 static A2PluginInstaller *gA2PluginInstaller = nil;
+static A2PluginSettingsStore *gA2PluginSettingsStore = nil;
 static dispatch_once_t gA2PluginAssemblyOnce;
 
 /// 某处插入点能画的 component（`PLUGIN-COMPAT.md` 2.3 的叶子组件按位置收敛）。
@@ -108,6 +110,14 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
         gA2PluginPackageRegistry = [[A2PluginRegistry alloc] initWithPluginsDirectory:nil];
         gA2PluginContributionRegistry = [A2PluginContributionRegistry new];
 
+        gA2PluginSettingsStore =
+            [[A2PluginSettingsStore alloc] initWithPluginsDirectory:gA2PluginPackageRegistry.pluginsDirectory];
+        NSError *settingsError = nil;
+        if (![gA2PluginSettingsStore loadWithError:&settingsError]) {
+            [A2Log log:@"[A2-PLUGIN-UI] settings.section 存储读取失败（按空表继续，原文件不覆写）：%@",
+             settingsError.localizedDescription ?: @"未知原因"];
+        }
+
         gA2PluginInstaller = [[A2PluginInstaller alloc] initWithRegistry:gA2PluginPackageRegistry];
         // ★P3a★ 从这一步起宿主有 JSCore 运行时（`A2PluginJSRuntimeHost`），
         // 安装器与贡献点校验的能力门必须同时抬到 P3a；否则会出现
@@ -119,6 +129,20 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
         // Phase A 建表：贡献点注册表是**运行时缓存**，进程重启后是空的；
         // 按磁盘上的 enabled 重建一次，「昨天启用的插件今天开机还在」才成立。
         (void)[gA2PluginInstaller attachContributionsForEnabledPlugins];
+
+        // 卸载插件的设置值只会在下一次 Phase A 被清掉；禁用不清，重新启用可以恢复。
+        NSError *registryError = nil;
+        if ([gA2PluginPackageRegistry loadWithError:&registryError]) {
+            NSMutableSet<NSString *> *installedIds = [NSMutableSet set];
+            for (A2PluginRegistryEntry *entry in [gA2PluginPackageRegistry allEntries]) {
+                if (entry.pluginId.length > 0) [installedIds addObject:entry.pluginId];
+            }
+            NSError *pruneError = nil;
+            if (![gA2PluginSettingsStore pruneToPluginIds:installedIds error:&pruneError]) {
+                [A2Log log:@"[A2-PLUGIN-UI] 清理已卸载插件的设置失败：%@",
+                 pruneError.localizedDescription ?: @"未知原因"];
+            }
+        }
     });
 }
 
@@ -135,6 +159,11 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
 + (A2PluginInstaller *)installer {
     [self assembleIfNeeded];
     return gA2PluginInstaller;
+}
+
++ (A2PluginSettingsStore *)settingsStore {
+    [self assembleIfNeeded];
+    return gA2PluginSettingsStore;
 }
 
 #pragma mark - 读
@@ -403,9 +432,25 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
     }
 
     if ([entry.component isEqualToString:@"switch.toggle"]) {
+        A2PluginSettingsStore *store = [A2PluginContributionHost settingsStore];
         row.accessory = A2SettingsRowAccessorySwitch;
-        row.subtitle = @"P2 阶段只渲染声明：开关要等 P3 运行时才会生效";
-        row.enabled = NO;      // 装一个点了没反应、也不落盘的开关等于骗人（石山：不留死行）
+        row.enabled = YES;
+        row.on = [store boolForPluginId:entry.pluginId key:entry.identifier defaultValue:NO];
+        row.subtitle = @"开关值由宿主保存；插件可通过 air2.settings.get 读取";
+        __weak A2SettingsRow *weakRow = row;
+        NSString *pluginId = [entry.pluginId copy] ?: @"";
+        NSString *settingKey = [entry.identifier copy] ?: @"";
+        row.onToggle = ^(BOOL isOn) {
+            NSError *writeError = nil;
+            if (![store applyBoolValue:isOn forPluginId:pluginId key:settingKey error:&writeError]) {
+                [A2Log log:@"[A2-PLUGIN-UI] 保存设置失败 plugin=%@ key=%@：%@",
+                 pluginId, settingKey, writeError.localizedDescription ?: @"未知原因"];
+                weakRow.on = !isOn;
+                return;
+            }
+            [A2Log criterion:@"[A2-PLUGIN-UI] settings.section 已保存 plugin=%@ key=%@ value=%@",
+             pluginId, settingKey, isOn ? @"on" : @"off"];
+        };
     } else if ([entry.component isEqualToString:@"text.caption"]) {
         row.accessory = A2SettingsRowAccessoryNone;
     } else {

@@ -142,6 +142,7 @@ Object.keys(air2)              // ["host","log","i18n","storage","crypto","paths
 | `air2.log` | 无 | P3a | `debug/info/warn/error`，统一加 `[PLUGIN:<id>]` 前缀 |
 | `air2.i18n` | 无 | P3a | `t(key, params)`，按 `locales/` 回退 |
 | `air2.storage` | 无 | P3a | 插件私有键值存储，单键 ≤ 64 KB，总量 ≤ 1 MB |
+| `air2.settings` | 无 | P3b | 只读读取用户在 `settings.section` 里保存的开关值（按插件隔离） |
 | `air2.paths` | 基础 token 无；游戏 token 见 `PLUGIN-COMPAT.md` 3.2 | P3a | 不透明 token，不暴露绝对路径 |
 | `air2.ui` | 基础交互无；slot / 页面需 `ui.contribute` / `ui.override` | P2（声明）/ P3a（调用）/ P3b（页面） | slot 注册、主题 token、确认框、密码输入、页面导航 |
 | `air2.version` | `version.decorate` / `version.patch` | P2 / P3a | 版本元数据与补丁；无权限时整个对象不存在 |
@@ -216,6 +217,20 @@ Object.keys(air2)              // ["host","log","i18n","storage","crypto","paths
 
 > `ui.promptSecret` 的返回值会进入插件内存。它适合「用户愿意交给插件的 API Key」，
 > **不适合**账号密码 —— 宿主不会把账号密码交给插件，插件也不应该索取。
+
+### 4.4.1 `air2.settings` 的方法（P3b）
+
+`settings.section` 里的 `switch.toggle` 由**宿主**保存（`Plugins/plugin-settings.json`），
+插件只能只读读取：
+
+```js
+air2.settings.get("debug")   // => true / false / null（key 未保存过）
+```
+
+- 主键是 `(pluginId, key)`，按插件隔离；插件拿不到别的插件值。
+- 只接受 1～128 字符的小写标识符；单插件最多 64 个键；整表 ≤ 64 KB。
+- 禁用插件时设置分区从界面消失；值保留，重新启用后可继续读取。卸载后 Phase A 清理。
+- 写入只发生在设置页开关，插件 API 里**没有** `settings.set`。
 
 ### 4.5 `air2.files` 的方法
 

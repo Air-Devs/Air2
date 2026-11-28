@@ -31,6 +31,7 @@
 #import "A2PluginContributionHost.h"
 #import "A2PluginInstaller.h"
 #import "A2PluginRegistry.h"
+#import "A2PluginSettingsStore.h"
 #import "A2Toast.h"
 #import "A2VersionManager.h"
 
@@ -245,6 +246,9 @@ static UIViewController *A2PluginJSTopViewController(void) {
             [A2Log log:@"[A2-PLUGIN-JS] 启动参数暂存已更新：plugin=%@ properties=%lu jvm=%lu game=%lu（等待启动链接线）",
              state[@"pluginId"] ?: @"", (unsigned long)properties.count,
              (unsigned long)jvmArgs.count, (unsigned long)gameArgs.count];
+        };
+        manager.settingsValueProvider = ^id(NSString *pluginId, NSString *key) {
+            return [[A2PluginContributionHost settingsStore] valueForPluginId:pluginId key:key];
         };
     });
     return manager;

@@ -74,6 +74,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// 必须在 `startAfterFirstFrame` 之前设置。
 @property (nonatomic, copy, nullable) A2PluginJSToastSink toastSink;
 @property (nonatomic, copy, nullable) A2PluginJSLaunchStateSink launchStateSink;
+@property (nonatomic, copy, nullable) A2PluginJSSettingsValueProvider settingsValueProvider;
 
 /// 首帧之后调用一次：建上下文、按权限注入 air2.*、投递 onLoad/onBoot。
 /// **不阻塞主线程**：真正的载入在每个插件自己的串行队列上执行。

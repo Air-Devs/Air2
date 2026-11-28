@@ -75,6 +75,8 @@ PAGE_RESOURCE_SRC = os.path.join(PLUGIN_DIR, "A2PluginPageResource.m")
 # ★P3b★ JSCore 运行时（真中断 / 能力注入 / 生命周期 / 写 API / 预算）。
 JS_RUNTIME_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntime.m")
 JS_RUNTIME_MANAGER_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntimeManager.m")
+# ★P3b 贡献点补齐★ settings.section 开关值的宿主持久化（不写插件包目录）。
+SETTINGS_STORE_SRC = os.path.join(PLUGIN_DIR, "A2PluginSettingsStore.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -111,6 +113,14 @@ TARGETS = [
         "name": "plugin_page_tests",
         "test": os.path.join(HERE, "plugin_page_tests.m"),
         "sources": [MANIFEST_SRC, REGISTRY_SRC, NETWORK_POLICY_SRC, PAGE_RESOURCE_SRC, LOG_SRC],
+        "libraries": [],
+    },
+    {
+        # P3b 贡献点补齐：settings.section 开关值持久化。
+        # 独立于贡献点用例：存储坏了不应该把 slot 校验一起拖红。
+        "name": "plugin_settings_tests",
+        "test": os.path.join(HERE, "plugin_settings_tests.m"),
+        "sources": [SETTINGS_STORE_SRC, REGISTRY_SRC, MANIFEST_SRC],
         "libraries": [],
     },
     {

@@ -329,8 +329,13 @@
     写入进入 `pendingLaunchState` 并通过 `launchStateSink` 通知宿主；启动链消费接线
     （`A2LaunchSession`）不在本分支改动范围。
   - `air2.ui.toast` 改为真实宿主导出：≤ 512 字节，主线程投递到当前最上层控制器。
-  - 单测 `plugin_runtime_tests`：134 PASS / 0 FAIL（含死循环、entry 死循环、超时后恢复、
-    Manager 多插件隔离、权限拒绝、上限、禁止项、toast）。全量 `tests/Plugin`：
-    702 PASS / 2 FAIL，2 条为 `plugin_contribution_tests` 预存在的 token 排序 / 归属失败。
+  - **`settings.section` 从「只画禁用开关」补成可用**：开关值写入
+    `Plugins/plugin-settings.json`（宿主所有，不进插件目录），按 `(pluginId, id)` 隔离、
+    单插件 64 键、整表 64 KB、原子写、损坏不覆写；`switch.toggle` 可点且持久化；
+    插件通过 `air2.settings.get(key)` 只读读取。禁用插件时分区随贡献点消失，重新启用恢复。
+  - 单测 `plugin_runtime_tests`：139 PASS / 0 FAIL；`plugin_settings_tests`：
+    35 PASS / 0 FAIL（含死循环、entry 死循环、超时后恢复、Manager 隔离、权限拒绝、
+    上限、禁止项、toast、设置读取）。全量 `tests/Plugin`：
+    742 PASS / 2 FAIL，2 条为 `plugin_contribution_tests` 预存在的 token 排序 / 归属失败。
 - [x] 插件内置 HTML 页面 + 网络总开关（Step 8，2026-11-28 落地；真机页面交互仍待验收）。
 - [ ] iPhone 单列策略（当前窄屏按列宽公式算 2 列，不是强制 1 列）。

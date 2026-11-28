@@ -140,10 +140,29 @@ static BOOL LogContains(NSString *needle) {
     return NO;
 }
 
+/// 在 runtime.queue 上执行并等结果，**同时泵主线程 RunLoop**。
+/// JSCore 的执行时限看门狗依赖主 RunLoop 的 timer；单测若用 dispatch_sync 把主线程
+/// 完全堵死，偶尔会拖到 ~20s（真机主 RunLoop 一直在跑，不会遇到）。这里保持
+/// 「JS 永不进主线程」的边界，只让主线程在等待期间继续跑 RunLoop。
+static void RunOnRuntimeQueue(dispatch_queue_t queue, dispatch_block_t block) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(queue, ^{
+        @try {
+            block();
+        } @finally {
+            dispatch_semaphore_signal(done);
+        }
+    });
+    while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+
 static BOOL LoadRuntime(A2PluginJSRuntime *runtime, NSError **error) {
     __block BOOL loaded = NO;
     __block NSError *inner = nil;
-    dispatch_sync(runtime.queue, ^{
+    RunOnRuntimeQueue(runtime.queue, ^{
         loaded = [runtime loadWithError:&inner];
     });
     if (error) *error = inner;
@@ -155,7 +174,7 @@ static BOOL BootRuntime(A2PluginJSRuntime *runtime, NSError **error) {
     __block NSError *inner = nil;
     NSDictionary *info = @{ @"bootId": @"test-boot", @"gameDirToken": NSNull.null,
                             @"versionId": @"1.20.1" };
-    dispatch_sync(runtime.queue, ^{
+    RunOnRuntimeQueue(runtime.queue, ^{
         booted = [runtime bootWithInfo:info error:&inner];
     });
     if (error) *error = inner;
@@ -165,7 +184,7 @@ static BOOL BootRuntime(A2PluginJSRuntime *runtime, NSError **error) {
 static id RenderRuntime(A2PluginJSRuntime *runtime, NSError **error) {
     __block id result = nil;
     __block NSError *inner = nil;
-    dispatch_sync(runtime.queue, ^{
+    RunOnRuntimeQueue(runtime.queue, ^{
         result = [runtime renderPage:@"test" state:@{} error:&inner];
     });
     if (error) *error = inner;
@@ -183,7 +202,8 @@ static NSDictionary *RenderJSON(A2PluginJSRuntime *runtime, NSError **error) {
 static BOOL WaitUntil(BOOL (^condition)(void), NSTimeInterval timeout) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
     while (!condition() && deadline.timeIntervalSinceNow > 0) {
-        [NSThread sleepForTimeInterval:0.01];
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     }
     return condition();
 }
@@ -743,6 +763,40 @@ static void testToastSink(void) {
     ok([toast isEqualToString:@"你好 插件"], @"toastSink 收到归一化后的文案");
 }
 
+static void testSettingsProvider(void) {
+    printf("\n--- air2.settings.get 读宿主保存的 settings.section 开关 ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *script =
+        @"definePlugin({\n"
+        @"  render: function () {\n"
+        @"    return JSON.stringify({\n"
+        @"      debug: air2.settings.get('debug'),\n"
+        @"      missing: air2.settings.get('missing'),\n"
+        @"      bad: (function () { try { air2.settings.get(''); return 'ok'; }\n"
+        @"                           catch (e) { return e.code; } })()\n"
+        @"    });\n"
+        @"  }\n"
+        @"});\n";
+    A2PluginJSRuntime *runtime = MakeRuntime(script, @[], [NSSet set], nil, NULL);
+    __block NSString *seenPluginId = nil;
+    runtime.settingsValueProvider = ^id(NSString *pluginId, NSString *key) {
+        seenPluginId = [pluginId copy];
+        if ([key isEqualToString:@"debug"]) return @YES;
+        return nil;
+    };
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"settings 插件载入");
+    NSDictionary *json = RenderJSON(runtime, &error);
+    ok([json[@"debug"] boolValue], @"settings.get 读到宿主保存的 true");
+    ok(json[@"missing"] == NSNull.null || [json[@"missing"] isEqual:NSNull.null],
+       @"未保存过的键返回 null");
+    ok([json[@"bad"] isEqualToString:@"E_INVALID_ARG"], @"空 key ⇒ E_INVALID_ARG");
+    ok([seenPluginId isEqualToString:@"top.example.runtime"], @"provider 收到本插件 id（不能跨插件读）");
+}
+
 #pragma mark - ⑥ Phase B 调度
 
 static void testManagerPhaseB(void) {
@@ -912,6 +966,7 @@ int main(void) {
         testTrueInterruptAndRecovery();
         testWriteAPIs();
         testToastSink();
+        testSettingsProvider();
         testManagerPhaseB();
         testBaseSurfaces();
         printf("\n结果：PASS=%d FAIL=%d\n", gPass, gFail);
