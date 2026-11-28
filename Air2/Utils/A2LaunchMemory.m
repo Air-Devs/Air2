@@ -10,7 +10,7 @@
 #import "A2LaunchMemory.h"
 
 const NSInteger A2LaunchMemoryMinXmxMB = 256;
-const NSInteger A2LaunchMemoryMaxXmxMB = 4096;
+const NSInteger A2LaunchMemoryMaxXmxMB = 6144;   // 大内存设备（12GB + entitlement）放宽到 6G
 const NSInteger A2LaunchMemoryNativeReserveMB = 1200;
 const double A2LaunchMemoryPhysicalRatio = 0.6;
 const NSInteger A2LaunchMemoryDefaultXmxMB = 1024;

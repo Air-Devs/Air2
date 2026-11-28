@@ -34,6 +34,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// 自研启动链是否启用（真值来源见 Natives a2_launch.h；默认关）。
 + (BOOL)runtimeChainEnabled;
 
+/// 本次进程是否已经创建过 JVM。
+/// ★进程内 JVM 只能建一次★：为 YES 时再启动游戏前必须重启启动器
+/// （调用方见 Air2/App/A2LauncherRelaunch）。
++ (BOOL)jvmAlreadyCreated;
+
 /// 启动当前选中版本。回调在主线程。
 /// 未启用 / 无版本 / 计划产出失败时以 `started = NO` 回调并给出原因。
 + (void)startCurrentVersionWithCompletion:(void (^)(A2LaunchSessionResult *result))completion;

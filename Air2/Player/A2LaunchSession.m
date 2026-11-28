@@ -7,6 +7,7 @@
 //  编排实现。★所有取值都在本层解析完，交给 Natives 的只有「已解析参数」★。
 //
 
+#include <dlfcn.h>
 #import "A2LaunchSession.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>   // 启动失败界面（UIAlertController / UIWindowScene）
@@ -36,6 +37,8 @@
 #import "A2JITEnvironment.h"
 #import "A2LegacyJITGate.h"            // Natives/Support —— JIT 闸门的唯一实现（判据→申请→等待）
 #import "a2_gl2_shim.h"             // Natives/Renderer —— ★[A2-GL2] 自研固定管线档位判据（默认关）★
+#import "A2AnalogInput.h"           // Natives/Input —— 无极摇杆共享区（Java agent 读同一份）
+#import "a2_launch.h"               // Natives/Context —— 进程内 JVM 是否已建（重启判据）
 #import "A2LegacyAssetsMapper.h"    // Core/Version —— 远古资源映射（virtual / map_to_resources）
 #import "A2ModScanner.h"            // Core/Addons —— ★[A2-SFPEW] 兼容层的 FPE 模组检测（读 mods 目录的 mod id）★
 #import "A2LocalMod.h"              // Core/Addons —— 同上（modID / isEnabled）
@@ -52,6 +55,50 @@
 @property (nonatomic, copy, readwrite) NSString *message;
 
 @end
+
+
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+//  ★2026-11-14 帧率解锁（对齐老 Air：tree510/PojavLauncher.java:69-146）★
+//   MC 的 options.txt 是 `key:value` 格式（不是 key=value）。
+//   写：enableVsync:false / maxFps:260 / maxFramerate:260 / framerateLimit:260
+//       inactivityFpsLimit:minimized
+//   依据：maxFps 有效范围 10..260，写 0 会被忽略；>=260 才当"无限制"；
+//        1.21.8+ 的 inactivityFpsLimit 默认 afk，不操作即降到 30。
+//   调用点：与 pauseOnLostFocus 同一处（启动前写 options.txt）。
+// ---------------------------------------------------------------------------
+static void A2ApplyFramerateUnlockAtPath(NSString *optPath)
+{
+    if (optPath.length == 0) return;
+    NSMutableString *txt = nil;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:optPath]) {
+        txt = [NSMutableString stringWithContentsOfFile:optPath encoding:NSUTF8StringEncoding error:NULL];
+    }
+    if (txt == nil) txt = [NSMutableString string];
+
+    NSArray<NSString *> *keys = @[@"enableVsync", @"maxFps", @"maxFramerate", @"framerateLimit", @"inactivityFpsLimit"];
+    NSArray<NSString *> *vals = @[@"false", @"260", @"260", @"260", @"minimized"];
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSString *key = keys[i];
+        NSString *line = [NSString stringWithFormat:@"%@:%@", key, vals[i]];
+        NSString *pattern = [NSString stringWithFormat:@"(?m)^%@:.*$", key];
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+        NSRange all = NSMakeRange(0, txt.length);
+        if ([re numberOfMatchesInString:txt options:0 range:all] > 0) {
+            [re replaceMatchesInString:txt options:0 range:all withTemplate:line];
+        } else {
+            if (txt.length > 0 && ![txt hasSuffix:@"\n"]) [txt appendString:@"\n"];
+            [txt appendFormat:@"%@\n", line];
+        }
+    }
+    NSError *err = nil;
+    if ([txt writeToFile:optPath atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+        [A2Log criterion:@"[A2-FPS] 帧率解锁已写入：enableVsync:false maxFps/maxFramerate/framerateLimit:260 inactivityFpsLimit:minimized（%@）", optPath];
+    } else {
+        [A2Log log:@"[A2-FPS] 写 options.txt 失败（不阻断启动）：%@", err.localizedDescription];
+    }
+}
 
 @implementation A2LaunchSessionResult
 
@@ -242,7 +289,12 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     //   其余版本仍沿用「取最大 3.x」的旧口径。
     NSInteger wantedVer = 0;
     if (mcMajor >= 26) {
-        wantedVer = (mcMinor >= 3) ? 343 : 341;
+        // ★26.3 iOS 的已验证栈是 LWJGL 3.4.1（合并 jar 自带 512 个 SDL 类）★
+        //   包内 `liblwjgl.dylib` 只有 3.4.1 一套（325,888 B）。3.4.3 的 core jar
+        //   在 MemoryUtil.<clinit> 调 `ngetPageSize()`，3.4.1 native 没有这个 JNI，
+        //   26.3 会在 NativeLibrariesBootstrap 直接 UnsatisfiedLinkError 闪退。
+        //   26.2 / 26.3 都走 341；26.4+ 才保留 343 入口（等 3.4.3 iOS native 落地）。
+        wantedVer = (mcMinor >= 4) ? 343 : 341;
     } else if (mcMajor == 1 && mcMinor >= 21) {
         wantedVer = 341;
     } else if (mcMajor == 1 && mcMinor >= 13) {
@@ -296,6 +348,10 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
 
 + (BOOL)runtimeChainEnabled {
     return [A2LaunchRunner runtimeChainEnabled];
+}
+
++ (BOOL)jvmAlreadyCreated {
+    return a2_launch_jvm_created() != 0;
 }
 
 + (void)startCurrentVersionWithCompletion:(void (^)(A2LaunchSessionResult *))completion {
@@ -395,7 +451,15 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         //   这里在主线程给一条明确提示（不阻断流程，拿到 JIT 后照常继续）。
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController *top = [A2LaunchAlertPresenter topViewController];
-            [A2Toast show:@"正在等待 JIT：请保持 StikDebug 在前台并完成授权，之后会自动继续"
+            // ★提示文案按 JIT 来源分两种★
+            //   内建 StikJIT：不需要用户去别的 App 操作，说"内建引擎正在开"即可；
+            //   外部工具：才提示保持 StikDebug 在前台完成授权。
+            NSString *jitPref = [NSUserDefaults.standardUserDefaults stringForKey:@"a2jit.preferredSource"];
+            BOOL builtinJIT = [jitPref isEqualToString:@"builtin"];
+            NSString *hint = builtinJIT
+                ? @"正在等待 JIT：内建引擎正在开启，完成后会自动继续"
+                : @"正在等待 JIT：请保持 StikDebug 在前台并完成授权，之后会自动继续";
+            [A2Toast show:hint
                     inView:top.view ?: UIApplication.sharedApplication.keyWindow];
         });
         sWaitingForJIT = YES;
@@ -459,6 +523,31 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     // ★按版本挑 LWJGL 目录★（原来恒定取第一个，多套并pack 时会错配）
     NSInteger a2McMajor = 0, a2McMinor = 0;
     [A2LegacyProfile parseNumericVersionID:version.name major:&a2McMajor minor:&a2McMinor];
+
+    // ★[A2-GL2] 固定管线层：1.13–1.16 仍大量使用客户端顶点数组/立即模式★
+    //   判据：实例显式开关优先；未设置时 1.16 及以下默认开（1.12 及以下原本就开）。
+    //   为什么必须有：MG 的 glVertexPointer/glEnableClientState 是空桩，
+    //   MC 的最终 blitToScreen 走 Tesselator 客户端数组 ⇒ 默认 FBO 恒黑。
+    //   只设环境变量，不改 libname；GL2 层通过 JNI 抢占 org.lwjgl.opengl.GL11。
+    // 1.16.5 明确不走固定管线：只允许 1.12 及以下（且尊重实例关闭）。
+    BOOL a2GL2Eligible = (a2McMajor == 1 && a2McMinor > 0 && a2McMinor <= 12);
+    BOOL a2WantGL2 = a2GL2Eligible &&
+        (!version.isolation.gl2FixedPipelineSet || version.isolation.gl2FixedPipeline);
+    NSString *a2GL2Source = !a2GL2Eligible
+        ? @"1.16 专用 FBO 上屏（GL2 关闭）"
+        : (version.isolation.gl2FixedPipelineSet
+            ? @"实例设置"
+            : @"1.12 及以下自动");
+    if (a2WantGL2) {
+        setenv("A2_GL2_SHIM", "1", 1);
+        [A2Log criterion:@"[A2-GL2] 固定管线层=开（MC %ld.%ld，来源=%@）",
+         (long)a2McMajor, (long)a2McMinor, a2GL2Source];
+    } else {
+        unsetenv("A2_GL2_SHIM");
+        [A2Log criterion:@"[A2-GL2] 固定管线层=关（MC %ld.%ld，来源=%@）",
+         (long)a2McMajor, (long)a2McMinor, a2GL2Source];
+    }
+
     NSString *libsRoot = [bundle stringByAppendingPathComponent:@"libs"];
     NSString *lwjglDir = A2LaunchPickLWJGLDir(libsRoot, a2McMajor, a2McMinor);
     if (lwjglDir.length == 0) {
@@ -681,6 +770,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 [A2Log log:@"[A2-OPTIONS] 写 options.txt 失败（不阻断启动）：%@", wErr.localizedDescription];
             }
         }
+        A2ApplyFramerateUnlockAtPath(optPath);   // ★帧率解锁★（与上面同一个文件）
     }
 
     if (![NSFileManager.defaultManager fileExistsAtPath:entryJar]) {
@@ -809,26 +899,51 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     //   allocation = 物理内存 × 0.5；否则 × 0.25。available-预留 那条只在"抬不了
     //   jetsam 顶"的情况下当安全网用。我们之前只用了 available-1200，entitlement 白给。
     {
-        extern CFTypeRef SecTaskCopyValueForEntitlement(void *task, CFStringRef entitlement, CFTypeRef *error);
-        extern void *SecTaskCreateFromSelf(CFAllocatorRef allocator);
-        BOOL entitled = NO;
-        void *task = SecTaskCreateFromSelf(NULL);
-        if (task != NULL) {
-            CFTypeRef v = SecTaskCopyValueForEntitlement(task,
-                CFSTR("com.apple.developer.kernel.increased-memory-limit"), NULL);
-            entitled = (v != NULL);
-            if (v) CFRelease(v);
-            CFRelease(task);
+        // ★2026-11-08 真机修正★ 用 csops blob 读「本进程真实持有的 entitlement」。
+        //   SecTaskCreateFromSelf 那条路在未显式链接 Security 时静默失败 —— 用户 profile 里
+        //   明明有 com.apple.developer.kernel.increased-memory-limit=1，日志却是 NO。
+        // ★2026-11-13 对齐老 Air（tree510/LauncherPreferences.m:70-90）★
+        //   它认两条抬升路径：越狱的 private.memorystatus + profile 签名的 increased-memory-limit。
+        BOOL entitled = a2_process_has_entitlement("com.apple.private.memorystatus")
+                     || a2_process_has_entitlement("com.apple.developer.kernel.increased-memory-limit");
+        // ★2026-11-13 真机兜底★ csops blob 里读不到（SideStore 重签常见），
+        //   但内嵌描述文件里确实带着该能力时，按「已授权」处理 —— 否则大内存手机永远只有 2161MB。
+        if (!entitled) {
+            NSString *provPath = [NSBundle.mainBundle.bundlePath
+                                  stringByAppendingPathComponent:@"embedded.mobileprovision"];
+            NSData *prov = [NSData dataWithContentsOfFile:provPath];
+            NSData *needle = [@"com.apple.developer.kernel.increased-memory-limit"
+                              dataUsingEncoding:NSUTF8StringEncoding];
+            if (prov.length > 0 && needle.length > 0 &&
+                [prov rangeOfData:needle options:0 range:NSMakeRange(0, prov.length)].location != NSNotFound) {
+                entitled = YES;
+                [A2Log criterion:@"[MEM] csops 无该 entitlement，但内嵌 profile 含 increased-memory-limit ⇒ 按已授权处理"];
+            }
         }
         if (entitled && memProbe.physicalMB > 0) {
+            // 老 Air 口径：物理 × 0.50（未授权时它会用 0.25；我们未授权分支仍走 available-预留）
             NSInteger byRatio = (NSInteger)(memProbe.physicalMB * 0.50);
             NSInteger availCeil = ceilingMB;
-            ceilingMB = MAX(byRatio, availCeil > 0 ? availCeil : byRatio);
+            // ★安全钳制★ 老 Air 的做法是"只在超过安全堆顶时向下钳"：
+            //   这里保留 available-预留 作为上限，绝不因为 ratio 大就把 jetsam 顶架空。
+            // ★2026-11-13 真机教训★ Xmx 绝不可超过「当前可用内存」：
+            //   把 5861MB 硬塞进去会直接 Native malloc 失败（hs_err: failed to allocate 2MB），
+            //   随后 Metal submit 5s 超时。entitlement 抬高的是 jetsam 上限，不是可用内存。
+            NSInteger safeCap = (memProbe.physicalMB > 0) ? (NSInteger)(memProbe.physicalMB * 0.60) : byRatio;
+            NSInteger availCap = (availCeil > 0) ? availCeil : byRatio;   // available - 预留
+            ceilingMB = MIN(byRatio, MIN(safeCap, availCap));
             [A2Log criterion:@"[MEM] increased-memory-limit=YES ⇒ 自动内存取物理×0.50 = %ldMB（available 口径 %ldMB；物理 %ldMB）",
              (long)byRatio, (long)availCeil, (long)memProbe.physicalMB];
         } else {
-            [A2Log criterion:@"[MEM] increased-memory-limit=NO ⇒ 维持 available-预留 = %ldMB（老 Air 未提额分支同口径）",
-             (long)ceilingMB];
+            [A2Log criterion:@"[MEM] increased-memory-limit=NO ⇒ 维持 available-预留 = %ldMB", (long)ceilingMB];
+        }
+        // ★A/B 覆盖★ 对齐老 Air 的 AMETHYST_MEM_MB：偏好键 A2MemMB / 环境 A2MEM_MB 直接指定 -Xmx
+        NSInteger forced = [[NSUserDefaults.standardUserDefaults objectForKey:@"A2MemMB"] integerValue];
+        const char *envMem = getenv("A2MEM_MB");
+        if (envMem != NULL && envMem[0] != 0) forced = atoi(envMem);
+        if (forced > 0) {
+            [A2Log criterion:@"[MEM] 手动覆盖：ceiling %ldMB → %ldMB", (long)ceilingMB, (long)forced];
+            ceilingMB = forced;
         }
     }
     NSInteger jreMajor = [A2JavaRuntimeCatalog majorVersionForDirectoryName:jreDir];
@@ -951,6 +1066,16 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
 
         // ⑦ metallum 类集覆盖（保持「只告警」口径：没有类集 ≠ 一定崩，但会无内容可注入）
         if ([renderer.identifier.lowercaseString containsString:@"metallum"]) {
+            // ★手写 MSL 后处理（Bloom + ACES）★ 只在 metallum 真 Metal 路线生效。
+            // 默认 1.0（本实验版直接开，便于真机看效果）；偏好键 A2PostFX 可覆盖，
+            // 设成 "0" 即关闭。metallum 侧读环境变量 A2_POSTFX。
+            NSString *pfx = [NSUserDefaults.standardUserDefaults stringForKey:@"A2PostFX"];
+            if (pfx.length == 0) pfx = @"1.0";
+            setenv("A2_POSTFX", pfx.UTF8String, 1);
+            NSString *vig = [NSUserDefaults.standardUserDefaults stringForKey:@"A2PostFXVignette"];
+            if (vig.length > 0) setenv("A2_POSTFX_VIGNETTE", vig.UTF8String, 1);
+            [A2Log criterion:@"[A2-POSTFX] A2_POSTFX=%s（metallum 后处理：Bloom+ACES）", pfx.UTF8String];
+
             BOOL agentSupports = (a2McMajor >= 26) ||
                                  (a2McMajor == 1 && a2McMinor == 21 && [version.name hasPrefix:@"1.21.11"]);
             if (!agentSupports) {
@@ -979,6 +1104,18 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                                            javaMajorVersion:jreMajor] mutableCopy];
     // 远古轨道额外参数（Xms / CodeCache 预算）：紧跟在计划的 VM 选项之后，
     // 不覆盖、不重排 —— 计划那组仍是唯一产处。
+    // ★[A2-GL2] Java agent 侧开关★：native 的 A2_GL2_SHIM 只让 JNI 入口生效；
+    //   A2IosCompatAgent 的 GL11/GL11C 改写还认 -Da2.gl2.shim=1 ⇒ 两条都下发。
+    if (a2WantGL2) {
+        [jvmOptions addObject:@"-Da2.gl2.shim=1"];
+    }
+    // ★[A2-FBO] 1.16.5 + MobileGlues：专用 FBO 上屏（不走固定管线）★
+    //   Java agent 只替换 Framebuffer.blitToScreen；native 用 GLSL/VBO 采样主 FBO 颜色纹理。
+    if (a2McMajor == 1 && a2McMinor == 16 &&
+        [renderer.identifier containsString:@"mobileglues"]) {
+        [jvmOptions addObject:@"-Da2.fbo.blit=1"];
+        [A2Log criterion:@"[A2-FBO] 1.16.5 + MobileGlues ⇒ 专用 FBO 上屏已下发（-Da2.fbo.blit=1）"];
+    }
     if (legacyProfile != nil) {
         [jvmOptions addObjectsFromArray:[legacyProfile jvmCompatOptions]];
     }
@@ -1073,10 +1210,113 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             }
         }
 
+        // ★[A2-SHADER-BRIDGE] 着色器数据桥的落点★
+        //   Java agent（patchios_agent.jar 的规则 L）每帧把 view/proj/camera/sun/ticks 写进这个
+        //   mmap 文件；native（libmetallum 的 a2_shader_inputs_get）读同一路径。
+        //   这里显式下发一次绝对路径，和 Swift 侧默认值（NSSearchPath…DocumentDirectory/
+        //   a2_shader_inputs.bin）一致，免得沙盒里 Java 的 user.home 指错地方。
+        {
+            NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                                  NSUserDomainMask, YES) firstObject];
+            NSString *shaderInputs = [docs stringByAppendingPathComponent:@"a2_shader_inputs.bin"];
+            if (shaderInputs.length > 0) {
+                [jvmOptions addObject:[NSString stringWithFormat:@"-Da2.shader.inputs=%@", shaderInputs]];
+                [A2Log criterion:@"[A2-SHADER-BRIDGE] 帧导出共享区 = %@", shaderInputs];
+            }
+
+            // ★[A2-ANALOG] 无极摇杆共享区★
+            //   native 触摸层写 left/forward，Java agent 的 KeyboardInput 钩子读同一份；
+            //   这里先建好文件并下发绝对路径，避免 Java 侧 user.home 在沙盒里指错。
+            a2_analog_input_prepare();
+            NSString *analogInputs = [docs stringByAppendingPathComponent:@"a2_analog_input.bin"];
+            if (analogInputs.length > 0) {
+                [jvmOptions addObject:[NSString stringWithFormat:@"-Da2.analog.input=%@", analogInputs]];
+                [A2Log criterion:@"[A2-ANALOG] 摇杆共享区 = %@", analogInputs];
+            }
+        }
+
         if (wantsMetalAgent) {
             NSString *libs = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"libs"];
+            // ★实例名 vs MC 版本★ metallum agent 按 MC 版本号挑类集（classes261/262/263…），
+            //   而实例名是 "26.2-fabric" / "26.2-forge" 这种带加载器后缀的串，
+            //   直接传进去匹配不上 ⇒ 一个类都不注入 ⇒ 后面一串
+            //   ClassNotFoundException: com.metallum.client.metal.render.MetalSurface。
+            //   所以传参前把加载器后缀剥掉（真机 lastlog-36 证据）。
+            NSString *agentVersion = version.name ?: @"";
+            NSString *lower = agentVersion.lowercaseString;
+            for (NSString *suffix in @[@"-fabric", @"-quilt", @"-neoforge", @"-forge"]) {
+                if ([lower hasSuffix:suffix]) {
+                    agentVersion = [agentVersion substringToIndex:agentVersion.length - suffix.length];
+                    break;
+                }
+            }
             [jvmOptions addObject:[NSString stringWithFormat:@"-javaagent:%@/metallum_agent.jar=", libs]];
-            [jvmOptions addObject:[NSString stringWithFormat:@"-Dmetallum.mc.version=%@", version.name]];
+            [jvmOptions addObject:[NSString stringWithFormat:@"-Dmetallum.mc.version=%@", agentVersion]];
+
+            // ★光影包★ 开关开时才下发；关时一个参数都不传（零影响）。
+            //   agent 侧路由：-DA2ShaderpackEnabled=1 ⇒ 26.2 用 classes262iris 类集。
+            //   渲染层：-Dmetallum.iris.pack=<zip> 才是真正装包入口（只认这一个键）。
+            NSUserDefaults *jitDefaults = NSUserDefaults.standardUserDefaults;
+            if ([jitDefaults boolForKey:@"A2ShaderpackEnabled"]) {
+                [jvmOptions addObject:@"-DA2ShaderpackEnabled=1"];
+                NSString *packPath = [jitDefaults stringForKey:@"A2ShaderpackPath"];
+                if (packPath.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:packPath]) {
+                    // ★搜索链（与隔离矩阵联动，SPEC §4）★
+                    //   ① versions/<版本id>/shaderpacks   （shaderpacks 这一类被隔离时）
+                    //   ② <游戏文件夹>/shaderpacks        （未隔离 ⇒ 顶层共享）
+                    //   ③ Documents/minecraft/shaderpacks （全局回落）
+                    //   ④ Documents/shaderpacks           （旧口径，兼容保留）
+                    // 链由 A2GamePath 给出 —— 这里不再自己拼目录名（与设置页选包同一份口径）。
+                    NSMutableArray<NSString *> *candidates =
+                        [[canonicalPath shaderpackSearchDirectoriesForVersion:version.name
+                                                                        plan:version.isolationPlan] mutableCopy];
+                    // 老机制：实例独立目录（instances/<实例>/shaderpacks）插在最前，行为不变。
+                    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                    NSString *mcDir = [docs stringByAppendingPathComponent:@"minecraft"];
+                    NSString *legacyInstance = [mcDir stringByAppendingPathComponent:
+                                       [NSString stringWithFormat:@"instances/%@/shaderpacks", version.name]];
+                    if (![candidates containsObject:legacyInstance]) {
+                        [candidates insertObject:legacyInstance atIndex:0];
+                    }
+                    // ★第一顺位 = 真实 gameDir（fab20 真机证据）★
+                    //   游戏真实目录就取自启动链自己的 gameDir（= version.gameDirectory ?: gameHome，
+                    //   与 --gameDir / -Duser.dir 同一处取值）—— 不硬编码任何目录名。
+                    //   旧链首层是硬编码 instances/<实例名>/shaderpacks ⇒ 版本隔离/自定义实例下恒扑空，
+                    //   只剩 Documents/shaderpacks 兜底命中（fab20 日志原文：
+                    //   pack=/…/Documents/shaderpacks/ComplementaryReimagined_r5.9.3.zip）。
+                    if (gameDir.length > 0) {
+                        NSString *realGameDirPacks = [gameDir stringByAppendingPathComponent:@"shaderpacks"];
+                        if (![candidates containsObject:realGameDirPacks]) {
+                            [candidates insertObject:realGameDirPacks atIndex:0];
+                        }
+                    }
+                    packPath = nil;
+                    for (NSUInteger ci = 0; ci < candidates.count; ci++) {
+                        NSString *dir = candidates[ci];
+                        NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL];
+                        files = [files sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+                        for (NSString *f in files) {
+                            if ([f.pathExtension.lowercaseString isEqualToString:@"zip"]) {
+                                packPath = [dir stringByAppendingPathComponent:f];
+                                break;
+                            }
+                        }
+                        if (packPath.length > 0) {
+                            // 命中哪一层要写进日志（「找不到包」时能一眼看出是不是目录层级不对）。
+                            [A2Log log:@"[A2-SHADERPACK] 命中层级=%lu/%lu dir=%@（plan=%@，gameDir=%@）",
+                                    (unsigned long)(ci + 1), (unsigned long)candidates.count, dir,
+                                    [version.isolationPlan summaryText], gameDir ?: @"(空)"];
+                            break;
+                        }
+                    }
+                }
+                if (packPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:packPath]) {
+                    [jvmOptions addObject:[NSString stringWithFormat:@"-Dmetallum.iris.pack=%@", packPath]];
+                    [A2Log log:@"[A2-SHADERPACK] pack=%@ exists=1", packPath];
+                } else {
+                    [A2Log log:@"[A2-SHADERPACK] 未找到 shaderpack zip，跳过（链：真实 gameDir → 版本隔离 → 游戏文件夹 → 全局 → 旧口径）"];
+                }
+            }
             // ★2026-10-18 真机证据★ 光注入 jar 不够：metallum agent 只认环境变量
             //   AMETHYST_METAL=1 来打开渲染 patch（MetallumAgent.IS_METAL_RENDERER）。
             //   不设 ⇒ 日志 "non-Metal renderer: … render patches disabled" ⇒ MC 回落
@@ -1101,30 +1341,83 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 //   回退到 flat namespace ⇒ glTexImage2D 归【系统 OpenGLES】⇒ MC 的绘制全打进一个
                 //   不会上屏的实现（fb=0/中心像素恒黑），MG 根本收不到调用。
                 //   ⇒ 能定位到包内实体文件时改传【绝对路径】，dlopen 直接命中 MG。
-                NSString *libFile = [NSString stringWithFormat:@"%@/Frameworks/%@.dylib",
-                                     NSBundle.mainBundle.bundlePath, bare];
+                // ★必须用原始 rendererID 拼路径★（bare 已把 "lib" 前缀剥掉，
+                //   用它拼出来是 mobileglues.dylib ⇒ 文件不存在 ⇒ 又回退裸名 ⇒ gl* 落系统 GLES）。
+                NSString *libFile = [NSString stringWithFormat:@"%@/Frameworks/%@",
+                                     NSBundle.mainBundle.bundlePath, rendererID];
+                // ★2026-11-08 版本 diff 结论★
+                //   1.20.1（在本启动器上跑通、出画面）下发的就是裸名：
+                //     -Dorg.lwjgl.opengl.libname=mobileglues
+                //   1.16.5（黑屏）下发的是绝对路径 —— 这个差异只存在于 1.16.5 这条线，
+                //   极可能就是"GL 调用没落到 MG"的原因。
+                //   ⇒ 默认回到裸名（与跑通的 1.20.1 完全一致）；
+                //     要在两者之间对照：偏好键 A2GLUseAbsoluteLibPath=YES 恢复绝对路径。
+                BOOL a2useAbs = [NSUserDefaults.standardUserDefaults boolForKey:@"A2GLUseAbsoluteLibPath"];
                 NSString *libName = bare;
-                if ([[NSFileManager defaultManager] fileExistsAtPath:libFile]) {
+                if (a2useAbs && [[NSFileManager defaultManager] fileExistsAtPath:libFile]) {
                     libName = libFile;
-                    [A2Log criterion:@"[A2-AGENT] GL 后端改用绝对路径（避免回退系统 GLES）：%@", libFile];
+                    [A2Log criterion:@"[A2-AGENT] GL 后端用绝对路径（A2GLUseAbsoluteLibPath=YES）：%@", libFile];
                 }
                 [jvmOptions addObject:[NSString stringWithFormat:@"-Dorg.lwjgl.opengl.libname=%@", libName]];
                 // ★同时设 opengles.libname★（真机 hs_err 证据：MC 1.7.10 的 GL11.glLoadIdentity
                 //   经 lwjglx 落到 LWJGL 的 **GLES** 绑定，而 GLES 绑定读的是 opengles.libname，
                 //   默认值就是 libGLESv2 → 打到 ANGLE 的 GLES1 状态机 ⇒ SIGBUS）。
                 [jvmOptions addObject:[NSString stringWithFormat:@"-Dorg.lwjgl.opengles.libname=%@", libName]];
-                [A2Log criterion:@"[A2-AGENT] GL 后端：opengl.libname=%@ opengles.libname=%@", bare, bare];
+                [A2Log criterion:@"[A2-AGENT] GL 后端：opengl.libname=%@ opengles.libname=%@（bare=%@）", libName, libName, bare];
 
                 // ★2026-10-31 对齐老 Air（tree510 egl_bridge.m:317-324）★
                 //   MobileGlues 是「GL on host GLES」那一类 ⇒ 后端类型必须是 DirectGLES；
                 //   不设时 MG 会走默认后端（DirectVulkan）并因缺 Vulkan 上下文而崩在 glGetError。
                 //   同时把 MG 自己的日志指到可导出路径，出问题能直接看它内部初始化到哪一步。
                 if ([bare rangeOfString:@"mobileglues"].location != NSNotFound) {
-                    setenv("MOBILEGL_BACKEND_TYPE", "DirectGLES", 1);
+                    // ★2026-11-08 真机证据★ DirectGLES（MG→宿主 GLES/ANGLE）：
+                    //   1142 帧 fb=0、中心像素恒 0 ⇒ 画了但不上屏。
+                    //   Flux 的 MG 走的是 Vulkan（MG→MoltenVK 直出）⇒ 改成可切换，
+                    //   默认 Vulkan，可用偏好键 A2MGBackend=DirectGLES 回退做对照。
+                    NSString *mgBackend = [NSUserDefaults.standardUserDefaults stringForKey:@"A2MGBackend"];
+                    // ★2026-11-08 改为默认 Vulkan★
+                    //   依据：Flux 在 iOS 上让 MC(JE) 出画面走的就是
+                    //   MG → Vulkan → MoltenVK → CAMetalLayer；我们这条 DirectGLES
+                    //   在真机上连续多版 fb=0/中心像素恒 0（从未出过画面）。
+                    //   想回退对照：偏好键 A2MGBackend=DirectGLES。
+                    // ★2026-11-28 对齐老 Air/Amethyst★
+                    //   老 Air/Amethyst 的 MobileGlues 路径不设 MOBILEGL_BACKEND_TYPE，
+                    //   让 MG 走自己的默认；Air2 之前缺省写死 DirectGLES，和已验证的老线相反。
+                    //   现在：用户显式选才下发；未选则 unset，跟随 MG 默认。
+                    if (mgBackend.length == 0) {
+                        unsetenv("MOBILEGL_BACKEND_TYPE");
+                        [A2Log criterion:@"[A2-AGENT] MG 后端：未指定 ⇒ 跟随 MG 默认（老 Air/Amethyst 同口径）"];
+                    } else {
+                        setenv("MOBILEGL_BACKEND_TYPE", mgBackend.UTF8String, 1);
+                        [A2Log criterion:@"[A2-AGENT] MG 后端：用户选择=%@", mgBackend];
+                        if ([mgBackend.lowercaseString isEqualToString:@"vulkan"]) {
+                            // MG 的 Vulkan 后端要 MoltenVK 在进程里（Flux egl_bridge.m 同样预载）
+                            void *mvk = dlopen("@rpath/libMoltenVK.dylib", RTLD_GLOBAL);
+                            [A2Log criterion:@"[A2-AGENT] MG Vulkan：MoltenVK 预载=%s",
+                             mvk ? "ok" : dlerror()];
+                        }
+                    }
                     // ★2026-11-01★ ANGLE(iOS/Metal) 只呈现到视图的 backing layer。
                     //   MG 路径下把游戏视图的 +layerClass 切成 CAMetalLayer（见 a2_glfw_input.m），
                     //   否则我们只能外挂子层 ⇒ swap 返回 EGL_SUCCESS 却上不了屏。
-                    setenv("A2_GL_METAL_HOST", "1", 1);
+                    // ★2026-11-08 版本 diff 结论★
+                    //   10-31 那版（1.20.1 能出画面）二进制里【没有】A2_GL_METAL_HOST；
+                    //   我们从 11 月起强制把它设成 1 ⇒ 游戏视图 +layerClass 被换成 CAMetalLayer。
+                    //   真机现象：layer 在窗口树里、可见、opacity=1，但每帧中心像素恒 0。
+                    //   ⇒ 默认恢复 10-31 行为（不设这个变量）；要对照时置 A2GLMetalHost=YES。
+                    // ★2026-11-13 真机定案★ 1.16.5 日志（lastlog-304）：
+                    //   ANGLE 建面成功但 renderable class=CALayer ⇒ 画了上不了屏（有声音没画面）。
+                    //   ANGLE(iOS) 只呈现到视图的 **backing layer**，必须是 CAMetalLayer
+                    //   （与 d43e935 让 1.20.1 出画面那条完全同因）。
+                    //   ⇒ 默认必须开；要对照时才置 A2GLMetalHost=NO。
+                    id a2mhVal = [NSUserDefaults.standardUserDefaults objectForKey:@"A2GLMetalHost"];
+                    BOOL a2metalHost = (a2mhVal == nil) ? YES
+                                        : [NSUserDefaults.standardUserDefaults boolForKey:@"A2GLMetalHost"];
+                    if (a2metalHost) {
+                        setenv("A2_GL_METAL_HOST", "1", 1);
+                    } else {
+                        unsetenv("A2_GL_METAL_HOST");
+                    }
                     NSString *mgDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
                     NSString *mgLog = [NSString stringWithFormat:@"%@/mobilegl.log", mgDir ?: NSTemporaryDirectory()];
                     setenv("MOBILEGL_LOG_FILE_PATH", mgLog.UTF8String, 1);
@@ -1140,7 +1433,9 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                         setenv("MG_DIRECTORY_PATH", fwDir.UTF8String, 1);
                         // ★MG_DIR_PATH 由 main.m 指向 Documents/MG（那里才有 config.json）★
                     }
-                    [A2Log criterion:@"[A2-AGENT] MG 后端：MOBILEGL_BACKEND_TYPE=DirectGLES log=%@ dir=%@",
+                    const char *mgBackendNow = getenv("MOBILEGL_BACKEND_TYPE");
+                    [A2Log criterion:@"[A2-AGENT] MG 后端：MOBILEGL_BACKEND_TYPE=%s log=%@ dir=%@",
+                     mgBackendNow ? mgBackendNow : "(unset，跟随 MG 默认)",
                      mgLog, fwDir ?: @"(nil)"];
                 } else {
                     unsetenv("MOBILEGL_BACKEND_TYPE");
@@ -1305,21 +1600,16 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                                           reasonText:gateWhy ?: @"JIT 已就绪 ⇒ 走带 JIT 的启动参数路径"
                                                             evidence:lastEvidence]];
                 [A2Log log:@"[A2-LAUNCH] ③ 建 VM 开始（可能要 10~60 秒；若之后没有“建 VM 返回”行 ⇒ 卡在建 VM）"];
-                // ★2026-11-01 JIT 迟到★ 建 VM 前主动催建可执行区，最多 3 秒；拿不到也照常建 VM。
-                {
-                    for (int i = 0; i < 6; i++) {
-                        void *r = a2_jit_brk69_create_region_safe((size_t)64 * 1024 * 1024);
-                        if (r != NULL) {
-                            [A2Log criterion:@"[A2-JIT-WAIT] 建区成功 region=%p（第 %d 次尝试）", r, i + 1];
-                            break;
-                        }
-                        if (i == 5) [A2Log criterion:@"[A2-JIT-WAIT] 3 秒内仍未拿到可执行区 ⇒ 照常建 VM（失败语义不变）"];
-                        else usleep(500 * 1000);
-                    }
-                }
+                // ★2026-11-08 删除「建 VM 前催建区」★
+                //   证据：老 Air 全程只在建 VM 时由 libjvm 自己发一发 brk #0x69
+                //   （lastlog-276: [JIT26] Requesting 64 MB → Got JIT mapping），
+                //   我们这段 6 次×500ms 的主动催建既多发信号、又是启动前 30 秒空档的来源。
+                //   拿不到区也不影响：libjvm 会在 JNI_CreateJavaVM 里自己取。
+                [A2Log criterion:@"[A2-JIT-WAIT] 已取消建 VM 前的催建区（由 libjvm 在 CreateJavaVM 时自行请求）"];
                 // ★区域验收快照（建 VM 前）★：拿到的是 64MB 还是一页/没有，一眼可见。
                 //   拿不到不是错误（iOS 26+ 的区由 libjvm 建 VM 时自己发 brk #0x69 取）。
                 [A2JITEnabler logRegionSnapshot:@"before-vm"];
+                [A2JITEnabler logJITStateProbe:@"before-vm"];
                 vmRC = [A2LaunchRunner launchWithPlanPath:planPath
                                              entryJarPath:entryJar
                                            patchJarPath:patchJar
@@ -1338,6 +1628,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 // ★区域验收快照（建 VM 之后）★：此刻 libjvm 已经发过它自己那发 brk #0x69，
                 //   这一行如实报本模块视角拿到的区（拿不到不追责：libjvm 的 rc 才是结论）。
                 [A2JITEnabler logRegionSnapshot:@"after-vm"];
+                [A2JITEnabler logJITStateProbe:@"after-vm"];
                 if (vmRC == 0) {
                     return YES;
                 }

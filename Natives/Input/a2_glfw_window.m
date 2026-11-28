@@ -30,7 +30,7 @@
 // ============================================================================
 #import "a2_glfw_window.h"
 #import "A2GameControlsView.h"
-#import "a2_glfw_input.h"
+#import "A2GameHostView.h"      // 宿主视图（内含 a2_glfw_input.h 的 A2GlfwView 基类）
 #import "a2_glfw_trace.h"
 #import "a2_log.h"
 
@@ -499,6 +499,21 @@ static void a2_glfw_observer_focus(int focused) {
     }
 }
 
+// ★2026-11-13 真机修复★ 窗口创建时 cur.focused 的初值就是 YES，
+//   之后 observer_focus(1) 判"没变化"⇒ 从没把 focus 事件发给 Java ⇒
+//   MC 认为窗口未获焦 ⇒ 菜单点不动、按键无效（日志：焦点变化 focused=0）。
+//   这里在窗口就绪后**强制补发一次** focus=1，不看 changed。
+static void a2_glfw_force_focus_once(void) {
+    NSArray<A2GlfwHost *> *snapshot;
+    pthread_mutex_lock(&gWindowLock);
+    snapshot = [gHosts copy];
+    pthread_mutex_unlock(&gWindowLock);
+    for (A2GlfwHost *h in snapshot) {
+        a2_glfw_emit_focus(h.handle, 1);
+        a2_log_f(@"[A2-GLFW] 焦点补发 window=%ld focused=1（MC 需要它才收输入）", h.handle);
+    }
+}
+
 // ============================================================================
 //  平台生命周期
 // ============================================================================
@@ -559,10 +574,19 @@ void a2_glfw_window_platform_terminate(void) {
         pthread_mutex_unlock(&gWindowLock);
 
         for (A2GlfwHost *h in snapshot) {
-            h.hostWindow.hidden = YES;
-            h.hostWindow.rootViewController = nil;
+            // ★黑屏根因修复★ hostWindow 不是独立游戏窗，而是启动器正在用的 key window。
+            //   旧代码在这里 hidden=YES + rootViewController=nil ⇒ 游戏一退出启动器整页被拆掉，
+            //   只剩黑屏，必须杀 App 才能回来。
+            //   正确动作：只把游戏页收掉（dismiss），并释放本层对主窗口的引用；
+            //   主窗口本身绝不隐藏、绝不改 rootViewController。
+            UIViewController *gameVC = h.gameViewController;
+            if (gameVC.presentingViewController != nil) {
+                [gameVC.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+            }
+            [h.hostView removeFromSuperview];
             h.hostWindow = nil;
             h.hostView = nil;
+            h.gameViewController = nil;
         }
     });
     a2_log_f(@"[A2-GLFW] 平台已结束（%lu 个窗口待清理）", (unsigned long) count);
@@ -626,7 +650,12 @@ int a2_glfw_window_create(long window, int width, int height, const char *title)
         }
         a2_log_criterion(@"[A2-GLFW] 建窗 1/6 取到现有 key window=%p rootView=%p", keyWin, container);
 
-        UIView *view = (UIView *) a2_glfw_input_make_view(window);
+        // ★宿主视图 = A2GameHostView★（Natives/Input/A2GameHostView.h）
+        //   ① backing layer 直接是 CAMetalLayer（渲染层呈现到视图自己的层）
+        //   ② 触摸走 A2InputRouter 这个唯一出口（控件层按钮与触摸合成共用一条通道）
+        //   ③ 控件层由 a2_host_view_attach_controls() 挂到最上层
+        //   回退：A2InputRouter=0 时它把触摸整段交回基类 A2GlfwView（= 改造前行为）。
+        A2GameHostView *view = [[A2GameHostView alloc] initWithWindowHandle:window];
         if (view == nil) {
             a2_log_f(@"[A2-GLFW] 建窗失败：宿主视图创建失败（window=%ld）", window);
             return;
@@ -635,31 +664,12 @@ int a2_glfw_window_create(long window, int width, int height, const char *title)
 
         view.frame = container.bounds;
         view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        // ★2026-11-08 对齐 AAMC/Amethyst-iOS★
-        //   他们的 GameSurfaceView 用 +layerClass 直接返回 CAMetalLayer（backing layer 就是 Metal 层），
-        //   而我们以前是在现有 CALayer 上 addSublayer ⇒ ANGLE/合成器拿到的不是“视图自己的层”，
-        //   画面不上屏。这里把 backing layer 直接换掉，并同步 contentsScale（=屏幕 scale）。
-        {
-            Class a2MetalCls = NSClassFromString(@"CAMetalLayer");
-            if (a2MetalCls != Nil) {
-                CALayer *a2Layer = [a2MetalCls layer];
-                if (a2Layer != nil) {
-                    a2Layer.frame = view.bounds;
-                    CGFloat a2Scale = (keyWin.screen != nil) ? keyWin.screen.scale : 1.0;
-                    a2Layer.contentsScale = a2Scale;
-                    // ★2026-11-08 5d6e7df 同款★ drawableSize 必须显式按像素设，
-                    //   否则 ANGLE 拿到的是“点”（真机：viewport=874x402 而屏是 2622x1206）⇒ 画面不出来。
-                    CGSize a2Px = CGSizeMake(view.bounds.size.width * a2Scale,
-                                             view.bounds.size.height * a2Scale);
-                    @try { [a2Layer setValue:[NSValue valueWithCGSize:a2Px] forKey:@"drawableSize"]; }
-                    @catch (__unused NSException *e) {}
-                    view.contentScaleFactor = a2Scale;
-                    [view setValue:a2Layer forKey:@"layer"];   // 替换 backing layer
-                    a2_log_criterion(@"[A2-GLFW] backing layer=CAMetalLayer contentsScale=%.2f drawableSize=%.0fx%.0f",
-                                     a2Scale, a2Px.width, a2Px.height);
-                }
-            }
-        }
+        // ★2026-11-14 定案★ 这里原来会 new 一个 CAMetalLayer 并 `setValue:forKey:@"layer"`
+        //   替换掉 UIKit 管理的 backing layer。真机对照（d1-nolayer）：
+        //     开着 ⇒ 26.2 画面正常但触摸完全失效（控件可见、按下去没反应）；
+        //     关掉 ⇒ 画面照旧、触摸恢复。
+        //   而宿主视图 A2GameHostView 的 +layerClass 已直接返回 CAMetalLayer，
+        //   渲染器拿到的本来就是 Metal 层 ⇒ 这段替换多余，删除。
         a2_log_criterion(@"[A2-GLFW] 建窗 3/6 视图 frame 设好 %.0fx%.0f",
                          container.bounds.size.width, container.bounds.size.height);
 
@@ -707,9 +717,83 @@ int a2_glfw_window_create(long window, int width, int height, const char *title)
             //   must not be performed from a background thread"）。
             dispatch_async(dispatch_get_main_queue(), ^{
                 A2GameControlsView *controls = [[A2GameControlsView alloc] initWithWindowHandle:window];
-                controls.frame = view.bounds;
-                controls.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                [view addSubview:controls];
+                // ★唯一挂载入口★ a2_host_view_attach_controls()：作为宿主视图最上层子视图挂上，
+                //   frame / autoresizing / userInteractionEnabled 都在它内部设置
+                //   （原来这里手抄一份 = 两处状态，改一处忘一处就是「控件看不见 / 点不到」）。
+                a2_host_view_attach_controls(controls);
+
+                // ★焦点补发★（否则 MC 认为窗口未获焦，输入全丢）
+                a2_glfw_force_focus_once();
+
+                // ★2026-11-13★ 窗口/视图树 dump：触摸问题的唯一未解之处是
+                //   "渲染真正落在哪个视图上、控件该挂哪"。这里把 key window 的树打出来
+                //   （类名 + 是否 CAMetalLayer + hidden + inWindow）,一次看清楚。
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    UIWindow *kw = UIApplication.sharedApplication.keyWindow;
+                    a2_log_criterion(@"[A2-TREE] key=%p level=%.0f 我们的view.window=%p superview=%p",
+                                     kw, kw ? kw.windowLevel : 0,
+                                     view.window, view.superview);
+                    {
+                        UIView *p = view.superview;
+                        int d = 0;
+                        while (p != nil && d < 8) {
+                            a2_log_criterion(@"[A2-TREE] 父链#%d %s hidden=%d inWin=%d",
+                                             d, NSStringFromClass([p class]).UTF8String,
+                                             (int)p.hidden, (int)(p.window != nil));
+                            p = p.superview; d++;
+                        }
+                    }
+                    __block int n = 0;
+                    __block void (^walk)(UIView *, int) = nil;   // ★递归 block 必须 __block，否则块内是 nil ⇒ SIGSEGV
+                    walk = ^(UIView *v, int depth) {
+                        if (v == nil || n > 60 || depth > 6) return;
+                        n++;
+                        BOOL isMetal = [NSStringFromClass([v.layer class]) containsString:@"Metal"];
+                        a2_log_criterion(@"[A2-TREE] %*s%s layer=%s hidden=%d inWin=%d frame=%.0fx%.0f",
+                                         depth * 2, "", NSStringFromClass([v class]).UTF8String,
+                                         NSStringFromClass([v.layer class]).UTF8String,
+                                         (int)v.hidden, (int)(v.window != nil),
+                                         v.frame.size.width, v.frame.size.height);
+                        if (isMetal) {
+                            a2_log_criterion(@"[A2-TREE] ↑ 上面这个是 Metal 层（可挂控件）");
+                        }
+                        for (UIView *sub in v.subviews) walk(sub, depth + 1);
+                    };
+                    // ★2026-11-14★ keyWindow 里一个子视图都没有（真机 308）⇒ 游戏在别的窗口。
+                    //   这里把所有窗口都列一遍（level/hidden/rootVC + 子树深度 4）。
+                    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+                        a2_log_criterion(@"[A2-TREE] === 窗口 %p level=%.0f hidden=%d rootVC=%s",
+                                         w, w.windowLevel, (int)w.hidden,
+                                         w.rootViewController ? NSStringFromClass([w.rootViewController class]).UTF8String : "(nil)");
+                        walk(w, 0);
+                    }
+                });
+
+                // ★2026-11-13 触摸诊断★ 用户反馈"只能看不能点"：
+                //   把命中测试结果打出来 —— 若命中不是 A2GameControlsView，说明有东西盖住了它。
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    NSArray<NSValue *> *pts = @[[NSValue valueWithCGPoint:CGPointMake(40, 300)],
+                                                [NSValue valueWithCGPoint:CGPointMake(120, 260)],
+                                                [NSValue valueWithCGPoint:CGPointMake(view.bounds.size.width - 60,
+                                                                                      view.bounds.size.height - 80)]];
+                    for (NSValue *v in pts) {
+                        CGPoint pt = v.CGPointValue;
+                        UIView *hit = [view hitTest:pt withEvent:nil];
+                        UIWindow *win = view.window;
+                        // ★窗口层也要测★（技能 §28 第②层）：view 层命中按钮 ≠ 窗口会派触摸。
+                        //   窗口层命中 nil ⇒ 触摸在窗口就被别人吃了（视图被别的窗口盖住 / 非 key）。
+                        UIView *winHit = [win hitTest:pt withEvent:nil];
+                        NSLog(@"[A2-TOUCH] hitTest (%.0f,%.0f) view层=%@ window层=%@ window=%@ key=%d level=%.0f",
+                              pt.x, pt.y,
+                              hit ? NSStringFromClass(hit.class) : @"(nil)",
+                              winHit ? NSStringFromClass(winHit.class) : @"(nil)",
+                              win ? NSStringFromClass(win.class) : @"(nil)",
+                              (int)(win != nil && win.isKeyWindow),
+                              win ? (double) win.windowLevel : 0.0);
+                    }
+                });
 
                 // ★这里不做任何窗口搬运★
                 //   26.2 及更早走 GLFW 宿主视图，控件加在自己的 view 里本来就正常；
@@ -719,9 +803,15 @@ int a2_glfw_window_create(long window, int width, int height, const char *title)
                 // ★26.3 控件可见性★ MC 26.3 用 SDL3 会再建一层 UIWindow，把我们的宿主窗口
                 //   压在下面 ⇒ 控件直接没了。这里把宿主窗口抬到状态栏之上；
                 //   并在 1.5s/4s 再抬两次（SDL 窗口往往是稍后才建出来的）。
+                // ★2026-11-14★ 历史成功条件（会话 #179362）：26.2 出画面那次窗口是 level=1001，
+                //   失败那次是 level=0 ⇒ 层级必须在 1000 以上，否则表面尺寸/合成都不对。
                 void (^raiseHost)(void) = ^{
                     UIWindow *w = view.window;
-                    if (w != nil) w.windowLevel = UIWindowLevelStatusBar + 1.0;
+                    if (w == nil) w = UIApplication.sharedApplication.keyWindow;
+                    if (w != nil) {
+                        w.windowLevel = UIWindowLevelStatusBar + 1.0;   // = 1001
+                        NSLog(@"[A2-GLFW] 宿主窗口层级抬到 %.0f（window=%@）", w.windowLevel, NSStringFromClass(w.class));
+                    }
                 };
                 raiseHost();
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
@@ -789,11 +879,17 @@ void a2_glfw_window_destroy(long window) {
         if (host == nil) {
             return;
         }
-        host.hostWindow.hidden = YES;
-        host.hostWindow.rootViewController = nil;
+        // ★同上：hostWindow = 启动器 key window，不能 hidden / rootViewController=nil★
+        //   只收游戏页并释放引用；启动器 UI 必须原样留着。
+        UIViewController *gameVC = host.gameViewController;
+        if (gameVC.presentingViewController != nil) {
+            [gameVC.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+        }
+        [host.hostView removeFromSuperview];
         host.hostWindow = nil;
         host.hostView = nil;
-        a2_log_f(@"[A2-GLFW] 窗口已销毁 window=%ld", window);
+        host.gameViewController = nil;
+        a2_log_f(@"[A2-GLFW] 窗口已销毁 window=%ld（启动器主窗口保留）", window);
     });
 }
 
@@ -845,4 +941,17 @@ void *a2_glfw_window_game_view(void) {
     }
     pthread_mutex_unlock(&gWindowLock);
     return view;
+}
+
+// ★当前游戏窗口句柄（无句柄参数）★ —— 见 a2_glfw_window.h 的契约说明。
+// 取法：gHosts 尾部（最近创建）的 handle；与 a2_glfw_window_game_view() 同一张表、同一次遍历口径。
+// 调用点：A2InputRouter.m 的退化路径（sink 未注册时合成输入仍要落到正确的 window）。
+long a2_glfw_window_current_handle(void) {
+    long handle = 0;
+    pthread_mutex_lock(&gWindowLock);
+    if (gHosts.count > 0) {
+        handle = gHosts.lastObject.handle;
+    }
+    pthread_mutex_unlock(&gWindowLock);
+    return handle;
 }

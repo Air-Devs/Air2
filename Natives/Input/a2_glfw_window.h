@@ -146,6 +146,12 @@ int   a2_glfw_window_surface(long window, A2GlfwSurface *out);
 /// 无就绪窗口（视图尚未在主队列建出）时返回 NULL。
 void *a2_glfw_window_game_view(void);
 
+/// ★当前游戏窗口句柄（不需要句柄参数）★ —— 返回**最近创建**的窗口句柄；无窗口时返回 0。
+/// 用途：合成输入需要一个 window 才能投进事件总线，而投递方（A2InputRouter 的退化路径）
+///   手里没有句柄。调用点：`Natives/Input/A2InputRouter.m` 的 `a2_router_fallback_window()`
+///   （sink 未注册时才走）—— 与 `a2_glfw_window_game_view()` 读同一张 gHosts 表，不另存副本。
+long a2_glfw_window_current_handle(void);
+
 /// JVM 创建方回填 JavaVM（发布 UIView 地址给 metallum 时要用）。
 
 #ifdef __cplusplus

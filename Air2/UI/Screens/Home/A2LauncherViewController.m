@@ -29,6 +29,7 @@
 #import "A2LauncherViewController.h"
 #import "A2SlidePresentationAnimator.h"
 #import "A2LaunchSession.h"
+#import "A2LauncherRelaunch.h"   // 进程内 JVM 只能建一次：再启动前自动重启
 #import "A2ThemeManager.h"
 #import "A2Metrics.h"
 #import "A2Typography.h"
@@ -272,6 +273,19 @@
     if (!_didPlayEntrance) {
         _didPlayEntrance = YES;
         [self playEntranceAnimation];
+    }
+
+    // ★[A2-RELAUNCH]★ 上一次点「启动游戏」时发现 JVM 已存在 ⇒ 自动重启了启动器。
+    //   标记只消费一次；等首屏稳定后再点启动，避免和入场动画抢主线程。
+    if ([NSUserDefaults.standardUserDefaults boolForKey:A2LauncherRelaunchAutoLaunchKey]) {
+        [NSUserDefaults.standardUserDefaults setBool:NO forKey:A2LauncherRelaunchAutoLaunchKey];
+        [NSUserDefaults.standardUserDefaults synchronize];
+        [A2Log log:@"[A2-LAUNCH] 重启后自动启动游戏（标记已消费）"];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf launchGame];
+        });
     }
 }
 
@@ -2075,6 +2089,16 @@
     // ★点下去第一行就要有★：开关状态 + 当前版本，免得“点了没反应、日志也没有”。
     [A2Log log:@"[A2-LAUNCH] tap：启动链开关=%@ 版本=%@",
                  chainOn ? @"开" : @"关", cur.name ?: @"(未选版本)"];
+
+    // ★[A2-RELAUNCH]★ 进程内 JVM 只能建一次。游戏退出后 JVM 还在，
+    //   再走 JNI_CreateJavaVM 必然失败 ⇒ 自动重启启动器，重启后接着启动。
+    if ([A2LauncherRelaunch requiresRestartBeforeGameLaunch]) {
+        [A2Log criterion:@"[A2-LAUNCH] JVM 已存在 ⇒ 自动重启启动器（重启后自动启动游戏）"];
+        [A2Toast show:@"正在重启启动器以再次进入游戏…" inView:self.view];
+        [A2LauncherRelaunch restartAndLaunchGameAfterRelaunch];
+        return;
+    }
+
     _launchButton.loading = YES;
 
     __block BOOL finished = NO;
