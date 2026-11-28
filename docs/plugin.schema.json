@@ -43,10 +43,10 @@
       "pattern": "^[a-z]+(\\.[a-z][a-z0-9_]*)+$"
     },
     "binding": {
-      "description": "只读绑定路径：state 或 item 作用域下的点分路径。插件不能通过 binding 写宿主状态；输入类组件通过 action 上报。",
+      "description": "只读绑定。P3b 静态页面可用宿主来源：air2.settings.get(key) / air2.plugin.version / air2.currentVersion.name；state.* / item.* 为动态页面契约（静态页取不到值 → 空串）。插件不能通过 binding 写宿主状态；输入类组件通过 action 上报。",
       "type": "string",
       "maxLength": 128,
-      "pattern": "^(state|item)(\\.[A-Za-z0-9_-]+)+$"
+      "pattern": "^(state|item)(\\.[A-Za-z0-9_-]+)+$|^air2\\.settings\\.get\\([A-Za-z0-9._-]{1,64}\\)$|^air2\\.(plugin\\.version|currentVersion\\.name)$"
     },
     "condition": {
       "description": "可见 / 可用条件。只支持单条比较，不支持布尔表达式组合；复杂逻辑在 render 里算好再返回。",

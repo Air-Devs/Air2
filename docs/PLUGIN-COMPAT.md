@@ -90,7 +90,7 @@ manifest 里的 `component` 字段写**语义名**，不写控件类名：
 | `version.detail.header` | 版本详情页标题区 | L1 / L2 | 放徽标、短文本、图标 |
 | `settings.section` | 设置页附加分区 | L1 / L2 | 放整块设置区 |
 | `launch.overlay` | **启动器自己的启动遮罩** | L1 | 叠加只读阶段/进度/提示；不能阻塞启动、不能替换遮罩、不能隐藏「取消启动」 |
-| `home.page` | 首页导航新增入口（v3） | L2 | 注册一个插件页面；同 id 只允许一个 |
+| `home.page` | 首页导航新增入口（v3） | L2 | 注册一个插件页面；同插件内 id 唯一，不同插件可同名；禁用 / 卸载后入口立即消失 |
 | `versions.list.page` | 版本列表整页（v3） | **L2** | 整页替换；同 slot 只允许一个 |
 
 `launch.overlay` 的边界（写死）：
@@ -145,7 +145,7 @@ manifest 里的 `component` 字段写**语义名**，不写控件类名：
 | 字段 | 说明 |
 |---|---|
 | `id` | 页面内唯一，供动作 / 测试定位；≤ 64 字符 |
-| `binding` | 只读绑定 `state.*` / `item.*`；插件不能通过它写宿主状态 |
+| `binding` | 只读绑定。动态页面：`state.*` / `item.*`；P3b 静态页面另有宿主来源 `air2.settings.get(key)` / `air2.plugin.version` / `air2.currentVersion.name`。插件不能通过它写宿主状态 |
 | `itemKey` | `list.itemTemplate` 内动作的当前项标量绑定；宿主作为 `payload.itemKey` 传给 `onAction` |
 | `action` | 字符串或 `{ id, payload }`；宿主交给 `onAction` |
 | `visibleWhen` / `enabledWhen` | 单条比较条件；复杂逻辑在 `render` 里算好 |
@@ -195,7 +195,9 @@ v3 页面（`ui.pages`）是**原生 JSON 组件树**，不是 HTML、不是 Web
    不允许绝对定位、任意像素、任意颜色。
 5. 页面树上限：节点 ≤ 500、深度 ≤ 12、单页 state ≤ 64 KB、返回树 ≤ 512 KB。
 6. `mode: "dynamic"` 只能由 `type: js` 使用；纯 JSON 插件只能声明静态页面，
-   且没有运行时 state（绑定为空）。各端都按同一规则拒装。
+   且没有运行时 state（`state.*` / `item.*` 绑定为空）。静态页面可以使用宿主只读绑定
+   `air2.settings.get(key)` / `air2.plugin.version` / `air2.currentVersion.name`。
+   各端都按同一规则拒装。
 7. 页面在插件串行队列上 `render`，宿主把结果提交主线程；不同平台都必须保证
    「插件代码不阻塞 UI 线程」。
 

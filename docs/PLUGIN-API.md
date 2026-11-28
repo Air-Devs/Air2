@@ -230,7 +230,11 @@ air2.settings.get("debug")   // => true / false / null（key 未保存过）
 - 主键是 `(pluginId, key)`，按插件隔离；插件拿不到别的插件值。
 - 只接受 1～128 字符的小写标识符；单插件最多 64 个键；整表 ≤ 64 KB。
 - 禁用插件时设置分区从界面消失；值保留，重新启用后可继续读取。卸载后 Phase A 清理。
-- 写入只发生在设置页开关，插件 API 里**没有** `settings.set`。
+- 插件 JS API 里**没有** `settings.set`；插件页面按钮可用声明式动作
+  `host.setSetting({ key, value })` 写本插件声明过的 `switch.toggle`，该动作受低风险
+  `settings.write` 权限门约束（未授权时宿主 toast 拒绝，不改值）。
+- 静态页面也可通过 `binding: "air2.settings.get(<key>)"` 只读显示同一条值；
+  另有 `air2.plugin.version` / `air2.currentVersion.name` 两个只读绑定。
 
 ### 4.5 `air2.files` 的方法
 
@@ -319,20 +323,22 @@ onDownloadComplete(jobId, result) {
 | `launch.setProperty(name, value)` | `launch.properties` | `-D<name>=<value>`，`name` 必须以 `fml.` / `forge.` / `neoforge.` / `mixin.` / `fabric.` / `quilt.` / `iris.` / `sodium.` 开头（**前缀白名单**） |
 | `launch.addArg(arg)` | `launch.args`（**critical**） | 追加一条裸 JVM 参数（主类之前） |
 | `launch.addGameArg(arg)` | `launch.gameArgs`（**critical**） | 追加一条游戏参数（主类之后） |
-
-> **P3b 实现状态（2026-11-28）**：上表前三项已进入运行时能力面。写入只做
-> **校验 + 暂存**：属性名前缀、受保护参数、换行 / NUL、单条 2 KB、单类 64 条、
-> 总量 16 KB 全部在 JSCore 桥内拦截；通过后进入 `pendingLaunchState` 并经
-> `launchStateSink` 通知宿主。真正拼进 JVM / 游戏命令行由启动链消费该快照，
-> 属于 `A2LaunchSession` 的接线，未包含在 P3b 运行时单测里。
-> 另外，P3b 对 `-Xbootclasspath*` / `--patch-module` 仍一律拒绝：classpath 注入
-> 需要 `launch.classpath` 且要做路径校验，留到接入启动链时一起做。
 | `launch.addEnv(name, value)` | `launch.env` | 一条进程环境变量（静态值） |
 | `launch.addEnvFromCode(fn)` | `launch.env.code`（**critical**） | 由插件代码在启动时计算出的环境变量 |
 | `launch.setTuning(obj)` | `launch.tuning` | 结构化调优项（内存、GC、渲染开关），宿主负责翻译成参数 |
 | `launch.addClassPathEntry(p)` | `launch.classpath`（critical） | `-cp` 追加条目 |
 | `launch.setLibraryPath(p)` | `launch.libraryPath`（critical） | `-Djava.library.path` |
 | `launch.addAgent(...)` | `java.agent`（critical） | `-javaagent` / `-agentlib` / `-agentpath` / `-Xrunjdwp` |
+
+> **P3c-2 实现状态（2026-11-29）**：`launch.setProperty` / `addArg` / `addGameArg`
+> 已由 `A2LaunchSession` 消费快照。总开关 `A2PluginLaunchArgsEnabled` **默认 OFF**：
+> 关闭时 argv 与改造前逐字一致；打开时只合并「仍启用且仍有对应权限」的插件，
+> host 属性 / `-D` 键优先。入口：设置 → 插件 →「插件启动参数（实验）」开关；
+> 自动化 / 命令行调试可直接写 `NSUserDefaults` 键 `A2PluginLaunchArgsEnabled`（布尔，
+> 缺省/NO 即关闭）。P3c-2 只接受 `-Dname=value` 形式的 JVM 参数；裸 flag /
+> agent / classpath 的高级流程留到 P3c-3。属性单条 2 KB、插件级 16 KB；
+> game 参数单条 1 KB、单插件 32 条、合并 8 KB；合并后总量 32 KB / 128 条。
+> 任意一条非法只丢该条；超过合并上限则整批拒绝，均不阻断启动。
 
 ### 5.2 无论什么权限都禁止的
 

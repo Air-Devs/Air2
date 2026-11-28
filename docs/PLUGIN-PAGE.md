@@ -17,11 +17,15 @@
   没有 HTML、没有脚本执行、没有网络。与「只允许内置页面」的边界一致。
 - 已实现：`formatVersion 3` 安装链、`ui.pages` 的 `mode: "static"` + 内联 `root`，
   容器 `column` / `row` / `card` / `section` / `scroll`，叶子 `text.*` / `button.*` /
-  `badge.status` / `icon.glyph` / `divider` / `spacer`；按钮只允许 `host.close`。
-- 页面入口：插件详情页「插件页面（v3）」逐页打开；`home.page` 的首页插入位尚未接，
-  最小版先从详情页进入（不伪造一个主页入口）。
+  `badge.status` / `icon.glyph` / `divider` / `spacer`；按钮动作 `host.close` /
+  `host.openPage` / `host.toast` / `host.setSetting`。
+- 页面入口：插件详情页「插件页面（v3）」逐页打开；`home.page` 已接入主页顶栏入口
+  （单页直接打开，多页先弹选择；同一个「插件页面」按钮聚合，不按页面数膨胀）。
+- v3.2 只读绑定：`text.*` 可用 `air2.settings.get(key)` / `air2.plugin.version` /
+  `air2.currentVersion.name`；不执行 JS，也不接受任意表达式。
 - 明确拒装：`mode: "dynamic"`（render 动态树）、`source` 外部页面文件、`ui.overrides`、
-  绑定 / 列表 / 输入 / 图片 / 远程资源。**不静默忽略**，错误信息会说明最小版边界。
+  任意表达式 / JS 生成的绑定、列表 / 输入 / 图片 / 远程资源。**不静默忽略**，
+  错误信息会说明最小版边界。
 - 组件树限制在安装期校验：单页 ≤500 节点、深度 ≤12、容器子节点 ≤64（row ≤16）、
   文本 ≤256 字符、页面 ≤32 个、单插件页面 id 去重。
 
@@ -254,10 +258,17 @@
 ```json
 { "component": "text.label", "binding": "state.title" }
 { "component": "text.label", "binding": "item.name" }
+{ "component": "text.label", "binding": "air2.settings.get(debug)" }
+{ "component": "text.caption", "binding": "air2.plugin.version" }
+{ "component": "text.caption", "binding": "air2.currentVersion.name" }
 ```
 
-- 路径只允许 `state.` / `item.` 前缀，点分，段名 `[A-Za-z0-9_-]+`。
-- `binding` **只读**。插件不能通过 binding 写宿主或页面 state。
+- 路径只允许 `state.*` / `item.*`（动态页面）与三个宿主只读来源：
+  `air2.settings.get(<key>)`、`air2.plugin.version`、`air2.currentVersion.name`（静态页面）。
+- v3.2 的宿主绑定只挂在 `text.*` 上；`label` 与 `binding` 二选一，同时出现会拒装。
+- 静态页面没有 state：`state.*` / `item.*` 返回空值（`text.*` 显示空串），不报错。
+- `binding` **只读**。插件不能通过 binding 写宿主或页面 state；写设置只能走按钮动作
+  `host.setSetting`（需要 `settings.write`，且 key 必须是本插件声明过的 `switch.toggle`）。
 - 路径不存在 → `null`；`text.*` 显示空串，`progress.linear` 显示 0，`switch.toggle` 显示 false。
 - 类型不匹配 → 组件降级（例如 `progress` 收到字符串 → 0），记 `binding-type` 诊断，不崩。
 - `list.items` 必须是数组；不是数组 → 空列表 + 诊断。
@@ -303,15 +314,17 @@
 | 动作 | payload | 行为 |
 |---|---|---|
 | `host.close` | — | 关闭当前插件页面 |
-| `host.openPage` | `{ pageId }` | 打开本插件的另一个页面 |
-| `host.showOriginal` | — | 仅 `versions.list.page`：显示宿主原列表 |
-| `host.retry` | — | 错误态重试 |
-| `host.copy` | `{ text }` | 复制文本到剪贴板（≤4 KB） |
+| `host.openPage` | `{ pageId }` | 打开本插件的另一个页面（目标必须在本插件 `ui.pages` 内） |
+| `host.toast` | `{ message }` | 轻提示（1～512 字节，不含换行 / NUL） |
+| `host.setSetting` | `{ key, value }` | 写本插件 `settings.section` 的布尔开关；需要 `settings.write`，key 必须是已声明的 `switch.toggle` |
+
+> `host.showOriginal` / `host.retry` / `host.copy` 属后续契约，本宿主尚未开放；
+> 当前安装期只接受上表四个动作。
 
 规则：
 
-- `type: json` 的插件只能使用 `host.*` 动作；使用其它动作 → 安装期 `E_ACTION_UNKNOWN`。
-- `type: js` 可以使用任意动作 id；`host.*` 保留给宿主，插件不能注册同名动作。
+- 当前 static 页面（`type: json` 或 `js`）只接受 `host.*` 动作；其它动作安装期拒装。
+- 动态页面（`type: js` + `render`）的任意动作 id 属后续契约，本宿主尚未接线。
 - 未知动作 id → 宿主 toast「未知操作」+ 诊断，不崩。
 
 ### 5.3 `onAction` 返回值

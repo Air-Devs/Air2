@@ -14,6 +14,10 @@
 > （最多保留最近 5 个）。内容更新但权限集未变 ⇒ 不重确认；只有**权限集新增 / 变更 critical**
 > 或 **major 跨版本**才重走三次确认。新增「权限分组展示」（3.2.1）与「等价后果翻译」对照表（第九节）。
 > 决策见 ADR-024，改动摘要见 `P0-V3-CHANGELOG.md`。
+>
+> **P3c 变更（2026-11-29）**：权限目录新增低风险 `settings.write`（插件页面动作
+> `host.setSetting` 只能写本插件声明过的 `settings.section` 布尔开关）。当前目录共
+> **25 项**；本文第二节、§3.2.1 分组、§9 对照表与 `plugin.schema.json` 已同步。
 
 ---
 
@@ -117,6 +121,7 @@
 |---|---|---|---|---|---|
 | `ui.contribute` | 低 | ios | P2（slot / 主题）/ P3b（页面） | 往宿主 slot 放语义组件、覆盖主题 token、注册插件页面 | 只能用宿主词表里的 slot / component / icon；未知项降级 + 诊断，不拒载；页面 chrome 由宿主绘制 |
 | `ui.override` | 中 | ios | P3b | `hide` / `override` 宿主界面、整页替换、`launch.overlay` 内容替换（只能 `replace`） | 不得隐藏「插件管理」「安全模式横幅」「插件页面横幅」「取消启动」「启动失败页」；同 slot 只允许一个 L2 占位；安全模式优先禁用本权限的插件 |
+| `settings.write` | 低 | ios | P3b | 从插件页面动作 `host.setSetting` 写本插件 `settings.section` 里声明的布尔开关 | 只能写本插件声明过、且组件为 `switch.toggle` 的键；值只支持布尔；不能改宿主设置或其它插件 |
 
 > `ui.override` 不是 critical：它不能执行代码、不能碰数据，但能让界面「看起来不对」。
 > 真正的兜底是崩溃安全模式与「插件管理页永远可进」，不是授权弹窗。
@@ -218,7 +223,7 @@
 2. 包哈希显示前 8 位 + 后 4 位，点击可看完整 64 位；复制按钮复制完整值。
 3. 每个权限必须显示**人话后果**（取自第九节对照表，如「能改启动参数（可注入 javaagent）」），
    而不是权限 id；权限 id 只作为可展开的次要信息。同时标注风险级与生效阶段。
-4. 权限按 3.2.1 的 5 个后果组折叠展示，**不允许**把 24 项平铺成一列。
+4. 权限按 3.2.1 的 5 个后果组折叠展示，**不允许**把 25 项平铺成一列。
 5. 未到当前宿主里程碑的权限显示「当前版本不可用」，开关禁用。
 6. 「安装」按钮在 critical 未授权时仍可点；文案变为「安装（2 项高危未授权）」。
 7. 组合风险命中硬拒装时，这一页直接变成失败页，列出两个权限 id 与原因（见第四节）。
@@ -234,9 +239,9 @@
 | **联网** —— 能把数据发到网上 / 从网上下载东西 | `network.http`、`download.source`、`download.fetch`、`ui.web` |
 | **读你的数据** —— 能查看你的游戏文件与配置 | `files.game.read`、`files.export` |
 | **启动参数** —— 能改游戏如何启动（可注入代码） | `launch.args`、`launch.gameArgs`、`launch.classpath`、`launch.libraryPath`、`launch.env`、`launch.env.code`、`launch.properties`、`launch.tuning`、`java.agent`、`native.module` |
-| **改界面** —— 能改启动器看起来的样子 | `ui.contribute`、`ui.override`、`version.decorate`、`version.filter`、`instance.guard` |
+| **改界面** —— 能改启动器看起来的样子 | `ui.contribute`、`ui.override`、`settings.write`、`version.decorate`、`version.filter`、`instance.guard` |
 
-24 项权限的归属是**全覆盖且互斥**的（3 + 4 + 2 + 10 + 5 = 24），新增权限 id 必须落进其中一组，
+25 项权限的归属是**全覆盖且互斥**的（3 + 4 + 2 + 10 + 6 = 25），新增权限 id 必须落进其中一组，
 不允许出现「其它」组。`instance.guard` 归「改界面」是因为它只能拦下打开/编辑流程，不改数据。
 
 规则：
@@ -689,6 +694,7 @@ P1 的自动停用只针对**一个**插件（最近启用的那个），不做�
 | `native.module` | 能加载原生动态库（等同任意代码执行） | 安装页·启动参数组 / 确认 1～3 + 第 4 页 |
 | `ui.contribute` | 能往启动器界面里加东西（图标、按钮、主题色、插件页面） | 安装页·改界面组 / 管理页 |
 | `ui.override` | 能隐藏或替换启动器界面的一部分 | 安装页·改界面组 / 组合提示 |
+| `settings.write` | 能改这个插件自己的设置开关（只影响该插件） | 安装页·改界面组 / 管理页 |
 | `version.decorate` | 能改版本列表上显示的名字和图标（只影响显示） | 安装页·改界面组 / 管理页 |
 | `version.filter` | 能隐藏或置灰版本条目（只影响显示，不删文件） | 安装页·改界面组 / 管理页 |
 | `instance.guard` | 能在你打开游戏实例前拦一下（只能否决，不能改数据） | 安装页·改界面组 / 管理页 |

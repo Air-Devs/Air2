@@ -142,6 +142,7 @@ critical 默认关闭，用户必须逐项走三次 5 秒确认。没有「签�
 | `download.fetch` | 中 | 由插件发起下载任务（P4，需同时申请 `network.http`） |
 | `network.http` | 中 | 出站 HTTP（P4） |
 | `ui.override` | 中 | 隐藏 / 替换宿主界面、整页替换、`launch.overlay` 扩展（P3b） |
+| `settings.write` | 低 | 从插件页面动作 `host.setSetting` 写本插件 `settings.section` 的布尔开关 |
 | `instance.guard` | 中 | 打开/编辑实例前做检查（P4） |
 | `launch.args` | **critical** | 追加裸 JVM 参数 |
 | `launch.gameArgs` | **critical** | 追加游戏主类之后的参数（`--server` / `--width` 等） |
@@ -155,7 +156,7 @@ critical 默认关闭，用户必须逐项走三次 5 秒确认。没有「签�
 | `ui.web` | **critical** | 内嵌 WebView（P5） |
 
 `type: json` 只能申请 `version.decorate` / `download.source` / `version.filter` /
-`ui.contribute` / `ui.override`（没有运行时，其它权限给了也用不上 —— schema 会直接拒）。
+`ui.contribute` / `ui.override` / `settings.write`（没有运行时，其它权限给了也用不上 —— schema 会直接拒）。
 能力边界见第五节。
 
 **授权绑定的是权限，不是包字节**：更新内容时只要 `permissions` 不变、`major` 不变，用户的
@@ -220,7 +221,8 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 ```
 
 - `mode: "dynamic"` 只能用于 `type: "js"`；纯 JSON 插件只能用 `mode: "static"`（`root` 或 `source`）。
-- 纯 JSON 插件没有运行时 state，静态页面的绑定只会得到空值；文案请用 `{ "text": ... }` 字面量。
+- 纯 JSON 插件没有运行时 state；静态页只能用宿主只读绑定（`air2.settings.get(key)` /
+  插件版本 / 当前版本名），`state.*` / `item.*` 只会得到空值。其它文案请用 `{ "text": ... }` 字面量。
   JS 插件仍可在 `onPageOpen` / `setState` 里给静态页面 state。
 - 需要按数据渲染、响应点击的页面，必须写 JS 插件，见第七节。
 
@@ -335,7 +337,8 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 | 能做到 | 怎么做到 | 阶段 |
 |---|---|---|
 | 静态展示：图标、标题、副标题、徽标、主题色、组件布局 | `ui.slots`（叶子组件）/ `ui.theme` / `pages/*.json` 的静态树 | P2（页面 P3b） |
-| 声明式动作：关页面、打开本插件另一个页面、回到宿主原列表、重试、复制文本 | 页面节点上的 `action`，只能用 `host.*`（`host.close` / `host.openPage` / `host.showOriginal` / `host.retry` / `host.copy`） | P3b |
+| 声明式动作：关页面、打开本插件另一个页面、轻提示、写本插件设置 | 页面节点上的 `action`，只能用 `host.*`（`host.close` / `host.openPage` / `host.toast` / `host.setSetting`） | P3b / P3c |
+| 只读数据绑定：本插件设置值、插件版本、当前版本名 | 静态页面 `text.*` 的 `binding`：`air2.settings.get(key)` / `air2.plugin.version` / `air2.currentVersion.name` | P3b / P3c |
 | 静态过滤：按**固定字符串规则**隐藏 / 置顶版本 | `contributes.versionFilter` 的 `hidePatterns` / `pinPatterns`（各 ≤ 32 条字符串模式） | P4 |
 | 版本显示装饰：名字、副标题、徽标、图标 | `version.decorate` | P2 |
 | 追加下载镜像候选（静态 URL 模板） | `download.source` | P4 |
@@ -351,7 +354,7 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 | 异步（网络请求、等回调、定时器） | 没有执行环境，JSON 不能持有回调 | `type: js`（P3a） |
 | 状态机（多步流程、记住上次点击、撤销） | 变量在页面里，JSON 没有可变状态 | `type: js`（P3a） |
 | 按数据条件显隐 | `visibleWhen` 读的是 binding，纯 JSON 页面的 binding 恒为空值，条件永远按「不满足」处理 | `type: js`（P3a/P3b） |
-| 读取宿主/游戏数据并显示 | 纯 JSON 没有运行时，`binding` 只会得到 `null`（`PLUGIN-PAGE.md` 第二节） | `type: js` |
+| 读取宿主/游戏数据并显示 | 纯 JSON 没有运行时；只有宿主提供的只读绑定（`air2.settings.get(key)` / 插件版本 / 当前版本名）可用，`state.*` / `item.*` 恒为空 | `type: js` |
 | 读写文件、改启动参数、注入 agent、发网络请求 | 这些是 API 调用，不是声明 | `type: js` + 对应权限（多为 critical） |
 | HTML / 内联脚本 / WebView / 远程图片 | 硬禁，不是权限问题 | 不存在（P5 的 `ui.web` 也只是宿主控制的 WebView） |
 
@@ -360,7 +363,7 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 **一句话判据**：如果你在 JSON 里「想办法算点什么」、「想办法让它按数据变」，这个插件就不该是 `json`。
 
 - 症状 1：写了一大堆只有文案不同的静态页面，想模拟「按状态显示不同内容」→ 该用 `js` + `render`。
-- 症状 2：想把 `version.list` 里的字段引用到组件上 → 纯 JSON 页面的 binding 是空值，看不到数据。
+- 症状 2：想把 `version.list` 里的字段引用到组件上 → 纯 JSON 页面只能读宿主提供的只读绑定，看不到 `version.list` 的运行时字段。
 - 症状 3：想在按钮里做「先检查再执行」→ 没有回调，只能声明 `host.*` 动作。
 
 正确的拆法是「静态部分留 JSON、计算放 JS」：`type: js` 的插件也能用
@@ -599,7 +602,7 @@ air2.files.export(zip, { suggestedName: "MyPack.zip", mime: "application/zip" })
 
 ### 9.3 权限会怎么分组显示
 
-安装页不会把你申请的 24 项权限平铺成一列，而是按**后果**归为 5 组，**默认折叠**：
+安装页不会把你申请的 25 项权限平铺成一列，而是按**后果**归为 5 组，**默认折叠**：
 
 | 组标题（用户看到的） | 收纳的权限 |
 |---|---|
@@ -607,7 +610,7 @@ air2.files.export(zip, { suggestedName: "MyPack.zip", mime: "application/zip" })
 | **联网** —— 能把数据发到网上 / 从网上下载东西 | `network.http`、`download.source`、`download.fetch`、`ui.web` |
 | **读你的数据** —— 能查看你的游戏文件与配置 | `files.game.read`、`files.export` |
 | **启动参数** —— 能改游戏如何启动（可注入代码） | `launch.args`、`launch.gameArgs`、`launch.classpath`、`launch.libraryPath`、`launch.env`、`launch.env.code`、`launch.properties`、`launch.tuning`、`java.agent`、`native.module` |
-| **改界面** —— 能改启动器看起来的样子 | `ui.contribute`、`ui.override`、`version.decorate`、`version.filter`、`instance.guard` |
+| **改界面** —— 能改启动器看起来的样子 | `ui.contribute`、`ui.override`、`settings.write`、`version.decorate`、`version.filter`、`instance.guard` |
 
 对你的影响：
 
