@@ -24,6 +24,7 @@
 #import "A2GlassCard.h"
 #import "A2HomeLayout.h"
 #import "A2HomeRuntime.h"
+#import "A2HomeStore.h"
 #import "A2Metrics.h"
 #import "A2ThemeManager.h"
 #import "A2Typography.h"
@@ -48,6 +49,8 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 @property (nonatomic, strong) UIImageView *kindIconView;
 @property (nonatomic, strong) UIButton *menuButton;
 @property (nonatomic, strong) UIImageView *handleView;
+@property (nonatomic, strong, readwrite) UIView *resizeHandle;
+@property (nonatomic, strong) UIImageView *resizeIcon;
 @property (nonatomic, strong) UIView *contentContainer;
 @property (nonatomic, strong) CAShapeLayer *editBorderLayer;
 @property (nonatomic, assign, getter=isLifted) BOOL lifted;
@@ -65,6 +68,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 - (NSString *)metaTextForVersion:(A2Version *)version;
 - (void)buildGreeting;
 - (void)buildCalendar;
+- (void)buildCalendarMiniGridFromDate:(NSDate *)now;
 - (void)buildVersionList:(BOOL)pinned;
 - (void)buildUnavailableKind;
 - (void)buildShortcut;
@@ -73,6 +77,9 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 - (void)handleMenuTap;
 - (void)setPressed:(BOOL)pressed;
 - (void)updateStateLayerAnimated:(BOOL)animated;
+- (void)applyCardVisualOptions;
+- (UIFont *)styledFontForBaseFont:(UIFont *)base;
+- (void)applyFontOptionsToView:(UIView *)view;
 
 @end
 
@@ -83,6 +90,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     if (!self) return nil;
     _card = card;
     _displayColumnSpan = A2HomeSpanForSize(card.size).columns;
+    _displayRowSpan = A2HomeSpanForSize(card.size).rows;
     _contentHeights = [NSMutableArray array];
     self.backgroundColor = UIColor.clearColor;
     self.clipsToBounds = NO;   // 阴影要画到卡片外面（M3 elevation）
@@ -140,6 +148,21 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     [_menuButton addTarget:self action:@selector(handleMenuTap) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_menuButton];
 
+    // 右下角 resize 手柄：编辑态直接拖它改尺寸（不是长按）。
+    _resizeHandle = [[UIView alloc] initWithFrame:CGRectZero];
+    _resizeHandle.backgroundColor = UIColor.clearColor;
+    _resizeHandle.hidden = YES;
+    _resizeHandle.userInteractionEnabled = YES;
+    [self addSubview:_resizeHandle];
+
+    _resizeIcon = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _resizeIcon.contentMode = UIViewContentModeScaleAspectFit;
+    UIImageSymbolConfiguration *resizeCfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+    _resizeIcon.image = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"
+                                withConfiguration:resizeCfg];
+    [_resizeHandle addSubview:_resizeIcon];
+
     _contentContainer = [[UIView alloc] initWithFrame:CGRectZero];
     _contentContainer.clipsToBounds = YES;
     [self addSubview:_contentContainer];
@@ -149,6 +172,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 
     [self rebuildContent];
     [self applyTheme];
+    [self applyCardVisualOptions];
     return self;
 }
 
@@ -157,8 +181,10 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 - (void)updateCard:(A2HomeCard *)card {
     _card = card;
     self.displayColumnSpan = A2HomeSpanForSize(card.size).columns;
+    _displayRowSpan = A2HomeSpanForSize(card.size).rows;
     [self rebuildContent];
     [self applyTheme];
+    [self applyCardVisualOptions];
     [self setNeedsLayout];
 }
 
@@ -166,6 +192,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     _editing = editing;
     _menuButton.hidden = !editing;
     _handleView.hidden = !editing;
+    _resizeHandle.hidden = !editing;
     _editBorderLayer.hidden = !editing;
     // 编辑态内容不可交互 —— 这样「编辑时误点启动游戏」不可能发生。
     _contentContainer.userInteractionEnabled = !editing;
@@ -175,6 +202,13 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 - (void)setDisplayColumnSpan:(NSInteger)span {
     if (_displayColumnSpan == span) return;
     _displayColumnSpan = span;
+    [self rebuildContent];
+    [self setNeedsLayout];
+}
+
+- (void)setDisplayRowSpan:(NSInteger)span {
+    if (_displayRowSpan == span) return;
+    _displayRowSpan = span;
     [self rebuildContent];
     [self setNeedsLayout];
 }
@@ -197,11 +231,67 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     _kindIconView.tintColor = s.cOnPrimaryContainer;
     _menuButton.tintColor = s.cOnSurfaceVariant;
     _handleView.tintColor = s.cOnSurfaceVariant;
+    _resizeIcon.tintColor = s.cPrimary;
 
     // 内容里的文字色在构建时取自当前主题；换主题时整体重建一次最省心
     // （卡片数量个位数，代价可忽略，且能保证配色一致）。
     [self rebuildContent];
+    [self applyCardVisualOptions];
     [self setNeedsLayout];
+}
+
+#pragma mark - 外观 / 字体
+
+- (void)applyCardVisualOptions {
+    A2HomeCardOptions *o = self.card.options;
+    A2HomeStore *store = A2HomeStore.shared;
+    BOOL unified = store.unifiedCardStyle;
+    CGFloat radius = unified ? store.unifiedCardCornerRadius
+                             : ((o.cardCornerRadius > 0) ? o.cardCornerRadius : A2RadiusM);
+    CGFloat opacity = unified ? store.unifiedCardOpacity
+                              : ((o.cardOpacity > 0) ? o.cardOpacity : 1.0);
+    _background.cornerRadius = radius;
+    _stateLayer.layer.cornerRadius = radius;
+    _editBorderLayer.path = [UIBezierPath bezierPathWithRoundedRect:self.bounds
+                                                     cornerRadius:radius].CGPath;
+    _background.alpha = opacity;
+}
+
+- (UIFont *)styledFontForBaseFont:(UIFont *)base {
+    if (base == nil) return nil;
+    A2HomeCardOptions *o = self.card.options;
+    A2HomeStore *store = A2HomeStore.shared;
+    BOOL unified = store.unifiedCardStyle;
+    UIFontDescriptor *descriptor = base.fontDescriptor;
+    NSString *design = unified ? store.unifiedFontDesign : o.fontDesign;
+    if (design.length == 0) design = @"system";
+    UIFontDescriptorSystemDesign systemDesign = nil;
+    if ([design isEqualToString:@"rounded"]) {
+        systemDesign = UIFontDescriptorSystemDesignRounded;
+    } else if ([design isEqualToString:@"serif"]) {
+        systemDesign = UIFontDescriptorSystemDesignSerif;
+    } else if ([design isEqualToString:@"mono"]) {
+        systemDesign = UIFontDescriptorSystemDesignMonospaced;
+    }
+    if (systemDesign != nil) {
+        UIFontDescriptor *styled = [descriptor fontDescriptorWithDesign:systemDesign];
+        if (styled != nil) descriptor = styled;
+    }
+    CGFloat scale = unified ? store.unifiedFontScale
+                            : ((o.fontScale > 0) ? o.fontScale : 1.0);
+    if (scale <= 0) scale = 1.0;
+    CGFloat size = MAX(9.0, base.pointSize * scale);
+    return [UIFont fontWithDescriptor:descriptor size:size] ?: base;
+}
+
+- (void)applyFontOptionsToView:(UIView *)view {
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        label.font = [self styledFontForBaseFont:label.font];
+    }
+    for (UIView *child in view.subviews) {
+        [self applyFontOptionsToView:child];
+    }
 }
 
 #pragma mark - 布局
@@ -233,8 +323,10 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     }
 
     _editBorderLayer.frame = bounds;
+    CGFloat radius = (self.card.options.cardCornerRadius > 0)
+        ? self.card.options.cardCornerRadius : A2RadiusM;
     _editBorderLayer.path = [UIBezierPath bezierPathWithRoundedRect:bounds
-                                                     cornerRadius:A2RadiusM].CGPath;
+                                                     cornerRadius:radius].CGPath;
 
     CGFloat contentTop = headerY + titleHeight + A2SpaceS;
     CGFloat contentBottom = CGRectGetHeight(bounds) - A2SpaceM;
@@ -264,6 +356,12 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
         y += h;
     }
     _contentContainer.frame = CGRectMake(0, 0, CGRectGetWidth(bounds), CGRectGetHeight(bounds));
+
+    CGFloat grip = 34.0;
+    _resizeHandle.frame = CGRectMake(CGRectGetWidth(bounds) - grip - 4,
+                                     CGRectGetHeight(bounds) - grip - 4,
+                                     grip, grip);
+    _resizeIcon.frame = CGRectMake((grip - 16) / 2, (grip - 16) / 2, 16, 16);
 }
 
 #pragma mark - 内容构建
@@ -296,6 +394,10 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
         case A2HomeCardKindShortcutServer: [self buildShortcut]; break;
         case A2HomeCardKindShortcutCustom: [self buildCustomCard]; break;
     }
+
+    // 标题与内容统一走用户字体/字号；内容标签每次重建都是新对象，不会重复缩放。
+    _titleLabel.font = [self styledFontForBaseFont:[A2Typography titleCard]];
+    [self applyFontOptionsToView:self.contentContainer];
 }
 
 - (UILabel *)addLabelWithText:(NSString *)text font:(UIFont *)font color:(UIColor *)color height:(CGFloat)height {
@@ -415,6 +517,71 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 
     NSString *sub = [NSString stringWithFormat:@"%ld 月 · %@", (long)c.month, weekdays[weekdayIndex]];
     [self addLabelWithText:sub font:[A2Typography body] color:s.cOnSurfaceVariant height:22];
+
+    // 1x2 / 2x2 的日历卡纵向很空：下面铺 6 行 mini 月历，
+    // 1x1 / 2x1 保持原来的大字 + 月/星期。
+    if (self.displayRowSpan >= 2) {
+        [self buildCalendarMiniGridFromDate:now];
+    }
+}
+
+- (void)buildCalendarMiniGridFromDate:(NSDate *)now {
+    A2ColorScheme *s = A2ThemeManager.shared.scheme;
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDateComponents *c = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay)
+                                  fromDate:now];
+    NSDateComponents *firstComponents = [c copy];
+    firstComponents.day = 1;
+    NSDate *first = [cal dateFromComponents:firstComponents];
+    if (first == nil) first = now;
+    NSInteger firstWeekday = [cal component:NSCalendarUnitWeekday fromDate:first]; // 1 = Sunday
+    NSInteger leading = (firstWeekday - cal.firstWeekday + 7) % 7;
+    NSRange days = [cal rangeOfUnit:NSCalendarUnitDay inUnit:NSCalendarUnitMonth forDate:now];
+
+    NSArray<NSString *> *weekdays = @[@"日", @"一", @"二", @"三", @"四", @"五", @"六"];
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[]];
+    header.translatesAutoresizingMaskIntoConstraints = YES;   // 卡片内容用手工 frame
+    header.axis = UILayoutConstraintAxisHorizontal;
+    header.distribution = UIStackViewDistributionFillEqually;
+    header.alignment = UIStackViewAlignmentCenter;
+    for (NSString *w in weekdays) {
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+        label.translatesAutoresizingMaskIntoConstraints = NO;
+        label.text = w;
+        label.font = [UIFont systemFontOfSize:9 weight:UIFontWeightMedium];
+        label.textColor = s.cOnSurfaceVariant;
+        label.textAlignment = NSTextAlignmentCenter;
+        [header addArrangedSubview:label];
+    }
+    [self.contentContainer addSubview:header];
+    [self.contentHeights addObject:@(14)];
+
+    for (NSInteger rowIndex = 0; rowIndex < 6; rowIndex++) {
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[]];
+        row.translatesAutoresizingMaskIntoConstraints = YES;   // 同上：内容层手工 frame
+        row.axis = UILayoutConstraintAxisHorizontal;
+        row.distribution = UIStackViewDistributionFillEqually;
+        row.alignment = UIStackViewAlignmentCenter;
+        for (NSInteger col = 0; col < 7; col++) {
+            NSInteger dayNumber = rowIndex * 7 + col - leading + 1;
+            UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+            label.translatesAutoresizingMaskIntoConstraints = NO;
+            label.font = [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
+            label.textAlignment = NSTextAlignmentCenter;
+            if (dayNumber >= 1 && dayNumber <= (NSInteger)days.length) {
+                label.text = [NSString stringWithFormat:@"%ld", (long)dayNumber];
+                BOOL today = (dayNumber == c.day);
+                label.textColor = today ? s.cPrimary : s.cOnSurfaceVariant;
+                label.font = [UIFont systemFontOfSize:10
+                                               weight:(today ? UIFontWeightSemibold : UIFontWeightRegular)];
+            } else {
+                label.text = @"";
+            }
+            [row addArrangedSubview:label];
+        }
+        [self.contentContainer addSubview:row];
+        [self.contentHeights addObject:@(15)];
+    }
 }
 
 - (void)buildVersionList:(BOOL)pinned {

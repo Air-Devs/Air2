@@ -57,16 +57,19 @@
 #import "A2PluginContributionHost.h"   // ★插件 P2 接线★ 主页三处插入点（① ② ⑥）
 #import "A2SettingsSection.h"          // ⑥ home.section 与设置页同一种「整块分区」
 
-// ★主页网格（实验）★ 开关 = home.ui.gridEnabled（默认 NO，见 A2HomeStore）。
-// 全关时下面这几个模块只会被读一次设置，不建任何视图 ⇒ 经典三区行为不变。
+// ★主页网格★ 开关 = home.ui.gridEnabled（默认 YES，见 A2HomeStore）。
+// 关闭时下面这几个模块只会被读一次设置，不建任何视图 ⇒ 经典三区行为不变。
 #import "A2HomeGridView.h"                   // 卡片区（滚动 + 排布 + 拖拽）
 #import "A2HomeStore.h"                      // 布局读写 + 网格开关（A2Settings 托管）
 #import "A2HomeRuntime.h"                    // 卡片引用 → 真实版本（软失败，不删卡）
 #import "A2HomeWidgetPickerViewController.h" // didRequestAddCard 的下钻面板
 #import "A2Settings.h"                       // 监听 A2SettingsDidChangeNotification 热应用
+#import "A2OptionSheet.h"                    // 卡片菜单 / 主页菜单（M3 选项面板）
+#import "A2InputDialog.h"                    // 新建 / 重命名方案、问候文案
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   // 导入布局只收 JSON
 
 
-@interface A2LauncherViewController () <A2HomeGridViewDelegate>
+@interface A2LauncherViewController () <A2HomeGridViewDelegate, UIDocumentPickerDelegate>
 /// ★最近一次被点的卡片（Zoom 转场的起始视图）★
 @property (nonatomic, weak) UIView *lastTapSourceView;
 /// ★实际按下位置（窗口坐标）★ Zoom 转场用它当圆心
@@ -77,6 +80,8 @@
 @property (nonatomic, strong) UIView *topBar;
 @property (nonatomic, strong) UILabel *appNameLabel;
 @property (nonatomic, strong) UIStackView *topTrailingStack;
+/// 顶栏只剩「插件 toolbar action」时才有 52pt；没有标题/主页动作时折成 8pt 呼吸。
+@property (nonatomic, strong, nullable) NSLayoutConstraint *topBarHeightConstraint;
 
 /// 右侧操作栏
 @property (nonatomic, strong) UIView *panelContainer;
@@ -99,7 +104,7 @@
 /// 主卡（单卡三段式：账户 / 版本 / 启动）
 @property (nonatomic, strong) A2GlassCard *mainCard;
 @property (nonatomic, strong) UIStackView *mainStack;
-@property (nonatomic, strong) UIControl *accountSection;
+@property (nonatomic, strong) UIView *accountSection;
 @property (nonatomic, strong) UIControl *versionSection;
 
 @property (nonatomic, strong) UILabel *plusLabel;
@@ -122,14 +127,16 @@
 /// 插件动作的点击处理：P2 没有动作运行时，只能如实说明（不假装执行）。
 - (void)handlePluginAction:(A2PluginSlotContribution *)entry;
 
-#pragma mark 主页网格（实验，home.ui.gridEnabled 默认 NO）
+#pragma mark 主页网格（home.ui.gridEnabled 默认 YES）
 /// 网格模式的内容区（左侧 70%）。★开关 OFF 时恒为 nil★ —— 经典三区的层级与约束一条都没动过。
 @property (nonatomic, strong, nullable) UIView *homeContentContainer;
-/// 内容区的垂直栈：编辑条 → 网格 → 插件分区（home.section 在网格模式下的落点）。
+/// 内容区的垂直栈：网格 → 插件分区（home.section 在网格模式下的落点）。
 @property (nonatomic, strong, nullable) UIStackView *homeContentStack;
 @property (nonatomic, strong, nullable) A2HomeGridView *homeGridView;
 @property (nonatomic, strong, nullable) UIButton *homeEditButton;
 @property (nonatomic, strong, nullable) UIButton *homeAddButton;
+/// 主页「更多」：布局模式 / 方案 / 导入导出 / 恢复默认。与编辑 / 加卡一起放账户卡左侧动作网格。
+@property (nonatomic, strong, nullable) UIButton *homeMoreButton;
 /// 当前生效的布局文档（`A2HomeStore` 读出来那一篇；写回也走它，不自建存储）。
 @property (nonatomic, strong, nullable) A2HomeDocument *homeDocument;
 /// 内容区自身的约束（拆网格时先停用，避免约束指向已移除的视图）。
@@ -137,27 +144,63 @@
 
 /// 按开关建 / 拆网格内容区（幂等）。调用点：viewDidLoad / viewWillAppear / handleHomeSettingsChanged:。
 - (void)refreshHomeGridMode;
-/// 只建（已建则直接返回）：内容区 + 编辑条 + A2HomeGridView + 从 A2HomeStore 读方案。
+/// 网格关闭时隐藏账户卡左侧的编辑 / 加卡 / 更多；网格开启时恢复。
+- (void)updateAccountActionButtons;
+/// 编辑按钮在「编辑 ↔ 完成」之间换图标。
+- (void)updateHomeEditButtonAppearance;
+/// 顶栏只有插件 toolbar.action 时显示，否则折成 8pt 呼吸。
+- (void)updateTopBarVisibility;
+/// 只建（已建则直接返回）：内容区 + A2HomeGridView + 从 A2HomeStore 读方案；编辑/加卡/更多在账户卡。
 - (void)buildHomeGridContent;
 /// 只拆（未建则直接返回）：先 flush 未落盘的改动，再撤视图与约束。
 - (void)teardownHomeGridContent;
 /// 编辑 / 完成（网格的拖拽与卡片 ⋯ 菜单只在编辑态可达）。
 - (void)toggleHomeGridEditing;
+/// 用当前 `_homeDocument.activeProfile` 重画网格 + 横幅 + 判据行。
+- (void)refreshHomeGrid;
 /// ＋ 卡片：下钻 A2HomeWidgetPickerViewController（加完即 reload + 走合并窗口落盘）。
 - (void)presentHomeCardPicker;
+/// 加卡 / 换目标共用一个 picker；`cardID` 非空时替换该卡的内容，保留 id/尺寸/坐标。
+- (void)presentHomePickerWithReplacingCardID:(nullable NSString *)cardID;
+- (void)acceptPickedCard:(A2HomeCard *)card replacing:(nullable NSString *)replacingCardID;
+/// 编辑态点卡片 ⋯：尺寸 / 更换目标 / 最近条数 / 编辑自定义卡 / 问候文案 / 移除。
+- (void)presentCardMenuForCardID:(NSString *)cardID;
+- (void)presentCardAppearanceMenuForCardID:(NSString *)cardID;
+- (void)changeSizeOfCardID:(NSString *)cardID to:(A2HomeCardSize)size;
+- (void)changeCornerRadiusOfCardID:(NSString *)cardID to:(CGFloat)radius;
+- (void)changeOpacityOfCardID:(NSString *)cardID to:(CGFloat)opacity;
+- (void)changeFontDesignOfCardID:(NSString *)cardID to:(NSString *)design;
+- (void)changeFontScaleOfCardID:(NSString *)cardID to:(CGFloat)scale;
+- (void)changeRecentLimitOfCardID:(NSString *)cardID to:(NSInteger)limit;
+- (void)editGreetingTextForCardID:(NSString *)cardID;
+- (void)confirmRemoveCardID:(NSString *)cardID;
+- (void)removeCardID:(NSString *)cardID;
+/// 主页「更多」：布局网格/自由、布局方案、导出/导入、恢复默认。
+- (void)presentHomeMoreMenu;
+- (void)setHomeLayoutMode:(A2HomeLayoutMode)mode;
+- (void)presentHomeProfileMenu;
+- (void)selectHomeProfileID:(NSString *)profileID;
+- (void)createHomeProfile;
+- (void)renameCurrentHomeProfile;
+- (void)deleteCurrentHomeProfile;
+- (void)confirmRestoreDefaultHome;
+- (void)restoreDefaultHome;
+- (void)exportHomeLayout;
+- (void)importHomeLayout;
 /// 卡片本体被点：内置卡按现有快捷入口分发，插件卡只如实说明「暂不支持」。
 - (void)activateHomeCard:(A2HomeCard *)card;
 /// 自定义卡的跳转（内置页 / 网址），全部复用本 VC 已有的导航入口。
 - (void)jumpToHomePage:(A2HomeJumpPage)page urlString:(nullable NSString *)urlString;
 /// 启动某个版本：切当前版本后走本 VC 的 launchGame（不新造启动链）。
 - (void)activateHomeVersion:(A2Version *)version;
-/// 编辑态 ⋯：确认框 → removeHomeCard:（走 A2HomeStore 的落盘，不自造存储）。
-- (void)confirmRemoveHomeCard:(A2HomeCard *)card;
-- (void)removeHomeCard:(A2HomeCard *)card;
+/// 只读布局上禁止进入编辑 / 改结构；统一提示，避免每个入口各写一份文案。
+- (BOOL)ensureHomeWritable;
 /// 把 `homeDocument` 交给 A2HomeStore 的 250ms 合并窗口（只读模式不写）。
 - (void)commitHomeDocumentChange;
-/// A2SettingsDidChangeNotification：网格开关变了就地重画（不用杀进程）。
+/// A2SettingsDidChangeNotification：网格开关 / 统一卡片外观变了就地重画。
 - (void)handleHomeSettingsChanged:(NSNotification *)note;
+/// A2HomeStoreDidChangeDocumentNotification：设置页改了布局（加 / 移插件卡）⇒ 重读文档重画。
+- (void)handleHomeDocumentChanged:(NSNotification *)note;
 @end
 
 @implementation A2LauncherViewController
@@ -181,7 +224,7 @@
     [self setupTopBar];
     [self setupSidePanel];
 
-    // ★主页网格（实验）★ 开关 ON 才建内容区；OFF 时这里只读一次设置，什么都不建。
+    // ★主页网格★ 开关 ON 才建内容区；OFF 时这里只读一次设置，什么都不建。
     // 必须排在 reloadPluginInsertions 之前：home.section 的落点跟着模式走（内容区 / 右栏）。
     [self refreshHomeGridMode];
 
@@ -212,7 +255,11 @@
                                           selector:@selector(handleHomeSettingsChanged:)
                                               name:A2SettingsDidChangeNotification
                                             object:nil];
-
+    // ★插件卡片★ 设置页把一张插件卡加进 / 移出布局 ⇒ 主页重读文档（不用杀进程）。
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(handleHomeDocumentChanged:)
+                                              name:A2HomeStoreDidChangeDocumentNotification
+                                            object:nil];
     [self handleDataChanged];
 }
 
@@ -251,30 +298,24 @@
     _topBar = [[UIView alloc] initWithFrame:CGRectZero];
     _topBar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_topBar];
+    _topBarHeightConstraint = [_topBar.heightAnchor constraintEqualToConstant:A2TopBarHeight];
 
     _appNameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _appNameLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _appNameLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     _appNameLabel.text = @"Air2";
+    _appNameLabel.hidden = YES;   // 2026-11-28：标题删除；顶栏只服务插件 toolbar.action
     [_topBar addSubview:_appNameLabel];
 
     _topTrailingStack = [[UIStackView alloc] initWithArrangedSubviews:@[]];
     _topTrailingStack.translatesAutoresizingMaskIntoConstraints = NO;
     _topTrailingStack.axis = UILayoutConstraintAxisHorizontal;
-    _topTrailingStack.spacing = A2SpaceXS;
+    _topTrailingStack.spacing = A2SpaceM;   // 只剩插件 toolbar.action 时使用
     [_topBar addSubview:_topTrailingStack];
 
-    // 三个入口：账户 / 下载 / 设置
-    NSArray<NSArray<NSString *> *> *items = @[
-        @[@"person.crop.circle", @"openAccount"],
-        @[@"arrow.down.circle",  @"openDownload"],
-        @[@"gearshape",          @"openSettings"],
-    ];
-    for (NSArray<NSString *> *item in items) {
-        [self addTopBarButtonWithSymbol:item[0] selectorName:item[1]];
-    }
-    // 插件按钮不在这里加：由 reloadPluginInsertions（viewDidLoad / viewWillAppear）统一画，
-    // 免得「初始化加一遍、回到主页再加一遍」。
+    // 内置的账户 / 下载 / 设置，以及主页的编辑 / 加卡 / 更多，
+    // 全部搬进账户卡左侧的动作网格（buildAccountSection）。
+    // 顶栏只留给插件 toolbar.action；没有插件时 updateTopBarVisibility 会折成 8pt 呼吸。
 }
 
 - (void)addTopBarButtonWithSymbol:(NSString *)symbol selectorName:(NSString *)name {
@@ -332,6 +373,18 @@
     [self installPluginToolbarActions];
     [self installCardBadges];
     [self installHomeSections];
+    [self updateTopBarVisibility];
+}
+
+/// 顶栏不再承载标题/主页六动作，只给插件 toolbar.action 用。
+/// 没有插件按钮时折成 0，让网格和右栏从安全区顶部开始。
+- (void)updateTopBarVisibility {
+    if (_topBarHeightConstraint == nil) return;
+    BOOL hasPluginActions = (_topTrailingStack.arrangedSubviews.count > 0);
+    _topBar.hidden = !hasPluginActions;
+    // 没有插件动作时不留 52pt 空条，但保留 8pt 顶部呼吸，避免卡片顶到屏幕圆角。
+    _topBarHeightConstraint.constant = hasPluginActions ? A2TopBarHeight : A2SpaceS;
+    [self.view setNeedsLayout];
 }
 
 /// `home.toolbar.action`（PLUGIN-COMPAT 2.2：放按钮/开关，上限 4，多者按排序键取前 4）。
@@ -402,17 +455,9 @@
 ///   卡内是分层的 —— 账户区在上、版本区在下，
 ///   中间靠 top/bottom 锚点撑开。
 ///   空间大时中间自然形成呼吸感，而不是把元素堆在顶部。
-///   之前的做法是内容自适应 + 居中，视觉上像「漂浮的小盒子」。
-///
-/// 这里用两个 spacer 实现同样的分层：
-///   账户卡（定高） + spacer（弹性） + 版本卡（定高）
-/// spacer 吸收多余空间，卡片贴住上下两端。
-/// 右栏的垂直布局：三张卡按自然高度从顶部依次排列。
-///
-/// 之前是「撑满高度 + 卡片拉伸」，但右侧只有两张卡时，
-/// 卡片会被拉得很长而内容稀疏，看起来是变形的。
-/// 改成内容自适应后，卡片保持自然比例，下方留白 ——
-/// 留白比拉伸好看。
+/// 右栏只有一张主卡：大屏用 750 的填充约束让它贴住上下，
+/// 卡内 spacer 吸收多余高度；启动按钮固定 52pt，不会被拉长。
+/// 小屏（iPhone 横屏）内容放不下时，750 约束自动让位，卡片按内容收缩。
 - (void)setupPanelPlacement {
     // 侧栏是固定容器，不滚动。
     // 内容从顶部按 12pt 外边距开始，卡片按内容高度排列。
@@ -434,9 +479,18 @@
                                                         constant:-A2PanelOuterPadding * 2],
     ]];
 
-    // 卡片按内容撑高，不互相争抢空间
+    // 大屏：主卡尽量填满右栏（750 可被小屏内容高度压破）；
+    // 富余高度由卡内 spacer 吸收，启动按钮自己固定 52pt。
+    NSLayoutConstraint *fillPanel =
+        [_mainCard.heightAnchor constraintEqualToAnchor:_panelContainer.heightAnchor
+                                               constant:-A2PanelOuterPadding * 2];
+    fillPanel.priority = 750;
+    fillPanel.active = YES;
+
+    // 主卡不再强制“只按内容撑高”：允许 750 的填充约束把它拉高；
+    // 内容压缩阻力保持 required，小屏放不下时优先压 spacer 而不是裁内容。
     for (UIView *card in @[_mainCard]) {
-        [card setContentHuggingPriority:UILayoutPriorityRequired
+        [card setContentHuggingPriority:250
                                 forAxis:UILayoutConstraintAxisVertical];
         [card setContentCompressionResistancePriority:UILayoutPriorityRequired
                                               forAxis:UILayoutConstraintAxisVertical];
@@ -474,7 +528,7 @@
         [_topBar.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_topBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_topBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_topBar.heightAnchor constraintEqualToConstant:A2TopBarHeight],
+        _topBarHeightConstraint,
 
         [_appNameLabel.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor constant:A2PanelOuterPadding],
         [_appNameLabel.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
@@ -543,11 +597,12 @@
     [self tintTaggedViewsIn:_topBar color:s.cOnSurfaceVariant];
     [self tintTaggedViewsIn:_mainCard color:s.cOnSurfaceVariant];
 
-    // ---- 主页网格（实验）----
-    // 网格未启用时这两行都是 nil 判断，经典路径一点没多。
+    // ---- 主页网格 ----
+    // 网格未启用时这几行都是 nil 判断，经典路径一点没多。
     if (_homeGridView != nil) [_homeGridView applyTheme];
     if (_homeEditButton != nil) _homeEditButton.tintColor = s.cOnSurfaceVariant;
     if (_homeAddButton != nil) _homeAddButton.tintColor = s.cPrimary;
+    if (_homeMoreButton != nil) _homeMoreButton.tintColor = s.cOnSurfaceVariant;
 }
 
 #pragma mark - 数据刷新
@@ -635,8 +690,16 @@
     [self buildVersionSection];
     [self buildLaunchSection];
 
+    // 主卡大屏时填满右栏，但多余高度不能给启动按钮：
+    // 中间放一个低 hugging 的 spacer，把富余高度变成“版本段与按钮之间”的留白。
+    UIView *spacer = [[UIView alloc] initWithFrame:CGRectZero];
+    spacer.translatesAutoresizingMaskIntoConstraints = NO;
+    spacer.userInteractionEnabled = NO;
+    [spacer setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisVertical];
+    [spacer setContentCompressionResistancePriority:1 forAxis:UILayoutConstraintAxisVertical];
+
     _mainStack = [[UIStackView alloc] initWithArrangedSubviews:
-                  @[_accountSection, _versionSection, _launchButton]];
+                  @[_accountSection, _versionSection, spacer, _launchButton]];
     _mainStack.translatesAutoresizingMaskIntoConstraints = NO;
     _mainStack.axis = UILayoutConstraintAxisVertical;
     _mainStack.spacing = A2SpaceL;
@@ -717,10 +780,10 @@
     }
 }
 
-#pragma mark - 主页网格（实验）
+#pragma mark - 主页网格
 
-//  开关 = home.ui.gridEnabled（A2HomeStore.gridEnabled），★默认 NO★。
-//  ON  ：左 70% 的内容区换成 A2HomeGridView（编辑条 + 网格 + 插件分区）；
+//  开关 = home.ui.gridEnabled（A2HomeStore.gridEnabled），★默认 YES★。
+//  ON  ：左 70% 的内容区换成 A2HomeGridView（网格 + 插件分区），编辑/加卡/更多在账户卡；
 //  OFF ：不建任何视图、不加任何约束 —— 上面的经典三区（顶栏 / 右栏主卡）一字未改。
 //
 //  为什么内容区是「新增一层」而不是改现有骨架：经典路径里左 70% 只有背景，没有内容列；
@@ -734,6 +797,29 @@
     } else {
         [self teardownHomeGridContent];
     }
+    [self updateAccountActionButtons];
+}
+
+/// 三个主页动作在账户卡左侧；网格关闭时它们没有意义，直接隐藏，
+/// 账户卡左侧只剩账号 / 下载 / 设置三个全局入口。
+- (void)updateAccountActionButtons {
+    if (_homeEditButton == nil) return;
+    BOOL grid = A2HomeStore.shared.gridEnabled;
+    _homeEditButton.hidden = !grid;
+    _homeAddButton.hidden = !grid;
+    _homeMoreButton.hidden = !grid;
+    [self updateHomeEditButtonAppearance];
+}
+
+- (void)updateHomeEditButtonAppearance {
+    if (_homeEditButton == nil) return;
+    BOOL editing = (_homeGridView != nil && _homeGridView.isEditing);
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
+    [_homeEditButton setImage:[UIImage systemImageNamed:(editing ? @"checkmark" : @"square.and.pencil")
+                                             withConfiguration:cfg]
+                      forState:UIControlStateNormal];
+    _homeEditButton.accessibilityLabel = editing ? @"完成编辑" : @"编辑主页";
 }
 
 - (void)buildHomeGridContent {
@@ -745,44 +831,18 @@
     _homeContentStack = [[UIStackView alloc] initWithFrame:CGRectZero];
     _homeContentStack.translatesAutoresizingMaskIntoConstraints = NO;
     _homeContentStack.axis = UILayoutConstraintAxisVertical;
-    _homeContentStack.spacing = A2SpaceS;
+    _homeContentStack.spacing = 4.0;
     _homeContentStack.layoutMarginsRelativeArrangement = YES;
-    // 左右只留 12：网格自身还有 24 的内边距，再大会把卡片挤到屏幕中间。
-    _homeContentStack.layoutMargins = UIEdgeInsetsMake(0, A2PanelOuterPadding,
-                                                       A2PanelOuterPadding, A2PanelOuterPadding);
+    // 上下 0：内容区直接贴住右栏主卡的 top/bottom，四条边完全对齐。
+    _homeContentStack.layoutMargins = UIEdgeInsetsMake(0, 4, 0, 4);
     [_homeContentContainer addSubview:_homeContentStack];
 
-    // ---- 编辑条：编辑/完成 + ＋卡片 ----
-    // 为什么要有这一条：网格的拖拽与卡片 ⋯ 菜单只在 editing 下可达，
-    // 没有入口就等于把这两个回调做成死代码。入口放在内容区内，不碰顶栏。
-    UIView *header = [[UIView alloc] initWithFrame:CGRectZero];
-    header.translatesAutoresizingMaskIntoConstraints = NO;
-
-    _homeEditButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    _homeEditButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [_homeEditButton setTitle:@"编辑" forState:UIControlStateNormal];
-    _homeEditButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    _homeEditButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    [_homeEditButton addTarget:self action:@selector(toggleHomeGridEditing)
-              forControlEvents:UIControlEventTouchUpInside];
-
-    _homeAddButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    _homeAddButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [_homeAddButton setTitle:@"＋ 卡片" forState:UIControlStateNormal];
-    _homeAddButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    _homeAddButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentTrailing;
-    [_homeAddButton addTarget:self action:@selector(presentHomeCardPicker)
-             forControlEvents:UIControlEventTouchUpInside];
-
-    [header addSubview:_homeEditButton];
-    [header addSubview:_homeAddButton];
-
+    // 编辑 / ＋ / ⋯ 已在 buildAccountSection 的账户卡左侧创建；
+    // 这里只建网格本体，卡片从顶栏下沿开始、横向吃满内容区。
     // ---- 网格本体 ----
     _homeGridView = [[A2HomeGridView alloc] initWithFrame:CGRectZero];
     _homeGridView.translatesAutoresizingMaskIntoConstraints = NO;
     _homeGridView.delegate = self;
-
-    [_homeContentStack addArrangedSubview:header];
     [_homeContentStack addArrangedSubview:_homeGridView];
 
     // ★视图层级★：叠在背景之上；不盖顶栏、不盖右栏（右边界贴右栏左沿）。
@@ -791,21 +851,16 @@
     NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray array];
     [constraints addObjectsFromArray:@[
         [_homeContentContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [_homeContentContainer.topAnchor constraintEqualToAnchor:_topBar.bottomAnchor],
+        // 高度直接绑右栏主卡：上边 = 主卡上边，下边 = 主卡下边。
+        // 这样卡片区不会比右栏高，也不会因为 safeArea/容器 padding 多出一截。
+        [_homeContentContainer.topAnchor constraintEqualToAnchor:_mainCard.topAnchor],
         [_homeContentContainer.trailingAnchor constraintEqualToAnchor:_panelContainer.leadingAnchor],
-        [_homeContentContainer.bottomAnchor constraintEqualToAnchor:
-            self.view.safeAreaLayoutGuide.bottomAnchor],
+        [_homeContentContainer.bottomAnchor constraintEqualToAnchor:_mainCard.bottomAnchor],
 
         [_homeContentStack.topAnchor constraintEqualToAnchor:_homeContentContainer.topAnchor],
         [_homeContentStack.leadingAnchor constraintEqualToAnchor:_homeContentContainer.leadingAnchor],
         [_homeContentStack.trailingAnchor constraintEqualToAnchor:_homeContentContainer.trailingAnchor],
         [_homeContentStack.bottomAnchor constraintEqualToAnchor:_homeContentContainer.bottomAnchor],
-
-        [header.heightAnchor constraintEqualToConstant:A2MinTouchTarget],
-        [_homeEditButton.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
-        [_homeEditButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-        [_homeAddButton.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
-        [_homeAddButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
     ]];
     [NSLayoutConstraint activateConstraints:constraints];
     self.homeContentConstraints = constraints;
@@ -842,11 +897,11 @@
     _homeGridView.delegate = nil;
     [_homeContentContainer removeFromSuperview];
 
+    // 三个主页动作按钮归账户卡所有，拆网格不销毁它们；
+    // 只按 gridEnabled 隐藏/显示（updateAccountActionButtons）。
     _homeContentContainer = nil;
     _homeContentStack = nil;
     _homeGridView = nil;
-    _homeEditButton = nil;
-    _homeAddButton = nil;
     _homeDocument = nil;
 
     [A2Log log:@"[A2-HOME] 主页网格关闭：回到经典三区"];
@@ -854,34 +909,388 @@
 
 - (void)toggleHomeGridEditing {
     if (_homeGridView == nil) return;
+    if (![self ensureHomeWritable]) return;
     BOOL editing = !_homeGridView.isEditing;
     _homeGridView.editing = editing;
-    [_homeEditButton setTitle:(editing ? @"完成" : @"编辑") forState:UIControlStateNormal];
+    [self updateHomeEditButtonAppearance];
     [A2Log log:@"[A2-HOME] 网格编辑态=%@", editing ? @"开" : @"关"];
 }
 
+- (void)refreshHomeGrid {
+    if (_homeDocument == nil || _homeGridView == nil) return;
+    A2HomeProfile *profile = _homeDocument.activeProfile;
+    if (profile == nil) return;
+
+    _homeGridView.profile = profile;
+    _homeGridView.editing = _homeGridView.isEditing;
+
+    A2HomeStore *store = A2HomeStore.shared;
+    if (store.isReadOnly) {
+        _homeGridView.bannerText = @"当前布局由更新版本创建，只读：改动不会保存";
+    } else if (store.isLoadedFromBackup) {
+        _homeGridView.bannerText = @"已从备份恢复主页布局";
+    } else if (store.loadedFromCorrupt) {
+        _homeGridView.bannerText = @"布局文件损坏，已载入默认方案（原文件保留为 home-layout.corrupt.json）";
+    } else {
+        _homeGridView.bannerText = nil;
+    }
+
+    [A2Log log:@"[A2-HOME] 渲染命中 %lu 张卡（方案『%@』/ 布局=%@）",
+                (unsigned long)profile.cards.count, profile.name ?: @"(未命名)",
+                (profile.layout == A2HomeLayoutModeFree) ? @"自由" : @"网格"];
+}
+
 - (void)presentHomeCardPicker {
+    [self presentHomePickerWithReplacingCardID:nil];
+}
+
+- (void)presentHomePickerWithReplacingCardID:(nullable NSString *)cardID {
+    if (_homeDocument == nil) return;
+    if (A2HomeStore.shared.isReadOnly) {
+        [A2Toast show:@"此布局由更新版本的 Air2 创建，当前版本无法修改" inView:self.view];
+        return;
+    }
     A2HomeProfile *profile = _homeDocument.activeProfile;
     if (profile == nil) return;
 
     A2HomeWidgetPickerViewController *picker =
-        [[A2HomeWidgetPickerViewController alloc] initWithProfile:profile replacingCardID:nil];
-    // picker 自己在 finishWithCard: 里 pop / dismiss，这里只管把卡落进方案并保存。
+        [[A2HomeWidgetPickerViewController alloc] initWithProfile:profile replacingCardID:cardID];
     __weak typeof(self) weakSelf = self;
     picker.onPickCard = ^(A2HomeCard *card) {
         __strong typeof(weakSelf) self = weakSelf;
-        if (self == nil || card == nil) return;
-        [profile.cards addObject:card];
-        [self->_homeGridView reloadCards];
-        [self commitHomeDocumentChange];
-        [A2Log log:@"[A2-HOME] 网格加卡 kind=%@，共 %lu 张",
-                    A2HomeCardKindToken(card.kind), (unsigned long)profile.cards.count];
+        if (self == nil) return;
+        [self acceptPickedCard:card replacing:cardID];
     };
     [self pushScreen:picker style:A2TransitionStyleZoom];
 }
 
+- (void)acceptPickedCard:(A2HomeCard *)card replacing:(nullable NSString *)replacingCardID {
+    if (card == nil || _homeDocument == nil) return;
+    A2HomeProfile *profile = _homeDocument.activeProfile;
+    if (profile == nil) return;
+
+    if (replacingCardID.length > 0) {
+        A2HomeCard *existing = [profile cardWithID:replacingCardID];
+        if (existing != nil) {
+            // 换目标保住 id / 尺寸 / 坐标；新类型的白名单里没有原尺寸就回默认档。
+            if (![A2HomeSizesForKind(card.kind) containsObject:@(existing.size)]) {
+                existing.size = A2HomeDefaultSizeForKind(card.kind);
+            }
+            existing.kind = card.kind;
+            existing.target = card.target;
+            existing.options = card.options;
+            [self refreshHomeGrid];
+            [self commitHomeDocumentChange];
+            [A2Log log:@"[A2-HOME] 换目标：%@（保留尺寸/坐标）", A2HomeKindDisplayName(card.kind)];
+            return;
+        }
+    }
+
+    if (A2HomeKindIsSingleton(card.kind) && [profile containsKind:card.kind]) {
+        [A2Toast show:@"这种卡片只能有一张" inView:self.view];
+        return;
+    }
+    if (profile.layout == A2HomeLayoutModeFree && !card.hasPosition) {
+        NSInteger bottom = 0;
+        for (A2HomeCard *existing in profile.cards) {
+            bottom = MAX(bottom, existing.row + A2HomeSpanForSize(existing.size).rows);
+        }
+        card.hasPosition = YES;
+        card.column = 0;
+        card.row = bottom;
+    }
+    [profile.cards addObject:card];
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 加卡：%@ %@（方案共 %lu 张）",
+                A2HomeKindDisplayName(card.kind), A2HomeCardSizeToken(card.size),
+                (unsigned long)profile.cards.count];
+}
+
+#pragma mark 卡片菜单（按 id 定位，不按 kind 找第一张）
+
+- (void)presentCardMenuForCardID:(NSString *)cardID {
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    A2HomeCard *card = [profile cardWithID:cardID];
+    if (card == nil) return;
+
+    BOOL isPluginCard = (card.pluginId.length > 0 && card.contributionId.length > 0);
+    NSString *menuTitle = (card.kind == A2HomeCardKindShortcutCustom && card.options.customTitle.length > 0)
+        ? card.options.customTitle
+        : A2HomeKindDisplayName(card.kind);
+    A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:menuTitle
+                                                 message:(isPluginCard ? @"插件卡片（内容由插件提供）" : @"卡片设置")];
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber *sizeNumber in A2HomeResizableSizes()) {
+        A2HomeCardSize size = (A2HomeCardSize)sizeNumber.integerValue;
+        NSString *title = [NSString stringWithFormat:@"尺寸 %@", A2HomeCardSizeToken(size)];
+        [sheet addOptionWithTitle:title
+                         selected:(card.size == size)
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self changeSizeOfCardID:cardID to:size];
+        }];
+    }
+    [sheet addOptionWithTitle:@"外观 / 字体…" selected:NO destructive:NO handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self presentCardAppearanceMenuForCardID:cardID];
+    }];
+    if (!isPluginCard && A2HomeKindRequiresTarget(card.kind)) {
+        [sheet addOptionWithTitle:@"更换目标…"
+                         selected:NO
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self presentHomePickerWithReplacingCardID:cardID];
+        }];
+    }
+    if (card.kind == A2HomeCardKindRecent) {
+        for (NSNumber *limit in @[@2, @4, @6, @8]) {
+            NSString *title = [NSString stringWithFormat:@"最近游玩显示 %@ 条", limit];
+            [sheet addOptionWithTitle:title
+                             selected:(card.options.recentLimit == limit.integerValue)
+                          destructive:NO
+                              handler:^{
+                __strong typeof(weakSelf) self = weakSelf;
+                if (self == nil) return;
+                [self changeRecentLimitOfCardID:cardID to:limit.integerValue];
+            }];
+        }
+    }
+    if (!isPluginCard && card.kind == A2HomeCardKindShortcutCustom) {
+        [sheet addOptionWithTitle:@"编辑卡片（标题 / 图标 / 跳转）…"
+                         selected:NO
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self presentHomePickerWithReplacingCardID:cardID];
+        }];
+    }
+    if (card.kind == A2HomeCardKindGreeting) {
+        [sheet addOptionWithTitle:@"编辑问候文案…"
+                         selected:(card.options.greetingMode == A2HomeGreetingModeText)
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self editGreetingTextForCardID:cardID];
+        }];
+    }
+    [sheet addOptionWithTitle:@"移除卡片"
+                     selected:NO
+                  destructive:YES
+                      handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self confirmRemoveCardID:cardID];
+    }];
+    [sheet presentFrom:self];
+}
+
+- (void)changeSizeOfCardID:(NSString *)cardID to:(A2HomeCardSize)size {
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    A2HomeCard *card = [profile cardWithID:cardID];
+    if (card == nil || card.size == size) return;
+    card.size = size;
+
+    if (profile.layout == A2HomeLayoutModeFree) {
+        // 自由布局：改大后可能压到邻居 ⇒ 用新跨度重算自己的坐标（只动自己）。
+        NSInteger columns = MAX((NSInteger)1, _homeGridView.currentColumnCount);
+        A2HomeSpan span = A2HomeSpanCompressedToColumns(card.span, columns);
+        NSInteger column = card.column;
+        NSInteger row = card.row;
+        NSArray<A2HomePlacement *> *placements =
+            [A2HomePacker freeDisplayPlacementsForCards:profile.cards columns:columns];
+        NSSet<NSNumber *> *occupied =
+            [A2HomePacker occupiedIndexesForPlacements:placements
+                                          excludingID:card.cardID
+                                              columns:columns];
+        [A2HomePacker nearestFreeColumn:&column row:&row
+                                forSpan:span columns:columns occupied:occupied];
+        card.hasPosition = YES;
+        card.column = column;
+        card.row = row;
+    }
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 改尺寸：『%@』→ %@", A2HomeKindDisplayName(card.kind),
+                A2HomeCardSizeToken(size)];
+}
+
+- (void)presentCardAppearanceMenuForCardID:(NSString *)cardID {
+    if (A2HomeStore.shared.unifiedCardStyle) {
+        [A2Toast show:@"当前由「统一卡片外观」控制；去 设置 → 外观 关闭后可单卡设置" inView:self.view];
+        return;
+    }
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil) return;
+    A2HomeCardOptions *options = card.options;
+    __weak typeof(self) weakSelf = self;
+
+    A2OptionSheet *sheet =
+        [A2OptionSheet sheetWithTitle:@"外观 / 字体"
+                              message:@"圆角、透明度、字体、字号只影响这一张卡"];
+
+    CGFloat currentCorner = (options.cardCornerRadius > 0) ? options.cardCornerRadius : 12.0;
+    for (NSNumber *value in @[@8, @12, @16, @20, @28]) {
+        [sheet addOptionWithTitle:[NSString stringWithFormat:@"圆角 %@pt", value]
+                         selected:(ABS(currentCorner - value.doubleValue) < 0.5)
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self changeCornerRadiusOfCardID:cardID to:value.doubleValue];
+        }];
+    }
+
+    CGFloat currentOpacity = (options.cardOpacity > 0) ? options.cardOpacity : 1.0;
+    for (NSNumber *value in @[@1.0, @0.9, @0.8, @0.7, @0.6]) {
+        [sheet addOptionWithTitle:[NSString stringWithFormat:@"透明度 %d%%",
+                                   (int)(value.doubleValue * 100.0 + 0.5)]
+                         selected:(ABS(currentOpacity - value.doubleValue) < 0.01)
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self changeOpacityOfCardID:cardID to:value.doubleValue];
+        }];
+    }
+
+    NSArray<NSArray<NSString *> *> *fonts = @[
+        @[@"system", @"字体 系统"],
+        @[@"rounded", @"字体 圆体"],
+        @[@"serif", @"字体 衬线"],
+        @[@"mono", @"字体 等宽"],
+    ];
+    NSString *currentDesign = options.fontDesign.length ? options.fontDesign : @"system";
+    for (NSArray<NSString *> *item in fonts) {
+        [sheet addOptionWithTitle:item[1]
+                         selected:[currentDesign isEqualToString:item[0]]
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self changeFontDesignOfCardID:cardID to:item[0]];
+        }];
+    }
+
+    CGFloat currentScale = (options.fontScale > 0) ? options.fontScale : 1.0;
+    NSArray<NSArray *> *scales = @[
+        @[@0.85, @"字号 小"], @[@1.0, @"字号 标准"],
+        @[@1.15, @"字号 大"], @[@1.3, @"字号 特大"],
+    ];
+    for (NSArray *item in scales) {
+        NSNumber *scale = item[0];
+        NSString *title = item[1];
+        [sheet addOptionWithTitle:title
+                         selected:(ABS(currentScale - scale.doubleValue) < 0.01)
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self changeFontScaleOfCardID:cardID to:scale.doubleValue];
+        }];
+    }
+    [sheet presentFrom:self];
+}
+
+- (void)changeCornerRadiusOfCardID:(NSString *)cardID to:(CGFloat)radius {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil) return;
+    card.options.cardCornerRadius = radius;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 卡片圆角 → %.0fpt", radius];
+}
+
+- (void)changeOpacityOfCardID:(NSString *)cardID to:(CGFloat)opacity {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil) return;
+    card.options.cardOpacity = opacity;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 卡片透明度 → %.0f%%", opacity * 100.0];
+}
+
+- (void)changeFontDesignOfCardID:(NSString *)cardID to:(NSString *)design {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil) return;
+    card.options.fontDesign = [design isEqualToString:@"system"] ? @"" : design;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 卡片字体 → %@", design];
+}
+
+- (void)changeFontScaleOfCardID:(NSString *)cardID to:(CGFloat)scale {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil) return;
+    card.options.fontScale = scale;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 卡片字号 → %.2f×", scale];
+}
+
+- (void)changeRecentLimitOfCardID:(NSString *)cardID to:(NSInteger)limit {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil || card.options.recentLimit == limit) return;
+    card.options.recentLimit = limit;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 最近游玩条数 → %ld", (long)limit];
+}
+
+- (void)editGreetingTextForCardID:(NSString *)cardID {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card == nil) return;
+    __weak typeof(self) weakSelf = self;
+    A2InputDialog *dialog = [A2InputDialog dialogWithTitle:@"问候文案"
+                                                   message:@"留空则回到自动问候"
+                                                     label:@"文案（最多 120 字）"
+                                               initialText:card.options.greetingText];
+    dialog.onFinish = ^(BOOL committed, NSString *text) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || !committed) return;
+        A2HomeCard *editing = [[self.homeDocument activeProfile] cardWithID:cardID];
+        if (editing == nil) return;
+        NSString *trimmed =
+            [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        editing.options.greetingText = trimmed.length > 120 ? [trimmed substringToIndex:120] : trimmed;
+        editing.options.greetingMode = trimmed.length > 0 ? A2HomeGreetingModeText : A2HomeGreetingModeAuto;
+        [self refreshHomeGrid];
+        [self commitHomeDocumentChange];
+        [A2Log log:@"[A2-HOME] 问候文案已更新（%lu 字）",
+                    (unsigned long)editing.options.greetingText.length];
+    };
+    [dialog presentFrom:self];
+}
+
+- (void)confirmRemoveCardID:(NSString *)cardID {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card != nil) [self confirmRemoveHomeCard:card];
+}
+
+- (void)removeCardID:(NSString *)cardID {
+    A2HomeCard *card = [[_homeDocument activeProfile] cardWithID:cardID];
+    if (card != nil) [self removeHomeCard:card];
+}
+
 - (void)activateHomeCard:(A2HomeCard *)card {
     if (card == nil) return;
+
+    // 插件卡：内容归插件（卡片来源层），本版没有插件运行时 ⇒ 只能如实说明。
+    // 这一段必须在 switch 之前：插件卡的载体是「自定义卡片」类型，
+    // 走进去只会得到「跳转目标不可用」这种与事实不符的提示。
+    if (card.pluginId.length > 0 && card.contributionId.length > 0) {
+        [A2Log criterion:@"[A2-HOME] 插件卡激活：plugin=%@ contribution=%@（本版无插件运行时）",
+         card.pluginId, card.contributionId];
+        [A2Toast show:@"插件卡片暂不支持（需要 P3 运行时）" inView:self.view];
+        return;
+    }
 
     switch (card.kind) {
         case A2HomeCardKindShortcutVersion:
@@ -999,6 +1408,13 @@
                 A2HomeCardKindToken(card.kind), (unsigned long)profile.cards.count];
 }
 
+- (BOOL)ensureHomeWritable {
+    if (!A2HomeStore.shared.isReadOnly) return YES;
+    [A2Toast show:@"此布局由更新版本的 Air2 创建，当前版本只能查看" inView:self.view];
+    [A2Log criterion:@"[A2-HOME] 只读模式，拒绝进入编辑 / 结构改动"];
+    return NO;
+}
+
 - (void)commitHomeDocumentChange {
     if (_homeDocument == nil) return;
     if (A2HomeStore.shared.isReadOnly) {
@@ -1009,11 +1425,295 @@
     [A2HomeStore.shared scheduleSaveDocument:_homeDocument];
 }
 
+#pragma mark 主页设置（布局 / 方案 / 导入导出 / 恢复默认）
+
+- (void)presentHomeMoreMenu {
+    if (_homeDocument == nil) return;
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    if (profile == nil) return;
+    BOOL freeLayout = (profile.layout == A2HomeLayoutModeFree);
+    __weak typeof(self) weakSelf = self;
+
+    A2OptionSheet *sheet =
+        [A2OptionSheet sheetWithTitle:@"主页"
+                              message:[NSString stringWithFormat:@"方案『%@』· %lu 张卡",
+                                       profile.name ?: @"默认", (unsigned long)profile.cards.count]];
+    [sheet addOptionWithTitle:@"布局：网格（顺序即布局）"
+                     selected:!freeLayout
+                  destructive:NO
+                      handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self setHomeLayoutMode:A2HomeLayoutModeGrid];
+    }];
+    [sheet addOptionWithTitle:@"布局：自由（存坐标）"
+                     selected:freeLayout
+                  destructive:NO
+                      handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self setHomeLayoutMode:A2HomeLayoutModeFree];
+    }];
+    [sheet addOptionWithTitle:@"布局方案…" selected:NO destructive:NO handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self presentHomeProfileMenu];
+    }];
+    [sheet addOptionWithTitle:@"导出为 JSON…" selected:NO destructive:NO handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self exportHomeLayout];
+    }];
+    [sheet addOptionWithTitle:@"从 JSON 导入…" selected:NO destructive:NO handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self importHomeLayout];
+    }];
+    [sheet addOptionWithTitle:@"恢复默认布局" selected:NO destructive:YES handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self confirmRestoreDefaultHome];
+    }];
+    [sheet presentFrom:self];
+}
+
+- (void)setHomeLayoutMode:(A2HomeLayoutMode)mode {
+    if (![self ensureHomeWritable]) return;
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    if (profile == nil || profile.layout == mode) return;
+    if (mode == A2HomeLayoutModeFree) {
+        // 网格 → 自由：按最宽列数把当前顺序播种成坐标（与设备无关，窄屏切也不会压成一列）。
+        [A2HomePacker seedFreePositionsForCards:profile.cards columns:A2HomeMaxColumns];
+        [A2Log log:@"[A2-HOME] 切自由布局：为 %lu 张卡初始化坐标",
+                    (unsigned long)profile.cards.count];
+    } else {
+        [A2Log log:@"[A2-HOME] 切网格布局：坐标不再写出（顺序即布局）"];
+    }
+    profile.layout = mode;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+}
+
+- (void)presentHomeProfileMenu {
+    A2HomeDocument *document = _homeDocument;
+    if (document == nil) return;
+    __weak typeof(self) weakSelf = self;
+    A2OptionSheet *sheet =
+        [A2OptionSheet sheetWithTitle:@"布局方案"
+                              message:@"切换 / 新建 / 重命名 / 删除；至少要保留一个方案"];
+    for (A2HomeProfile *profile in document.profiles) {
+        NSString *profileID = profile.profileID;
+        NSString *title = [NSString stringWithFormat:@"%@（%lu 张卡）",
+                                                      profile.name ?: @"默认",
+                                                      (unsigned long)profile.cards.count];
+        [sheet addOptionWithTitle:title
+                         selected:[profileID isEqualToString:document.activeProfileID]
+                      destructive:NO
+                          handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self selectHomeProfileID:profileID];
+        }];
+    }
+    [sheet addOptionWithTitle:@"新建方案（复制当前）" selected:NO destructive:NO handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self createHomeProfile];
+    }];
+    [sheet addOptionWithTitle:@"重命名当前方案…" selected:NO destructive:NO handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self renameCurrentHomeProfile];
+    }];
+    if (document.profiles.count > 1) {
+        [sheet addOptionWithTitle:@"删除当前方案" selected:NO destructive:YES handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            [self deleteCurrentHomeProfile];
+        }];
+    }
+    [sheet presentFrom:self];
+}
+
+- (void)selectHomeProfileID:(NSString *)profileID {
+    A2HomeDocument *document = _homeDocument;
+    if (document == nil || profileID.length == 0) return;
+    A2HomeProfile *profile = [document profileWithID:profileID];
+    if (profile == nil) return;
+    document.activeProfileID = profileID;
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 切换方案 → 『%@』（%lu 张卡）", profile.name ?: @"默认",
+                (unsigned long)profile.cards.count];
+}
+
+- (void)createHomeProfile {
+    if (![self ensureHomeWritable]) return;
+    A2HomeDocument *document = _homeDocument;
+    if (document == nil) return;
+    __weak typeof(self) weakSelf = self;
+    A2InputDialog *dialog = [A2InputDialog dialogWithTitle:@"新建方案"
+                                                   message:@"会复制当前方案的卡片"
+                                                     label:@"方案名"
+                                               initialText:nil];
+    dialog.onFinish = ^(BOOL committed, NSString *text) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || !committed) return;
+        A2HomeProfile *profile = [self.homeDocument addProfileNamed:text];
+        if (profile == nil) return;
+        self.homeDocument.activeProfileID = profile.profileID;
+        [self refreshHomeGrid];
+        [self commitHomeDocumentChange];
+        [A2Log log:@"[A2-HOME] 新建方案『%@』（方案共 %lu 个）",
+                    profile.name ?: @"默认", (unsigned long)self.homeDocument.profiles.count];
+    };
+    [dialog presentFrom:self];
+}
+
+- (void)renameCurrentHomeProfile {
+    if (![self ensureHomeWritable]) return;
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    if (profile == nil) return;
+    __weak typeof(self) weakSelf = self;
+    A2InputDialog *dialog = [A2InputDialog dialogWithTitle:@"重命名方案"
+                                                   message:nil
+                                                     label:@"方案名"
+                                               initialText:profile.name];
+    dialog.onFinish = ^(BOOL committed, NSString *text) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || !committed) return;
+        NSString *trimmed =
+            [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length == 0) return;
+        A2HomeProfile *editing = [self.homeDocument activeProfile];
+        editing.name = trimmed;
+        [self refreshHomeGrid];
+        [self commitHomeDocumentChange];
+        [A2Log log:@"[A2-HOME] 方案改名 → 『%@』", trimmed];
+    };
+    [dialog presentFrom:self];
+}
+
+- (void)deleteCurrentHomeProfile {
+    if (![self ensureHomeWritable]) return;
+    A2HomeDocument *document = _homeDocument;
+    A2HomeProfile *profile = [document activeProfile];
+    if (profile == nil) return;
+    if (![document removeProfileWithID:profile.profileID]) {
+        [A2Toast show:@"至少要保留一个方案" inView:self.view];
+        return;
+    }
+    [self refreshHomeGrid];
+    [self commitHomeDocumentChange];
+    [A2Log log:@"[A2-HOME] 删除方案『%@』（剩 %lu 个）", profile.name ?: @"默认",
+                (unsigned long)document.profiles.count];
+}
+
+- (void)confirmRestoreDefaultHome {
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    if (profile == nil) return;
+    __weak typeof(self) weakSelf = self;
+    A2OptionSheet *sheet =
+        [A2OptionSheet sheetWithTitle:@"恢复默认布局"
+                              message:[NSString stringWithFormat:
+        @"方案『%@』的卡片会换成默认那套；其它方案不受影响。原配置备份为 home-layout.bak.json",
+        profile.name ?: @"默认"]];
+    [sheet addOptionWithTitle:@"恢复默认" selected:NO destructive:YES handler:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        [self restoreDefaultHome];
+    }];
+    [sheet presentFrom:self];
+}
+
+- (void)restoreDefaultHome {
+    if (![self ensureHomeWritable]) return;
+    A2HomeProfile *profile = [_homeDocument activeProfile];
+    if (profile == nil) return;
+    NSError *error = nil;
+    // 只重置当前方案的内容：多方案下整篇重置等于把别的布局一起删了。
+    if (![A2HomeStore.shared restoreDefaultContentOfProfile:profile.profileID
+                                                inDocument:_homeDocument
+                                                     error:&error]) {
+        [A2Toast show:(error.localizedDescription ?: @"恢复默认失败") inView:self.view];
+        return;
+    }
+    _homeGridView.editing = NO;
+    [self updateHomeEditButtonAppearance];
+    [self refreshHomeGrid];
+    [A2Toast show:@"已恢复默认卡片" inView:self.view];
+    [A2Log log:@"[A2-HOME] 恢复默认：方案『%@』→ %lu 张默认卡（其它方案不动）",
+                profile.name ?: @"默认", (unsigned long)profile.cards.count];
+}
+
+#pragma mark 导出 / 导入
+
+- (void)exportHomeLayout {
+    NSError *error = nil;
+    NSURL *url = [A2HomeStore.shared exportDocument:_homeDocument error:&error];
+    if (url == nil) {
+        [A2Toast show:(error.localizedDescription ?: @"导出失败") inView:self.view];
+        return;
+    }
+    UIActivityViewController *activity =
+        [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = _homeMoreButton ?: self.view;
+    activity.popoverPresentationController.sourceRect = _homeMoreButton.bounds;
+    [self presentViewController:activity animated:YES completion:nil];
+}
+
+- (void)importHomeLayout {
+    if (![self ensureHomeWritable]) return;
+    // 只收 JSON：导入走同一套 normalize，版本号更高时明确拒绝、不动现有配置。
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
+    NSURL *url = urls.firstObject;
+    if (url == nil) return;
+    NSString *message = nil;
+    A2HomeDocument *updated = nil;
+    A2HomeImportOutcome outcome =
+        [A2HomeStore.shared importFromURL:url message:&message document:&updated];
+    if (outcome == A2HomeImportOutcomeOK && updated != nil) {
+        _homeDocument = updated;
+        [self refreshHomeGrid];
+    }
+    [A2Toast show:(message.length > 0 ? message : @"导入未完成") inView:self.view];
+}
+
+/// 设置页把一张插件卡加进 / 移出布局之后：重读文档、重画网格。
+/// 只碰网格自己那份文档 —— 经典模式没有网格，一个视图也不动。
+- (void)handleHomeDocumentChanged:(NSNotification *)note {
+    (void)note;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self handleHomeDocumentChanged:nil]; });
+        return;
+    }
+    if (_homeGridView == nil) return;
+    // 盘上那份才是事实（设置页已经写完了），所以重新读，而不是就地改内存。
+    _homeDocument = [A2HomeStore.shared loadDocument];
+    [self refreshHomeGrid];
+}
+
 - (void)handleHomeSettingsChanged:(NSNotification *)note {
     NSString *key = note.userInfo[A2SettingsChangedKeyKey];
-    if (![key isEqualToString:A2HomeSettingsKeyGridEnabled]) return;
+    BOOL isGrid = [key isEqualToString:A2HomeSettingsKeyGridEnabled];
+    BOOL isCardStyle = [key hasPrefix:@"home.card."];
+    if (!isGrid && !isCardStyle) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self handleHomeSettingsChanged:note]; });
+        return;
+    }
+    if (isCardStyle) {
+        // 统一外观 / 全局圆角透明度字体字号变了：重读当前方案并重画卡片。
+        [self refreshHomeGrid];
         return;
     }
     // 热应用：建 / 拆内容区，再按新的落点重画插件分区（不用杀进程）。
@@ -1028,6 +1728,14 @@
     [self presentHomeCardPicker];
 }
 
+- (void)homeGridViewDidRequestEnterEditing:(A2HomeGridView *)gridView {
+    if (![self ensureHomeWritable]) return;
+    if (!_homeGridView.isEditing) {
+        [self toggleHomeGridEditing];
+        [A2Log log:@"[A2-HOME] 长按卡片 → 进入编辑态"];
+    }
+}
+
 - (void)homeGridView:(A2HomeGridView *)gridView didActivateCard:(A2HomeCard *)card {
     [self activateHomeCard:card];
 }
@@ -1037,7 +1745,7 @@
 }
 
 - (void)homeGridView:(A2HomeGridView *)gridView didRequestMenuForCard:(A2HomeCard *)card {
-    [self confirmRemoveHomeCard:card];
+    [self presentCardMenuForCardID:card.cardID];
 }
 
 - (void)homeGridViewDidChangeLayout:(A2HomeGridView *)gridView {
@@ -1047,11 +1755,75 @@
 
 #pragma mark ① 账号段
 
+- (UIButton *)homeActionButtonWithSymbol:(NSString *)symbol
+                                  action:(SEL)action
+                             accessibility:(NSString *)accessibility {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
+    [button setImage:[UIImage systemImageNamed:symbol withConfiguration:cfg]
+            forState:UIControlStateNormal];
+    button.accessibilityLabel = accessibility;
+    button.tag = 700;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button.widthAnchor constraintEqualToConstant:A2MinTouchTarget].active = YES;
+    [button.heightAnchor constraintEqualToConstant:A2MinTouchTarget].active = YES;
+    return button;
+}
+
 - (void)buildAccountSection {
-    _accountSection = [[UIControl alloc] initWithFrame:CGRectZero];
+    _accountSection = [[UIView alloc] initWithFrame:CGRectZero];
     _accountSection.translatesAutoresizingMaskIntoConstraints = NO;
-    [_accountSection addTarget:self action:@selector(openAccount)
-              forControlEvents:UIControlEventTouchUpInside];
+
+    // 六个动作：前两行是主页网格（编辑/加卡、更多），第三行是全局入口。
+    // 不再挂顶栏 —— 顶栏没有标题后，按钮会显得“乱飘”；放进账户卡左侧，
+    // 头像块自然被推到右边，两侧也不再空。
+    _homeEditButton = [self homeActionButtonWithSymbol:@"square.and.pencil"
+                                                action:@selector(toggleHomeGridEditing)
+                                           accessibility:@"编辑主页"];
+    _homeAddButton = [self homeActionButtonWithSymbol:@"plus"
+                                               action:@selector(presentHomeCardPicker)
+                                          accessibility:@"添加卡片"];
+    _homeMoreButton = [self homeActionButtonWithSymbol:@"ellipsis.circle"
+                                                action:@selector(presentHomeMoreMenu)
+                                           accessibility:@"主页设置"];
+    UIButton *accountButton = [self homeActionButtonWithSymbol:@"person.crop.circle"
+                                                       action:@selector(openAccount)
+                                                  accessibility:@"账户"];
+    UIButton *downloadButton = [self homeActionButtonWithSymbol:@"arrow.down.circle"
+                                                        action:@selector(openDownload)
+                                                   accessibility:@"下载"];
+    UIButton *settingsButton = [self homeActionButtonWithSymbol:@"gearshape"
+                                                       action:@selector(openSettings)
+                                                  accessibility:@"设置"];
+
+    // 固定 2 列 × 3 行（横 2 个、竖 3 个）。
+    // 间距 4，给右侧账户块留出足够宽度；不再按屏宽切 3 列。
+    NSArray<NSArray<UIButton *> *> *rows =
+        @[@[_homeEditButton, _homeAddButton],
+          @[_homeMoreButton, accountButton],
+          @[downloadButton, settingsButton]];
+
+    UIStackView *actionGrid = [[UIStackView alloc] initWithArrangedSubviews:@[]];
+    actionGrid.translatesAutoresizingMaskIntoConstraints = NO;
+    actionGrid.axis = UILayoutConstraintAxisVertical;
+    actionGrid.spacing = 4.0;
+    actionGrid.alignment = UIStackViewAlignmentLeading;
+    for (NSArray<UIButton *> *rowButtons in rows) {
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:rowButtons];
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        row.axis = UILayoutConstraintAxisHorizontal;
+        row.spacing = 4.0;
+        [actionGrid addArrangedSubview:row];
+    }
+
+    // 账户块：头像 / 名字 / 类型；整体放在动作网格右侧，块内仍然居中。
+    UIControl *accountBlock = [[UIControl alloc] initWithFrame:CGRectZero];
+    accountBlock.translatesAutoresizingMaskIntoConstraints = NO;
+    [accountBlock addTarget:self action:@selector(openAccount)
+           forControlEvents:UIControlEventTouchUpInside];
+    [accountBlock setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];
 
     // 有账号：显示皮肤头像；无账号：显示「＋」
     _avatarView = [[A2SkinHeadView alloc] initWithFrame:CGRectZero];
@@ -1076,31 +1848,45 @@
     _accountTypeLabel.textAlignment = NSTextAlignmentCenter;
     _accountTypeLabel.hidden = YES;
 
-    [_accountSection addSubview:_avatarView];
-    [_accountSection addSubview:_plusLabel];
-    [_accountSection addSubview:_accountNameLabel];
-    [_accountSection addSubview:_accountTypeLabel];
+    [accountBlock addSubview:_avatarView];
+    [accountBlock addSubview:_plusLabel];
+    [accountBlock addSubview:_accountNameLabel];
+    [accountBlock addSubview:_accountTypeLabel];
 
     [NSLayoutConstraint activateConstraints:@[
-        [_avatarView.topAnchor constraintEqualToAnchor:_accountSection.topAnchor],
-        [_avatarView.centerXAnchor constraintEqualToAnchor:_accountSection.centerXAnchor],
+        [_avatarView.topAnchor constraintEqualToAnchor:accountBlock.topAnchor],
+        [_avatarView.centerXAnchor constraintEqualToAnchor:accountBlock.centerXAnchor],
         [_avatarView.widthAnchor constraintEqualToConstant:64],
         [_avatarView.heightAnchor constraintEqualToConstant:64],
 
-        [_plusLabel.centerXAnchor constraintEqualToAnchor:_accountSection.centerXAnchor],
-        [_plusLabel.centerYAnchor constraintEqualToAnchor:_accountSection.topAnchor
+        [_plusLabel.centerXAnchor constraintEqualToAnchor:accountBlock.centerXAnchor],
+        [_plusLabel.centerYAnchor constraintEqualToAnchor:accountBlock.topAnchor
                                                  constant:36],
 
-        [_accountNameLabel.topAnchor constraintEqualToAnchor:_accountSection.topAnchor
+        [_accountNameLabel.topAnchor constraintEqualToAnchor:accountBlock.topAnchor
                                                     constant:76],
-        [_accountNameLabel.leadingAnchor constraintEqualToAnchor:_accountSection.leadingAnchor],
-        [_accountNameLabel.trailingAnchor constraintEqualToAnchor:_accountSection.trailingAnchor],
+        [_accountNameLabel.leadingAnchor constraintEqualToAnchor:accountBlock.leadingAnchor],
+        [_accountNameLabel.trailingAnchor constraintEqualToAnchor:accountBlock.trailingAnchor],
 
         [_accountTypeLabel.topAnchor constraintEqualToAnchor:_accountNameLabel.bottomAnchor
                                                     constant:2],
-        [_accountTypeLabel.leadingAnchor constraintEqualToAnchor:_accountSection.leadingAnchor],
-        [_accountTypeLabel.trailingAnchor constraintEqualToAnchor:_accountSection.trailingAnchor],
-        [_accountTypeLabel.bottomAnchor constraintEqualToAnchor:_accountSection.bottomAnchor],
+        [_accountTypeLabel.leadingAnchor constraintEqualToAnchor:accountBlock.leadingAnchor],
+        [_accountTypeLabel.trailingAnchor constraintEqualToAnchor:accountBlock.trailingAnchor],
+        [_accountTypeLabel.bottomAnchor constraintEqualToAnchor:accountBlock.bottomAnchor],
+    ]];
+
+    UIStackView *line = [[UIStackView alloc] initWithArrangedSubviews:@[actionGrid, accountBlock]];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    line.axis = UILayoutConstraintAxisHorizontal;
+    line.alignment = UIStackViewAlignmentCenter;
+    line.spacing = 8.0;
+    [_accountSection addSubview:line];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [line.topAnchor constraintEqualToAnchor:_accountSection.topAnchor],
+        [line.bottomAnchor constraintEqualToAnchor:_accountSection.bottomAnchor],
+        [line.leadingAnchor constraintEqualToAnchor:_accountSection.leadingAnchor],
+        [line.trailingAnchor constraintEqualToAnchor:_accountSection.trailingAnchor],
     ]];
 }
 
@@ -1181,6 +1967,10 @@
 - (void)buildLaunchSection {
     _launchButton = [[A2PrimaryButton alloc] initWithTitle:@"启动游戏" style:A2ButtonStylePrimary];
     _launchButton.minHeight = A2ButtonHeight;
+    _launchButton.icon = [UIImage systemImageNamed:@"play.fill"];
+    // 主卡在右栏里是内容撑高，不是把按钮拉长：按钮只占标准 52pt。
+    // 之前只给 minHeight，UIStackView 会把剩余高度全塞给它，横屏上变成一块巨板。
+    [_launchButton.heightAnchor constraintEqualToConstant:A2ButtonHeight].active = YES;
     [_launchButton addTarget:self action:@selector(launchGame)
             forControlEvents:UIControlEventTouchUpInside];
 }
@@ -1221,8 +2011,11 @@
 
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     [parts addObject:current.loaderInfo.length ? current.loaderInfo : @"原版"];
-    [parts addObject:[NSString stringWithFormat:@"隔离·%@",
-                      A2IsolationModeDisplayName(current.effectiveIsolationMode)]];
+    // 隔离矩阵：显示生效档位名（完全共享 / 低…自定义），后面带项数由版本页展开。
+    NSString *isolationText = current.isolationPlan.hasAnyIsolation
+        ? A2IsolationPresetDisplayName(current.isolationPlan.preset)
+        : @"完全共享";
+    [parts addObject:[NSString stringWithFormat:@"隔离·%@", isolationText]];
     // 主界面要能看出游戏数据放在哪个目录 —— 只给名字（如 minecraft），
     // 不给整条长路径（那条路径在版本管理左栏的副标题里）。
     [parts addObject:[NSString stringWithFormat:@"目录·%@", A2GamePath.gameHomeDisplayName]];

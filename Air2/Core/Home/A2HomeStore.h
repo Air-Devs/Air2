@@ -28,6 +28,7 @@
 #import <Foundation/Foundation.h>
 
 #import "A2HomeLayout.h"
+#import "A2HomeCardSource.h"   // 插件卡片内容快照 / 目录（三接口的入参类型）
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -35,11 +36,19 @@ NS_ASSUME_NONNULL_BEGIN
 /// 默认关闭 ⇒ 老用户升级后看到的还是原来的主页。
 FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyHomeMode;
 
-/// ★主页网格（实验）开关★：键 `home.ui.gridEnabled`，默认 **NO**。
+/// ★主页网格开关★：键 `home.ui.gridEnabled`，默认 **YES**（2026-11-14 起）。
 /// 与 `homeMode` 是两件事：`homeMode` 是「经典/网格」的模式标量（Core 语义），
 /// 这里这一条只控制**主页内容区**是否改用 `A2HomeGridView` 渲染（UI 实验开关）。
 /// 默认关 ⇒ 主页跑的还是原来那套三区布局，一个像素都不变。
 FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyGridEnabled;
+
+/// 统一卡片外观：开启后所有卡片使用同一份圆角/透明度/字体/字号，
+/// 单卡「外观 / 字体」里的值只保留、不生效；关闭后按卡覆盖。
+FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyUnifiedCardStyle;
+FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyUnifiedCorner;
+FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyUnifiedOpacity;
+FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyUnifiedFontDesign;
+FOUNDATION_EXPORT NSString *const A2HomeSettingsKeyUnifiedFontScale;
 
 /// 主页模式取值。
 typedef NS_ENUM(NSInteger, A2HomeMode) {
@@ -74,9 +83,16 @@ typedef NS_ENUM(NSInteger, A2HomeImportOutcome) {
 - (A2HomeMode)homeMode;
 - (void)setHomeMode:(A2HomeMode)mode;
 
-/// ★主页网格（实验）★：`home.ui.gridEnabled`，默认 NO。
+/// ★主页网格★：`home.ui.gridEnabled`，默认 YES。
 /// 读写都只走这条属性（唯一落点），键的字符串只在本实现里出现一次。
 @property (nonatomic, assign) BOOL gridEnabled;
+
+/// 统一卡片外观（默认 YES：先给用户一份全局值，不用逐卡设置）。
+@property (nonatomic, assign) BOOL unifiedCardStyle;
+@property (nonatomic, assign) CGFloat unifiedCardCornerRadius;   // 默认 12
+@property (nonatomic, assign) CGFloat unifiedCardOpacity;        // 默认 1.0
+@property (nonatomic, copy) NSString *unifiedFontDesign;         // 空 = system
+@property (nonatomic, assign) CGFloat unifiedFontScale;          // 默认 1.0
 
 #pragma mark 读
 
@@ -120,6 +136,26 @@ typedef NS_ENUM(NSInteger, A2HomeImportOutcome) {
 
 /// 当前配置备份到 home-layout.bak.json（导入前 / 恢复默认前显式调）。
 - (BOOL)backupCurrentLayoutWithError:(NSError **)error;
+
+#pragma mark 插件卡片（插件只能贡献，加不加由用户决定）
+
+/// 布局文档变了（`addPluginCard:` / `removePluginCard:` 成功后发）。
+/// 为什么要有这条通知：主页把文档缓存在自己的 `_homeDocument` 里（拖动时只改内存），
+/// 设置页在另一个实例生命周期里改了盘 —— 不发通知，用户回到主页看到的还是旧的那一篇。
+/// 订阅方：`A2LauncherViewController` 的网格模式（收到后重读文档）。
+FOUNDATION_EXPORT NSNotificationName const A2HomeStoreDidChangeDocumentNotification;
+
+/// 「可添加的插件卡片」：目录里**已装且已启用**、但当前方案里还没有的贡献。
+/// 只读，不改文档、不写盘。
+/// @param catalog 已安装插件快照（由装配层按注册表装配，见 A2HomePluginCardCatalog）
+- (NSArray<A2HomePluginCardContent *> *)availablePluginCardsWithCatalog:(A2HomePluginCardCatalog *)catalog;
+
+/// 把一条插件贡献加成主页卡片：写进当前方案的末尾 → 走整篇校验 + 原子写盘。
+/// 重复添加（同一 pluginId + contributionId 已在方案里）返回 NO，不写盘。
+- (BOOL)addPluginCard:(A2HomePluginCardContent *)content error:(NSError **)error;
+
+/// 移除一张插件卡（按 cardID）。内置卡不走这里（返回 NO）—— 那是主页编辑态的职责。
+- (BOOL)removePluginCard:(NSString *)cardID error:(NSError **)error;
 
 @end
 

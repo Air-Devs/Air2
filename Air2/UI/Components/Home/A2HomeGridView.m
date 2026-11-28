@@ -25,7 +25,7 @@
 
 #include <math.h>
 
-static CGFloat const A2HomeGridMargin = 24.0;
+static CGFloat const A2HomeGridMargin = 4.0;    // ★2026-11-28 16→4：卡片顶到内容区边缘
 static NSTimeInterval const A2HomeGridLongPressDuration = 0.4;
 static CGFloat const A2HomeGridEmptyHeight = 220.0;
 static CGFloat const A2HomeGridBannerHeight = 34.0;
@@ -41,6 +41,8 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
 @property (nonatomic, strong) UIButton *emptyButton;
 @property (nonatomic, strong) NSMutableArray<A2HomeCardView *> *cardViews;
 @property (nonatomic, strong) UILongPressGestureRecognizer *dragGesture;
+/// 浏览态长按卡片 → 进编辑；与拖动长按分开，避免一上来就浮卡。
+@property (nonatomic, strong) UILongPressGestureRecognizer *editLongPress;
 
 @property (nonatomic, strong, nullable) NSArray<A2HomePlacement *> *lastPlacements;
 @property (nonatomic, assign, readwrite) NSInteger currentColumnCount;
@@ -55,8 +57,15 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
 @property (nonatomic, assign) NSInteger dragStartColumn;
 @property (nonatomic, assign) NSInteger dragStartRow;
 
+/// 右下角手滑 resize：跟手改 frame，松手吸附到 1x1/1x2/2x1/2x2 四档。
+@property (nonatomic, strong, nullable) A2HomeCardView *resizingView;
+@property (nonatomic, assign) CGSize resizeStartSize;
+@property (nonatomic, assign) CGPoint resizeStartPoint;
+
 - (void)setupSubviews;
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture;
+- (void)handleEditLongPress:(UILongPressGestureRecognizer *)gesture;
+- (void)handleResizePan:(UIPanGestureRecognizer *)gesture;
 - (nullable A2HomeCardView *)cardViewAtPoint:(CGPoint)point;
 - (void)liftCardView:(A2HomeCardView *)cardView;
 - (void)dropCardView:(A2HomeCardView *)cardView atPoint:(CGPoint)point;
@@ -127,6 +136,14 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
     _dragGesture.allowableMovement = 14;
     _dragGesture.enabled = NO;   // 只有编辑态才允许拖
     [_canvas addGestureRecognizer:_dragGesture];
+
+    // 浏览态：长按任意可编辑卡 → 直接进编辑态；不需要先点「编辑」。
+    _editLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                 action:@selector(handleEditLongPress:)];
+    _editLongPress.minimumPressDuration = 0.45;
+    _editLongPress.allowableMovement = 12;
+    _editLongPress.enabled = YES;
+    [_canvas addGestureRecognizer:_editLongPress];
 }
 
 #pragma mark - 对外
@@ -139,6 +156,7 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
 - (void)setEditing:(BOOL)editing {
     _editing = editing;
     _dragGesture.enabled = editing;
+    _editLongPress.enabled = !editing;
     if (!editing && self.draggingView) [self cancelDragWithoutCommit];
     for (A2HomeCardView *cardView in self.cardViews) cardView.editing = editing;
     [self setNeedsLayout];
@@ -159,6 +177,10 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
         A2HomeCardView *cardView = [[A2HomeCardView alloc] initWithCard:card];
         cardView.delegate = self;
         cardView.editing = self.editing;
+        UIPanGestureRecognizer *resize =
+            [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleResizePan:)];
+        resize.maximumNumberOfTouches = 1;
+        [cardView.resizeHandle addGestureRecognizer:resize];
         [_canvas addSubview:cardView];
         [self.cardViews addObject:cardView];
     }
@@ -220,6 +242,7 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
             A2HomePlacement *placement = placements[i];
             A2HomeCardView *cardView = self.cardViews[i];
             cardView.displayColumnSpan = placement.columnSpan;
+            cardView.displayRowSpan = placement.rowSpan;
             if (cardView == self.draggingView) continue;   // 跟手的那张不抢位置
 
             CGFloat x = A2HomeGridMargin + (CGFloat)placement.column * (cardWidth + A2HomeGridGap);
@@ -286,6 +309,89 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
             A2HomeCardView *cardView = self.draggingView;
             if (!cardView) return;
             [self dropCardView:cardView atPoint:point];
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+- (void)handleEditLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan || self.editing) return;
+    CGPoint point = [gesture locationInView:_canvas];
+    A2HomeCardView *cardView = [self cardViewAtPoint:point];
+    if (cardView == nil || cardView.consumesLongPress) return;   // 组件自己要用长按的除外
+    [self.delegate homeGridViewDidRequestEnterEditing:self];
+}
+
+- (void)handleResizePan:(UIPanGestureRecognizer *)gesture {
+    A2HomeCardView *cardView = (A2HomeCardView *)gesture.view.superview;
+    if (![cardView isKindOfClass:A2HomeCardView.class]) return;
+
+    switch (gesture.state) {
+        case UIGestureRecognizerStateBegan: {
+            self.resizingView = cardView;
+            self.resizeStartSize = cardView.bounds.size;
+            self.resizeStartPoint = [gesture locationInView:self];
+            _scrollView.scrollEnabled = NO;
+            _dragGesture.enabled = NO;
+            [cardView.superview bringSubviewToFront:cardView];
+            [cardView setLifted:YES];
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            A2HomeCardView *view = self.resizingView;
+            if (view == nil) return;
+            CGPoint p = [gesture locationInView:self];
+            CGFloat dx = p.x - self.resizeStartPoint.x;
+            CGFloat dy = p.y - self.resizeStartPoint.y;
+
+            NSInteger maxCols = MIN((NSInteger)2, MAX((NSInteger)1, self.currentColumnCount));
+            CGFloat maxWidth = self.cardWidthUsed * (CGFloat)maxCols
+                             + A2HomeGridGap * (CGFloat)(maxCols - 1);
+            CGFloat maxHeight = A2HomeCardRowHeight * 2.0 + A2HomeGridGap;
+
+            // 跟手：不吸附、不重建内容，只改 frame。松手才吸附四档。
+            CGFloat w = MIN(MAX(self.cardWidthUsed, self.resizeStartSize.width + dx), maxWidth);
+            CGFloat h = MIN(MAX(A2HomeCardRowHeight, self.resizeStartSize.height + dy), maxHeight);
+            view.frame = CGRectMake(CGRectGetMinX(view.frame), CGRectGetMinY(view.frame), w, h);
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            A2HomeCardView *view = self.resizingView;
+            if (view == nil) return;
+
+            NSInteger maxCols = MIN((NSInteger)2, MAX((NSInteger)1, self.currentColumnCount));
+            CGFloat width = CGRectGetWidth(view.bounds);
+            CGFloat height = CGRectGetHeight(view.bounds);
+            NSInteger cols = (NSInteger)llround((width + A2HomeGridGap)
+                                                / MAX(1.0, self.cardWidthUsed + A2HomeGridGap));
+            NSInteger rows = (NSInteger)llround((height + A2HomeGridGap)
+                                                / MAX(1.0, A2HomeCardRowHeight + A2HomeGridGap));
+            cols = MIN(MAX(cols, (NSInteger)1), maxCols);
+            rows = MIN(MAX(rows, (NSInteger)1), (NSInteger)2);
+
+            A2HomeCardSize size = A2HomeCardSizeOneByOne;
+            if (cols >= 2 && rows >= 2) size = A2HomeCardSizeTwoByTwo;
+            else if (cols >= 2)         size = A2HomeCardSizeTwoByOne;
+            else if (rows >= 2)         size = A2HomeCardSizeOneByTwo;
+            view.card.size = size;
+
+            self.resizingView = nil;
+            _scrollView.scrollEnabled = YES;
+            _dragGesture.enabled = self.editing;
+            [view setLifted:NO];
+
+            // 松手吸附：布局动画走 0.18s ease-out，避免「啪」一下跳过去。
+            [self setNeedsLayout];
+            [UIView animateWithDuration:0.18
+                                  delay:0
+                                options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{ [self layoutIfNeeded]; }
+                             completion:nil];
+            [self.delegate homeGridViewDidChangeLayout:self];
+            [A2Log log:@"[A2-HOME] 手滑改尺寸 → %@", A2HomeCardSizeToken(size)];
             break;
         }
         default:

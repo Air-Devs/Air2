@@ -32,6 +32,8 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol A2HomeGridViewDelegate <NSObject>
 
 - (void)homeGridViewDidRequestAddCard:(A2HomeGridView *)gridView;
+/// 浏览态长按一张可编辑卡：宿主进入编辑态。
+- (void)homeGridViewDidRequestEnterEditing:(A2HomeGridView *)gridView;
 - (void)homeGridView:(A2HomeGridView *)gridView didActivateCard:(A2HomeCard *)card;
 - (void)homeGridView:(A2HomeGridView *)gridView didActivateVersion:(A2Version *)version;
 - (void)homeGridView:(A2HomeGridView *)gridView didRequestMenuForCard:(A2HomeCard *)card;

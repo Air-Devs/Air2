@@ -45,6 +45,8 @@ NSString *const A2SettingsKeyAutoLogin = @"A2AutoLogin";
 NSString *const A2SettingsKeyGameHome = @"A2GameHome";
 NSString *const A2SettingsKeyGameHomes = @"A2GameHomes";
 NSString *const A2SettingsKeyGameHomeBookmarks = @"A2GameHomeBookmarks";
+NSString *const A2SettingsKeyIsolationPreset = @"A2IsolationPreset";
+NSString *const A2SettingsKeyIsolationCategories = @"A2IsolationCategories";
 
 /// 托管 key 全集（读写与迁移共用，增减设置只改这一处）。
 static NSArray<NSString *> *A2SettingsAllKeys(void) {
@@ -64,6 +66,8 @@ static NSArray<NSString *> *A2SettingsAllKeys(void) {
         A2SettingsKeyGameHome,
         A2SettingsKeyGameHomes,
         A2SettingsKeyGameHomeBookmarks,
+        A2SettingsKeyIsolationPreset,
+        A2SettingsKeyIsolationCategories,
     ];
 }
 
@@ -136,7 +140,7 @@ static NSArray<NSString *> *A2SettingsAllKeys(void) {
 - (void)reloadAll {
     // 直接读底层，让内存值与磁盘一致；触发 KVO 式的全量刷新由调用方决定，
     // 这里不 post 通知，避免初始化时刷屏。
-    _versionIsolationMode = [self isolationModeFromStore];
+    // 隔离矩阵的两项没有 ivar 镜像（getter 每次从 store 解析，内含旧档位迁移）。
     _skipIntegrityCheck = [self boolForKey:A2SettingsKeySkipIntegrityCheck defaultValue:NO];
     _ramAllocationMB = [self ramFromStore];
     _memoryMode = [self memoryModeFromStore];
@@ -191,6 +195,20 @@ static NSArray<NSString *> *A2SettingsAllKeys(void) {
     [self setObject:@(value) forKey:key];
 }
 
+- (double)doubleForKey:(NSString *)key default:(double)def {
+    id v = [self objectForKey:key];
+    if ([v isKindOfClass:NSNumber.class]) return [v doubleValue];
+    return def;
+}
+
+- (void)setDouble:(double)value forKey:(NSString *)key {
+    [self setObject:@(value) forKey:key];
+}
+
+- (void)setString:(nullable NSString *)value forKey:(NSString *)key {
+    [self setObject:value forKey:key];
+}
+
 - (NSInteger)integerForKey:(NSString *)key defaultValue:(NSInteger)def {
     id v = [self objectForKey:key];
     if ([v isKindOfClass:NSNumber.class]) return [v integerValue];
@@ -219,21 +237,24 @@ static NSArray<NSString *> *A2SettingsAllKeys(void) {
     return A2LaunchMemoryModeAuto;
 }
 
+/// 旧的三档隔离档位（0 关闭 / 1 仅 Mod / 2 全部）。
+///
+/// 只用于把老配置迁移到隔离矩阵：0 → 完全共享、1 → 自定义（仅 mods）、2 → 完全隔离。
+/// 返回值是裸整数 —— 枚举在 Path 层（A2IsolationPreset / A2IsolationCategory），本层不 import。
 - (NSInteger)isolationModeFromStore {
     // 新 key 优先。脏数据（越界值）回落到「仅 Mod」，避免解析出非法档位。
     id stored = [self objectForKey:A2SettingsKeyVersionIsolationMode];
     if ([stored isKindOfClass:NSNumber.class]) {
         NSInteger v = [stored integerValue];
-        return (v == A2SettingsIsolationNone || v == A2SettingsIsolationFull)
-            ? v : A2SettingsIsolationMod;
+        return (v == 0 || v == 2) ? v : 1;
     }
     // 老用户迁移：开过隔离的按「全部」处理，其余（含从未设置）按默认「仅 Mod」。
     // 旧布尔 key 在 UserDefaults 时代已随 loadStore 一并迁入，此处读 store 即可。
     id legacy = [self objectForKey:A2SettingsKeyVersionIsolation];
     if ([legacy isKindOfClass:NSNumber.class] && [legacy boolValue]) {
-        return A2SettingsIsolationFull;
+        return 2;
     }
-    return A2SettingsIsolationMod;
+    return 1;
 }
 
 - (void)setObject:(id)value forKey:(NSString *)key {
@@ -256,13 +277,52 @@ static NSArray<NSString *> *A2SettingsAllKeys(void) {
 
 #pragma mark - 属性存取（写穿透到 config.json，保证进程重启不丢）
 
-- (void)setVersionIsolationMode:(NSInteger)v {
-    // 只接受三个合法取值，脏数据回落到「仅 Mod」，避免越界档位传到路径解析。
-    if (v != A2SettingsIsolationNone && v != A2SettingsIsolationFull) {
-        v = A2SettingsIsolationMod;
+#pragma mark 隔离矩阵（A2IsolationPreset / 逐项开关）
+
+- (NSInteger)isolationPreset {
+    id stored = [self objectForKey:A2SettingsKeyIsolationPreset];
+    if ([stored isKindOfClass:NSNumber.class]) {
+        NSInteger v = [stored integerValue];
+        if (v >= 0 && v <= 4) return v;          // 0 完全共享 … 4 自定义
     }
-    _versionIsolationMode = v;
-    [self setObject:@(v) forKey:A2SettingsKeyVersionIsolationMode];
+    // 迁移旧的「关闭 / 仅 Mod / 全部」三档（含更老的布尔 key），只改今后写哪里。
+    NSInteger legacy = [self isolationModeFromStore];
+    if (legacy == 0) return 0;                    // 关闭 → 完全共享
+    if (legacy == 2) return 3;                    // 全部 → 完全隔离
+    return 4;                                     // 仅 Mod → 自定义（只有 mods 隔离）
+}
+
+- (void)setIsolationPreset:(NSInteger)v {
+    if (v < 0 || v > 4) v = 0;                    // 脏数据回落到「完全共享」
+    [self setObject:@(v) forKey:A2SettingsKeyIsolationPreset];
+}
+
+- (NSDictionary<NSString *, NSNumber *> *)isolationCategories {
+    id stored = [self objectForKey:A2SettingsKeyIsolationCategories];
+    NSMutableDictionary<NSString *, NSNumber *> *out = [NSMutableDictionary dictionary];
+    if ([stored isKindOfClass:NSDictionary.class]) {
+        for (id key in (NSDictionary *)stored) {
+            id value = ((NSDictionary *)stored)[key];
+            if (![key isKindOfClass:NSString.class] || ![value isKindOfClass:NSNumber.class]) continue;
+            if (!((NSString *)key).length) continue;
+            out[key] = @([value boolValue]);
+        }
+        return out;
+    }
+    // 旧配置从「仅 Mod」迁过来：只把 mods 保持隔离，其余按共享处理。
+    if ([self isolationModeFromStore] == 1) return @{@"mods": @YES};
+    return @{};
+}
+
+- (void)setIsolationCategories:(NSDictionary<NSString *, NSNumber *> *)map {
+    NSMutableDictionary<NSString *, NSNumber *> *clean = [NSMutableDictionary dictionary];
+    for (id key in map) {
+        id value = map[key];
+        if (![key isKindOfClass:NSString.class] || ![value isKindOfClass:NSNumber.class]) continue;
+        if (!((NSString *)key).length) continue;
+        if ([value boolValue]) clean[key] = @YES;   // 只存「开」，缺项即关
+    }
+    [self setObject:clean forKey:A2SettingsKeyIsolationCategories];
 }
 
 - (void)setSkipIntegrityCheck:(BOOL)v {

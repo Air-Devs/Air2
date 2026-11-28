@@ -63,15 +63,15 @@ FOUNDATION_EXPORT NSString *const A2SettingsKeyGameHome;
 FOUNDATION_EXPORT NSString *const A2SettingsKeyGameHomes;
 /// 上一条对应的安全作用域书签（path → base64 字典）。目录在沙盒外时必须靠它拿访问权。
 FOUNDATION_EXPORT NSString *const A2SettingsKeyGameHomeBookmarks;
+/// 隔离矩阵的全局默认档位（0 完全共享 / 1 轻隔离 / 2 标准 / 3 完全 / 4 自定义）。
+/// 取值对应 A2IsolationPreset（Path 层），此层只存 NSInteger 不 import。
+FOUNDATION_EXPORT NSString *const A2SettingsKeyIsolationPreset;
+/// 隔离矩阵的全局逐项开关（categoryKey → @(BOOL)）；档位为 4 时作准。
+FOUNDATION_EXPORT NSString *const A2SettingsKeyIsolationCategories;
 
 /// 内容平台取值（对应 A2ContentPlatform，存 NSInteger 避免跨层 import）。
 static const NSInteger A2SettingsPlatformModrinth = 0;
 static const NSInteger A2SettingsPlatformCurseForge = 1;
-
-/// 版本隔离档位取值（对应 A2IsolationMode，存 NSInteger 避免跨层 import）。
-static const NSInteger A2SettingsIsolationNone = 0;
-static const NSInteger A2SettingsIsolationMod  = 1;
-static const NSInteger A2SettingsIsolationFull = 2;
 
 /// 镜像优先级取值（对应 A2MirrorPriority）。
 static const NSInteger A2SettingsMirrorOfficialFirst = 0;
@@ -97,10 +97,21 @@ static const NSInteger A2SettingsMinRAMMB = 256;
 /// 写布尔设置（写穿透到 config.json 并 post A2SettingsDidChangeNotification）。
 - (void)setBool:(BOOL)value forKey:(NSString *)key;
 
-/// 全局版本隔离档位（见上方取值常量）。默认「仅 Mod」。
-/// 旧版本用的是布尔开关 A2SettingsKeyVersionIsolation，读取时自动迁移：
-/// 开过隔离 → 全部，其余 → 仅 Mod。
-@property (nonatomic, assign) NSInteger versionIsolationMode;
+/// 通用数值 / 字符串读写（主页卡片统一外观这类未登记 key 用）。
+- (double)doubleForKey:(NSString *)key default:(double)def;
+- (void)setDouble:(double)value forKey:(NSString *)key;
+- (nullable NSString *)stringForKey:(NSString *)key;
+- (void)setString:(nullable NSString *)value forKey:(NSString *)key;
+
+/// ★隔离矩阵：全局默认档位★（取值对应 A2IsolationPreset：0 完全共享 … 4 自定义）。
+/// 缺 key 时按旧的三档 key（A2SettingsKeyVersionIsolationMode / 更老的布尔）迁移：
+///   关闭 → 0；全部 → 3；仅 Mod（旧默认）→ 4（自定义，仅 mods 隔离）。
+/// 迁移只影响「今后写到哪里」，不搬动任何已存在的文件。
+@property (nonatomic, assign) NSInteger isolationPreset;
+
+/// ★隔离矩阵：全局逐项开关★（categoryKey → @(BOOL)，只写「开」的项）。
+/// 档位不是 4（自定义）时由档位推导，此属性仅作自定义档的依据。
+@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *isolationCategories;
 
 /// 全局跳过完整性检查。默认 NO。
 @property (nonatomic, assign) BOOL skipIntegrityCheck;

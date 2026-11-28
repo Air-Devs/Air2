@@ -21,8 +21,29 @@
 
 NSString *const A2HomeSettingsKeyHomeMode = @"homeMode";
 NSString *const A2HomeSettingsKeyGridEnabled = @"home.ui.gridEnabled";
+NSString *const A2HomeSettingsKeyUnifiedCardStyle = @"home.card.unifiedStyle";
+NSString *const A2HomeSettingsKeyUnifiedCorner = @"home.card.corner";
+NSString *const A2HomeSettingsKeyUnifiedOpacity = @"home.card.opacity";
+NSString *const A2HomeSettingsKeyUnifiedFontDesign = @"home.card.fontDesign";
+NSString *const A2HomeSettingsKeyUnifiedFontScale = @"home.card.fontScale";
+NSNotificationName const A2HomeStoreDidChangeDocumentNotification = @"A2HomeStoreDidChangeDocument";
 
 static NSString *const A2HomeStoreErrorDomain = @"A2HomeStore";
+
+/// 方案里「同一个插件贡献」的那张卡；没有返回 nil。
+/// 判据只有 (pluginId, contributionId) 一对：卡片 id 每次添加都新发，不能当判据。
+static A2HomeCard *_Nullable A2HomePluginCardInProfile(A2HomeProfile *_Nullable profile,
+                                                       NSString *pluginId,
+                                                       NSString *contributionId) {
+    if (profile == nil) return nil;
+    for (A2HomeCard *card in profile.cards) {
+        if (card.pluginId.length == 0 || card.contributionId.length == 0) continue;
+        if ([card.pluginId isEqualToString:pluginId]
+            && [card.contributionId isEqualToString:contributionId]) return card;
+    }
+    return nil;
+}
+
 
 @interface A2HomeStore ()
 
@@ -94,9 +115,10 @@ static NSString *const A2HomeStoreErrorDomain = @"A2HomeStore";
 
 #pragma mark 主页网格（实验开关）
 
-/// 默认 NO：读不到 key（老用户升级）就是经典三区 —— 与接线前逐字一致。
+/// ★2026-11-14★ 默认改为 YES：主页网格成为默认形态（用户要求"主页就长这样"）。
+/// 想回经典三区可写 home.ui.gridEnabled=false 或走设置里的"主页模式"。
 - (BOOL)gridEnabled {
-    return [A2Settings.shared boolForKey:A2HomeSettingsKeyGridEnabled default:NO];
+    return [A2Settings.shared boolForKey:A2HomeSettingsKeyGridEnabled default:YES];
 }
 
 /// 写穿透到 config.json，并由 A2Settings 发 `A2SettingsDidChangeNotification`（主页据此热应用）。
@@ -104,6 +126,41 @@ static NSString *const A2HomeStoreErrorDomain = @"A2HomeStore";
     [A2Settings.shared setBool:enabled forKey:A2HomeSettingsKeyGridEnabled];
     [A2Log criterion:@"[A2-HOME] 主页网格开关=%@（key=%@）",
      enabled ? @"开" : @"关", A2HomeSettingsKeyGridEnabled];
+}
+
+#pragma mark 统一卡片外观
+
+- (BOOL)unifiedCardStyle {
+    return [A2Settings.shared boolForKey:A2HomeSettingsKeyUnifiedCardStyle default:YES];
+}
+- (void)setUnifiedCardStyle:(BOOL)unified {
+    [A2Settings.shared setBool:unified forKey:A2HomeSettingsKeyUnifiedCardStyle];
+}
+- (CGFloat)unifiedCardCornerRadius {
+    return [A2Settings.shared doubleForKey:A2HomeSettingsKeyUnifiedCorner default:12.0];
+}
+- (void)setUnifiedCardCornerRadius:(CGFloat)value {
+    [A2Settings.shared setDouble:value forKey:A2HomeSettingsKeyUnifiedCorner];
+}
+- (CGFloat)unifiedCardOpacity {
+    return [A2Settings.shared doubleForKey:A2HomeSettingsKeyUnifiedOpacity default:1.0];
+}
+- (void)setUnifiedCardOpacity:(CGFloat)value {
+    [A2Settings.shared setDouble:value forKey:A2HomeSettingsKeyUnifiedOpacity];
+}
+- (NSString *)unifiedFontDesign {
+    NSString *v = [A2Settings.shared stringForKey:A2HomeSettingsKeyUnifiedFontDesign];
+    return v.length ? v : @"";
+}
+- (void)setUnifiedFontDesign:(NSString *)value {
+    [A2Settings.shared setString:(value.length ? value : nil)
+                          forKey:A2HomeSettingsKeyUnifiedFontDesign];
+}
+- (CGFloat)unifiedFontScale {
+    return [A2Settings.shared doubleForKey:A2HomeSettingsKeyUnifiedFontScale default:1.0];
+}
+- (void)setUnifiedFontScale:(CGFloat)value {
+    [A2Settings.shared setDouble:value forKey:A2HomeSettingsKeyUnifiedFontScale];
 }
 
 #pragma mark - 读
@@ -454,6 +511,129 @@ static NSString *const A2HomeStoreErrorDomain = @"A2HomeStore";
     report([NSString stringWithFormat:@"已导入 %lu 个方案 / %lu 张卡（原配置已备份为 home-layout.bak.json）",
                                       (unsigned long)added, (unsigned long)incomingCards]);
     return A2HomeImportOutcomeOK;
+}
+
+#pragma mark - 插件卡片
+
+- (NSArray<A2HomePluginCardContent *> *)availablePluginCardsWithCatalog:(A2HomePluginCardCatalog *)catalog {
+    if (catalog == nil) return @[];
+    // 只读也算「可添加」——「能不能加」由下面的写入口回答；这里只回答「盘上还没有」。
+    A2HomeDocument *document = self.pendingDocument ?: [self loadDocument];
+    A2HomeProfile *profile = document.activeProfile;
+
+    NSMutableArray<A2HomePluginCardContent *> *available = [NSMutableArray array];
+    for (A2HomePluginCardContent *content in catalog.contents) {
+        A2HomePluginCardContent *resolved = nil;
+        // 以目录的判定为准（停用 / 卸载 / 版本里删掉这条贡献 ⇒ 不在可添加列表里）。
+        if ([catalog availabilityForPluginId:content.pluginId
+                              contributionId:content.contributionId
+                                     content:&resolved] != A2HomePluginCardAvailabilityAvailable) {
+            continue;
+        }
+        if (A2HomePluginCardInProfile(profile, content.pluginId, content.contributionId) != nil) continue;
+        [available addObject:resolved ?: content];
+    }
+    return available.copy;
+}
+
+- (BOOL)addPluginCard:(A2HomePluginCardContent *)content error:(NSError **)error {
+    if (content.pluginId.length == 0 || content.contributionId.length == 0) {
+        [self fillError:error code:8 message:@"这条插件卡片没有来源标识，不能添加"];
+        return NO;
+    }
+    if (self.isReadOnly) {
+        [self fillError:error code:2 message:@"此布局由更新版本的 Air2 创建，当前版本只读"];
+        return NO;
+    }
+
+    A2HomeDocument *document = self.pendingDocument ?: [self loadDocument];
+    A2HomeProfile *profile = document.activeProfile;
+    if (profile == nil) {
+        [self fillError:error code:1 message:@"没有可写入的布局"];
+        return NO;
+    }
+    if (A2HomePluginCardInProfile(profile, content.pluginId, content.contributionId) != nil) {
+        [self fillError:error code:7 message:@"这张卡片已经在主页上了"];
+        return NO;
+    }
+
+    NSString *title = [content.title stringByTrimmingCharactersInSet:
+                       NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (title.length == 0) title = content.pluginId;
+
+    // 载体类型用「自定义卡片」：主页那边它已经画得出一张「图标 + 标题」的卡。
+    // 插件只提供**内容**（标题 / 图标 / 指向哪条贡献），绝不指定档位、位置或跳转 ——
+    // 那三样是用户的东西（决策 2026-11-21 第 4 条）。
+    A2HomeCard *card = [A2HomeCard cardWithKind:A2HomeCardKindShortcutCustom];
+    card.pluginId = content.pluginId;
+    card.contributionId = content.contributionId;
+    card.options.customTitle = title;
+    if (content.symbolName.length > 0) card.options.customSymbol = content.symbolName;
+    [profile.cards addObject:card];
+
+    // ★走整篇写入口★：只读拦截、normalize 往返校验、原子替换 + .bak 轮转全在这一条路径上，
+    // 这里不自己拼 JSON —— 否则「校验」只对主页编辑生效，对插件卡片不生效。
+    if (![self saveDocument:document error:error]) {
+        // 写盘没成（校验没过 / IO 失败）：内存也退回去，
+        // 不留一张「界面上有、重启就没」的卡。
+        [profile.cards removeObjectAtIndex:profile.cards.count - 1];
+        return NO;
+    }
+
+    [A2Log log:@"[A2-HOME] 添加插件卡 plugin=%@ contribution=%@ 标题=%@，方案『%@』共 %lu 张",
+                card.pluginId, card.contributionId, card.options.customTitle,
+                profile.name, (unsigned long)profile.cards.count];
+    [NSNotificationCenter.defaultCenter postNotificationName:A2HomeStoreDidChangeDocumentNotification
+                                                      object:self];
+    return YES;
+}
+
+- (BOOL)removePluginCard:(NSString *)cardID error:(NSError **)error {
+    if (cardID.length == 0) {
+        [self fillError:error code:8 message:@"没有要移除的卡片"];
+        return NO;
+    }
+    if (self.isReadOnly) {
+        [self fillError:error code:2 message:@"此布局由更新版本的 Air2 创建，当前版本只读"];
+        return NO;
+    }
+
+    A2HomeDocument *document = self.pendingDocument ?: [self loadDocument];
+    A2HomeProfile *profile = document.activeProfile;
+    A2HomeCard *card = nil;
+    NSUInteger index = NSNotFound;
+    for (NSUInteger i = 0; i < profile.cards.count; i++) {
+        A2HomeCard *candidate = profile.cards[i];
+        if (candidate.cardID.length > 0 && [candidate.cardID isEqualToString:cardID]) {
+            card = candidate;
+            index = i;
+            break;
+        }
+    }
+    if (card == nil) {
+        [self fillError:error code:9 message:@"主页上没有这张卡片"];
+        return NO;
+    }
+    // 内置卡的移除入口在主页编辑态（那里能顺带刷新网格）；这里只负责插件卡，
+    // 免得两个入口各自删一半、谁也不知道另一半还在内存里。
+    if (card.pluginId.length == 0 || card.contributionId.length == 0) {
+        [self fillError:error code:10 message:@"这张卡不是插件卡片，请在主页里移除"];
+        return NO;
+    }
+
+    [profile.cards removeObjectAtIndex:index];
+    if (![self saveDocument:document error:error]) {
+        // index 一定还在范围内（刚从这个位置删掉，后面的元素整体前移）。
+        [profile.cards insertObject:card atIndex:MIN(index, profile.cards.count)];
+        return NO;
+    }
+
+    [A2Log log:@"[A2-HOME] 移除插件卡 plugin=%@ contribution=%@，方案『%@』剩 %lu 张",
+                card.pluginId, card.contributionId, profile.name,
+                (unsigned long)profile.cards.count];
+    [NSNotificationCenter.defaultCenter postNotificationName:A2HomeStoreDidChangeDocumentNotification
+                                                      object:self];
+    return YES;
 }
 
 #pragma mark - 错误

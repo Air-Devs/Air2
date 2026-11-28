@@ -45,8 +45,17 @@ NS_ASSUME_NONNULL_BEGIN
 /// 编辑态：内容不可点、露出编辑条、虚线框。
 @property (nonatomic, assign, getter=isEditing) BOOL editing;
 
+/// 该卡自己要用长按（例如未来的特殊控件）⇒ 宿主不再用长按进编辑。
+/// 默认 NO；现有版本行/快捷卡都没有长按语义。
+@property (nonatomic, assign) BOOL consumesLongPress;
+
 /// 显示用的**压缩后**列跨度（窄屏时可能小于 card.size 的档位，压缩结果不落盘）。
 @property (nonatomic, assign) NSInteger displayColumnSpan;
+/// 显示用的行跨度（用于决定日历卡是否铺 mini 月历）。
+@property (nonatomic, assign) NSInteger displayRowSpan;
+
+/// 编辑态右下角 resize 手柄：直接拖它改尺寸，不需要长按。
+@property (nonatomic, strong, readonly) UIView *resizeHandle;
 
 - (instancetype)initWithCard:(A2HomeCard *)card;
 

@@ -240,3 +240,67 @@
 - `docs/HOME-DESIGN.md` —— 布局模型、§4.5 软失败、§4.6 分阶 P0/P1/P2
 - `docs/HOME-WIP-STATUS.md` —— home-wip 分支的代码盘点
   取法：`git show home-wip:docs/HOME-DESIGN.md > /tmp/HOME-DESIGN.md`
+
+
+---
+
+## 决策（2026-11-21，用户拍板）
+
+**插件系统不支持直接修改主页，只能"添加卡片项"；是否上主页由用户手动决定。**
+
+落地口径：
+
+1. 插件侧只暴露「贡献卡片」：`home.contributeCard(cardId, title, icon, action)` —— 仅登记为"可添加项"，不写主页配置。
+2. 主页侧在「设置 → 主页 → 可添加的插件卡片」里列出未启用的贡献项；用户点"添加"后由 A2HomeStore 正式写入（带校验、可撤销、可移除）。
+3. **文件权限白名单必须排除主页配置路径**（`Documents/home/` 及等价配置），否则插件可以直接改文件绕过第 1 条，"限制"形同虚设。
+4. 冲突规则：插件卡片与用户自定义卡片同属一个布局模型；插件侧永远不能指定位置/档位，只能提供内容。
+
+这条替代原文「§0 阻塞点 ③：两套东西抢同一块地」。
+
+### 落地（2026-11-21）
+
+| 事 | 位置 | 说明 |
+|---|---|---|
+| 贡献点 `home.card` | `A2PluginContribution.m`（`A2CKnownSlots` / 条目 `id` 必填）、`docs/plugin.schema.json`、`docs/PLUGIN-COMPAT.md` 2.2 | 只登记「可添加项」，不写主页配置 |
+| 卡片带插件来源 | `A2HomeLayout.h/.m`（`A2HomeCard.pluginId` / `.contributionId`，JSON 键 `plugin{id,contribution}`） | 同一布局模型；卸载插件后卡片仍在、软失败 |
+| 三个写入口 | `A2HomeStore.h/.m`：`availablePluginCardsWithCatalog:` / `addPluginCard:error:` / `removePluginCard:error:`，成功后发 `A2HomeStoreDidChangeDocumentNotification` | 写盘走既有 `saveDocument:`（只读拦截 + normalize 往返校验 + 原子替换 + `.bak` 轮转） |
+| 设置页 | `A2HomePluginCardsViewController`，入口在 设置 › 插件 ›「可添加的插件卡片」 | 本页是卡片来源层（`A2HomeCardSource`）的第一个真实调用方 |
+| 主页即时可见 | `A2LauncherViewController` 订阅上面那条通知 → 重读文档重画 | 只碰网格模式；经典模式一个视图都不动 |
+| 权限黑名单 | `A2PluginPermissionStore.m` 的 `files.*` 四条硬边界（`Documents/home-layout.json` 及 `.bak/.corrupt/.readonly`） | 运行时文件 API 属 P3a/P4，尚未实现；落地时路径判定必须引用同一张表 |
+| 单测 | `tests/Core/home_plugin_card_tests.m` + `run_home_plugin_card_tests.py`（3 组 26 断言） | 贡献不自动改主页 / 添加后重新读盘可见 / 移除后回到可添加列表 |
+
+
+---
+
+## 2026-11-28 启动器发布收口（按当前工作树复核）
+
+> 这一节只记「现在代码里已经有什么」和「出包前还缺什么」。
+> 旧章节里「主页 UI 未进主线 / Step 2 下一步」的说法已经落后，以本节为准。
+
+### 已具备
+
+- [x] 插件 P0/P1/P2 地基：manifest、贡献点注册表、安装/卸载、权限存储、7 处 UI 插入点。
+- [x] P2 贡献点：`theme`、`home.toolbar.action`、`home.card.badge`、`home.section`、`settings.section`、`version.decorate`。
+- [x] 主页 M1 模型 + `A2HomeCardSource` 三态解析。
+- [x] 主页网格 UI：`A2HomeGridView` / `A2HomeCardView` / 加卡面板 / 编辑拖拽 / 删除。
+- [x] 网格默认开启：`A2HomeStore.m` 已是 `default:YES`（头文件与注释已同步为 YES）。
+- [x] 主页「更多」菜单：布局网格/自由、布局方案（切换/新建/重命名/删除）、导出 JSON、导入 JSON、恢复默认当前方案。
+- [x] 卡片菜单：尺寸、更换目标、最近游玩条数、编辑自定义卡（标题/图标/跳转）、编辑问候文案、移除。
+- [x] 多方案入口 + 自由布局入口 + 每卡设置入口已接（`A2LauncherViewController`）。
+- [x] `home.card` 贡献 + 用户手动添加链路：`A2HomeStore` 三个写入口、设置页、主页通知重画、权限黑名单。
+- [x] 静态检查：`check_imports.py` 仅剩 `A2PluginBootGuard` 旧声明不一致；`lint_objc.py` 仅剩 `A2HomeLayout.m:1144` 已知误报 + `A2RuntimeSettings.m:159` 旧循环引用。
+- [x] 主页 UI 编译验证：把当前 `Core/Home` + `A2LauncherViewController.m` 覆盖到 Mac 构建树，`BUILD_RC=0`、`error: 0`、该文件 0 warning（仅为编译验证，不是真机验证）。
+
+### 出包前待办
+
+- [ ] 把 launcher 改动从当前 `docs/readme-rewrite` 脏工作树里拆出来，单独分支/提交（当前混有 26.3/JIT/shader 等改动）。
+- [ ] 补一个带 `home.card` 的 fixture 插件；真机走通「设置→插件→可添加的插件卡片→添加→主页出现→重启仍在→移除」。
+- [ ] 决定 P2 插件卡点击行为：当前加进主页后是普通自定义卡，点击提示「需要 P3 运行时」；若接受则保留，不接受则把 `A2HomeCardSource` 接进主页卡片渲染（停用/卸载显示占位）。
+- [ ] macOS 构建 + `tests/Core`（home_layout / home_store / home_card_source / home_plugin_card）+ `tests/Plugin`。
+- [ ] 出 IPA。
+
+### 未做（不阻塞 P2 出包，但要在发布说明里写清）
+
+- [ ] 插件 `type:js` / JSCore（P3a）。
+- [ ] 插件内置 HTML 页面 + 网络总开关（Step 8，仅规划）。
+- [ ] iPhone 单列策略（当前窄屏按列宽公式算 2 列，不是强制 1 列）。

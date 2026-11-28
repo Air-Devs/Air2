@@ -15,10 +15,10 @@
 #import <math.h>
 
 NSInteger const A2HomeSchemaVersion = 1;
-NSInteger const A2HomeMaxColumns = 3;
-CGFloat const A2HomeCardMinWidth = 300.0;
-CGFloat const A2HomeCardRowHeight = 168.0;
-CGFloat const A2HomeGridGap = 12.0;   // = A2CardSpacing（M3 卡片间距 token）
+NSInteger const A2HomeMaxColumns = 4;   // ★2026-11-14 3→4：填满横屏宽度，减少四周留白
+CGFloat const A2HomeCardMinWidth = 130.0;   // ★2026-11-14 300→210：横屏才能算出 4 列（原来只出 2 列，四周留白）
+CGFloat const A2HomeCardRowHeight = 140.0;   // ★2026-11-14 168→140：一行更矮，同样高度能多放一行
+CGFloat const A2HomeGridGap = 8.0;    // ★2026-11-28 12→8：卡片之间收紧，主页更顶满
 NSInteger const A2HomeMaxPositionRow = 512;
 
 #pragma mark - 纯函数
@@ -93,6 +93,11 @@ A2HomeSpan A2HomeSpanForSize(A2HomeCardSize size) {
         case A2HomeCardSizeThreeByTwo: return (A2HomeSpan){3, 2};
     }
     return (A2HomeSpan){1, 1};
+}
+
+NSArray<NSNumber *> *A2HomeResizableSizes(void) {
+    return @[@(A2HomeCardSizeOneByOne), @(A2HomeCardSizeOneByTwo),
+             @(A2HomeCardSizeTwoByOne), @(A2HomeCardSizeTwoByTwo)];
 }
 
 NSArray<NSNumber *> *A2HomeSizesForKind(A2HomeCardKind kind) {
@@ -399,6 +404,11 @@ static NSString *const kOptTitle = @"title";
 static NSString *const kOptSymbol = @"symbol";
 static NSString *const kOptJumpKind = @"jumpKind";
 static NSString *const kOptJumpTarget = @"jumpTarget";
+/// 所有卡片共用的外观参数。
+static NSString *const kOptCorner = @"corner";
+static NSString *const kOptOpacity = @"opacity";
+static NSString *const kOptFontDesign = @"fontDesign";
+static NSString *const kOptFontScale = @"fontScale";
 
 @implementation A2HomeCardOptions
 
@@ -414,6 +424,10 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
         _jumpKind = A2HomeJumpKindPage;
         _jumpPage = A2HomeJumpPageVersions;
         _jumpURLString = @"";
+        _cardCornerRadius = 0;   // 0 = 默认 12
+        _cardOpacity = 0;        // 0 = 默认 1.0
+        _fontDesign = @"";       // 空 = system
+        _fontScale = 0;          // 0 = 默认 1.0
     }
     return self;
 }
@@ -425,21 +439,27 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
     NSMutableDictionary *unknown = [NSMutableDictionary dictionary];
     for (NSString *key in d) {
         BOOL known = NO;
-        switch (kind) {
-            case A2HomeCardKindGreeting:
-                known = [key isEqualToString:kOptMode] || [key isEqualToString:kOptText]
-                     || [key isEqualToString:kOptFontSize];
-                break;
-            case A2HomeCardKindRecent:
-                known = [key isEqualToString:kOptLimit];
-                break;
-            case A2HomeCardKindShortcutCustom:
-                known = [key isEqualToString:kOptTitle] || [key isEqualToString:kOptSymbol]
-                     || [key isEqualToString:kOptJumpKind] || [key isEqualToString:kOptJumpTarget];
-                break;
-            default:
-                known = NO;
-                break;
+        // 外观参数所有 kind 共用，不能落进 unknownOptions。
+        if ([key isEqualToString:kOptCorner] || [key isEqualToString:kOptOpacity]
+            || [key isEqualToString:kOptFontDesign] || [key isEqualToString:kOptFontScale]) {
+            known = YES;
+        } else {
+            switch (kind) {
+                case A2HomeCardKindGreeting:
+                    known = [key isEqualToString:kOptMode] || [key isEqualToString:kOptText]
+                         || [key isEqualToString:kOptFontSize];
+                    break;
+                case A2HomeCardKindRecent:
+                    known = [key isEqualToString:kOptLimit];
+                    break;
+                case A2HomeCardKindShortcutCustom:
+                    known = [key isEqualToString:kOptTitle] || [key isEqualToString:kOptSymbol]
+                         || [key isEqualToString:kOptJumpKind] || [key isEqualToString:kOptJumpTarget];
+                    break;
+                default:
+                    known = NO;
+                    break;
+            }
         }
         if (!known) unknown[key] = d[key];   // 未识别参数原样保留，写回时合并
     }
@@ -465,6 +485,28 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
         NSInteger v = limit.integerValue;
         // 只接受 2/4/6/8，其余回默认 4（不做四舍五入，避免「用户没选过的档」出现）。
         o.recentLimit = (v == 2 || v == 4 || v == 6 || v == 8) ? v : 4;
+    }
+
+    // ---- 外观：0 / 空串表示用默认值（旧 JSON 不写这些键）----
+    NSNumber *corner = [d[kOptCorner] isKindOfClass:NSNumber.class] ? d[kOptCorner] : nil;
+    if (corner) {
+        CGFloat v = corner.doubleValue;
+        o.cardCornerRadius = (v <= 0) ? 0 : MIN(MAX(v, 8.0), 32.0);
+    }
+    NSNumber *opacity = [d[kOptOpacity] isKindOfClass:NSNumber.class] ? d[kOptOpacity] : nil;
+    if (opacity) {
+        CGFloat v = opacity.doubleValue;
+        o.cardOpacity = (v <= 0) ? 0 : MIN(MAX(v, 0.5), 1.0);
+    }
+    if ([d[kOptFontDesign] isKindOfClass:NSString.class]) {
+        NSString *design = d[kOptFontDesign];
+        NSArray<NSString *> *allowed = @[@"system", @"rounded", @"serif", @"mono"];
+        o.fontDesign = [allowed containsObject:design] ? design : @"";
+    }
+    NSNumber *fontScale = [d[kOptFontScale] isKindOfClass:NSNumber.class] ? d[kOptFontScale] : nil;
+    if (fontScale) {
+        CGFloat v = fontScale.doubleValue;
+        o.fontScale = (v <= 0) ? 0 : MIN(MAX(v, 0.8), 1.3);
     }
 
     // ---- 自定义卡片：标题 / 图标 / 跳转目标 ----
@@ -521,6 +563,10 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
         default:
             break;
     }
+    if (self.cardCornerRadius > 0) d[kOptCorner] = @(self.cardCornerRadius);
+    if (self.cardOpacity > 0) d[kOptOpacity] = @(self.cardOpacity);
+    if (self.fontDesign.length) d[kOptFontDesign] = self.fontDesign;
+    if (self.fontScale > 0) d[kOptFontScale] = @(self.fontScale);
     for (NSString *key in self.unknownOptions) {
         if (d[key]) continue;          // 已知键以本版解释为准
         d[key] = self.unknownOptions[key];
@@ -540,6 +586,10 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
     o.jumpKind = self.jumpKind;
     o.jumpPage = self.jumpPage;
     o.jumpURLString = self.jumpURLString;
+    o.cardCornerRadius = self.cardCornerRadius;
+    o.cardOpacity = self.cardOpacity;
+    o.fontDesign = self.fontDesign;
+    o.fontScale = self.fontScale;
     return o;
 }
 
@@ -615,13 +665,34 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
     A2HomeCardSize size = A2HomeDefaultSizeForKind(kind);
     NSString *sizeToken = [d[@"size"] isKindOfClass:NSString.class] ? d[@"size"] : @"";
     A2HomeCardSize parsed = size;
-    if (A2HomeCardSizeFromToken(sizeToken, &parsed) && [A2HomeSizesForKind(kind) containsObject:@(parsed)]) {
+    if (A2HomeCardSizeFromToken(sizeToken, &parsed)
+        && ([A2HomeSizesForKind(kind) containsObject:@(parsed)]
+            || [A2HomeResizableSizes() containsObject:@(parsed)])) {
         size = parsed;
     }
     c.size = size;
 
     // ---- options：按 kind 分支规范化，未知键保留 ----
     c.options = [A2HomeCardOptions optionsFromJSONObject:d[@"options"] kind:kind];
+
+    // ---- 插件来源：`plugin: { id, contribution }` 两个都在才认 ----
+    // 只写了一半（手改 JSON 或少一个字段）就当没有来源：一张「半个引用」的卡
+    // 查不到内容，还会让「已在主页上」的判定对一个永远对不上的 key —— 不如不认。
+    id plugin = d[@"plugin"];
+    if ([plugin isKindOfClass:NSDictionary.class]) {
+        id rawPluginId = ((NSDictionary *)plugin)[@"id"];
+        id rawContributionId = ((NSDictionary *)plugin)[@"contribution"];
+        NSString *pluginId = [rawPluginId isKindOfClass:NSString.class] ? rawPluginId : nil;
+        NSString *contributionId = [rawContributionId isKindOfClass:NSString.class] ? rawContributionId : nil;
+        pluginId = [pluginId stringByTrimmingCharactersInSet:
+                    NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        contributionId = [contributionId stringByTrimmingCharactersInSet:
+                          NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (pluginId.length > 0 && contributionId.length > 0) {
+            c.pluginId = pluginId;
+            c.contributionId = contributionId;
+        }
+    }
 
     // ---- position：非法则「丢坐标保卡」----
     id pos = d[@"position"];
@@ -647,6 +718,10 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
     d[@"kind"] = A2HomeCardKindToken(self.kind);
     d[@"size"] = A2HomeCardSizeToken(self.size);
     if (self.target) d[@"target"] = [self.target JSONObject];
+    // 插件来源：两个都在才写。只写一半等于给下一版留一个永远对不上的引用。
+    if (self.pluginId.length > 0 && self.contributionId.length > 0) {
+        d[@"plugin"] = @{@"id": self.pluginId, @"contribution": self.contributionId};
+    }
     NSDictionary *opts = [self.options JSONObjectForKind:self.kind];
     if (opts.count) d[@"options"] = opts;
     if (includePosition && self.hasPosition) {
@@ -669,6 +744,8 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
     c.hasPosition = self.hasPosition;
     c.column = self.column;
     c.row = self.row;
+    c.pluginId = self.pluginId;
+    c.contributionId = self.contributionId;
     return c;
 }
 
@@ -691,9 +768,42 @@ static NSString *const kOptJumpTarget = @"jumpTarget";
     A2HomeCard *greeting = [A2HomeCard cardWithKind:A2HomeCardKindGreeting];
     A2HomeCard *recent = [A2HomeCard cardWithKind:A2HomeCardKindRecent];
     A2HomeCard *calendar = [A2HomeCard cardWithKind:A2HomeCardKindCalendar];
+    // ★2026-11-14★ 默认卡尺寸收紧：横屏 4 列下不让少量卡片吃掉整屏。
+    greeting.size = A2HomeCardSizeTwoByOne;
+    recent.size   = A2HomeCardSizeTwoByTwo;
+    calendar.size = A2HomeCardSizeOneByTwo;
+
     A2HomeCard *pinned = [A2HomeCard cardWithKind:A2HomeCardKindPinnedVersions];
     pinned.size = A2HomeCardSizeTwoByOne;
-    [p.cards addObjectsFromArray:@[greeting, recent, calendar, pinned]];
+
+    // ★2026-11-14★ 默认再加四张快捷卡：下载 / 多人游戏 / 文件 / 设置。
+    //   它们都是 ShortcutCustom（内置页跳转），不依赖插件也不依赖网络数据。
+    A2HomeCard *downloads = [A2HomeCard cardWithKind:A2HomeCardKindShortcutCustom];
+    downloads.options.customTitle = @"下载";
+    downloads.options.customSymbol = @"arrow.down.circle";
+    downloads.options.jumpKind = A2HomeJumpKindPage;
+    downloads.options.jumpPage = A2HomeJumpPageDownload;
+
+    A2HomeCard *multiplayer = [A2HomeCard cardWithKind:A2HomeCardKindShortcutCustom];
+    multiplayer.options.customTitle = @"多人游戏";
+    multiplayer.options.customSymbol = @"person.2";
+    multiplayer.options.jumpKind = A2HomeJumpKindPage;
+    multiplayer.options.jumpPage = A2HomeJumpPageMultiplayer;
+
+    A2HomeCard *files = [A2HomeCard cardWithKind:A2HomeCardKindShortcutCustom];
+    files.options.customTitle = @"文件";
+    files.options.customSymbol = @"folder";
+    files.options.jumpKind = A2HomeJumpKindPage;
+    files.options.jumpPage = A2HomeJumpPageFiles;
+
+    A2HomeCard *settings = [A2HomeCard cardWithKind:A2HomeCardKindShortcutCustom];
+    settings.options.customTitle = @"设置";
+    settings.options.customSymbol = @"gearshape";
+    settings.options.jumpKind = A2HomeJumpKindPage;
+    settings.options.jumpPage = A2HomeJumpPageSettings;
+
+    [p.cards addObjectsFromArray:@[greeting, recent, calendar, pinned,
+                                   downloads, multiplayer, files, settings]];
     return p;
 }
 

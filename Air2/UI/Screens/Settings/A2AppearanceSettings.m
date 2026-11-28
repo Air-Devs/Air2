@@ -43,7 +43,7 @@
 #import "A2CurseForgeAPI.h"
 #import "A2MirrorResolver.h"
 #import "A2Toast.h"
-#import "A2HomeStore.h"   // 主页网格开关（home.ui.gridEnabled，默认 NO）
+#import "A2HomeStore.h"   // 主页网格开关（home.ui.gridEnabled，默认 YES）
 
 @implementation A2AppearanceSettings
 
@@ -210,15 +210,14 @@
     };
     [section addRow:speedRow];
 
-    // ---- 主页网格（实验，默认关闭）----
+    // ---- 主页网格（默认开启）----
     //  落盘 = A2HomeStore.gridEnabled（键 home.ui.gridEnabled，走 A2Settings → config.json）；
     //  消费点 = A2LauncherViewController：它监听 A2SettingsDidChangeNotification，切换后当场重画，
     //  不用杀进程重启。
     A2SettingsRow *gridRow = [[A2SettingsRow alloc] init];
     gridRow.symbolName = @"square.grid.2x2";
     gridRow.title = @"主页网格";
-    gridRow.subtitle = @"实验功能，默认关闭：开启后主页内容区改用可排版的卡片网格，"
-                        "关闭即回到原来的经典主页。";
+    gridRow.subtitle = @"默认开启：主页内容区使用可排版的卡片网格；关闭即回到原来的经典主页。";
     gridRow.accessory = A2SettingsRowAccessorySwitch;
     gridRow.on = A2HomeStore.shared.gridEnabled;
     gridRow.onToggle = ^(BOOL isOn) {
@@ -227,6 +226,88 @@
                inView:host.view];
     };
     [section addRow:gridRow];
+
+    // ---- 主页卡片统一外观 ----
+    //  统一开关默认 YES：圆角/透明度/字体/字号只维护一份，所有卡片跟随。
+    //  关闭后，单卡「⋯ → 外观 / 字体」里的值才生效。
+    A2SettingsRow *unifiedRow = [[A2SettingsRow alloc] init];
+    unifiedRow.symbolName = @"square.on.square.dashed";
+    unifiedRow.title = @"统一卡片外观";
+    unifiedRow.subtitle = @"开启后所有主页卡片共用一套圆角/透明度/字体/字号";
+    unifiedRow.accessory = A2SettingsRowAccessorySwitch;
+    unifiedRow.on = A2HomeStore.shared.unifiedCardStyle;
+    unifiedRow.onToggle = ^(BOOL isOn) {
+        A2HomeStore.shared.unifiedCardStyle = isOn;
+        [A2Toast show:(isOn ? @"已统一卡片外观" : @"已改为按卡片单独设置")
+               inView:host.view];
+    };
+    [section addRow:unifiedRow];
+
+    A2SettingsRow *cardStyleRow = [[A2SettingsRow alloc] init];
+    cardStyleRow.symbolName = @"paintpalette";
+    cardStyleRow.title = @"卡片样式…";
+    cardStyleRow.subtitle = @"统一开关关闭时，单卡「外观 / 字体」优先";
+    cardStyleRow.accessory = A2SettingsRowAccessoryDisclosure;
+    NSString *(^styleSummary)(void) = ^NSString *{
+        A2HomeStore *s = A2HomeStore.shared;
+        NSString *font = s.unifiedFontDesign.length ? s.unifiedFontDesign : @"系统";
+        CGFloat scale = s.unifiedFontScale;
+        NSString *size = (scale < 0.95) ? @"小" : (scale > 1.2 ? @"特大" : (scale > 1.05 ? @"大" : @"标准"));
+        return [NSString stringWithFormat:@"%.0fpt · %.0f%% · %@ · %@",
+                s.unifiedCardCornerRadius, s.unifiedCardOpacity * 100.0, font, size];
+    };
+    cardStyleRow.valueText = styleSummary();
+    __weak A2SettingsRow *weakStyleRow = cardStyleRow;
+    cardStyleRow.onTap = ^{
+        A2HomeStore *store = A2HomeStore.shared;
+        A2OptionSheet *sheet =
+            [A2OptionSheet sheetWithTitle:@"卡片统一外观"
+                                  message:@"圆角 / 透明度 / 字体 / 字号；对所有卡片生效"];
+
+        for (NSNumber *value in @[@8, @12, @16, @20, @28]) {
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"圆角 %@pt", value]
+                             selected:(ABS(store.unifiedCardCornerRadius - value.doubleValue) < 0.5)
+                          destructive:NO
+                              handler:^{
+                store.unifiedCardCornerRadius = value.doubleValue;
+                weakStyleRow.valueText = styleSummary();
+            }];
+        }
+        for (NSNumber *value in @[@1.0, @0.9, @0.8, @0.7, @0.6]) {
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"透明度 %d%%",
+                                       (int)(value.doubleValue * 100.0 + 0.5)]
+                             selected:(ABS(store.unifiedCardOpacity - value.doubleValue) < 0.01)
+                          destructive:NO
+                              handler:^{
+                store.unifiedCardOpacity = value.doubleValue;
+                weakStyleRow.valueText = styleSummary();
+            }];
+        }
+        for (NSArray<NSString *> *item in @[@[@"system", @"字体 系统"], @[@"rounded", @"字体 圆体"],
+                                            @[@"serif", @"字体 衬线"], @[@"mono", @"字体 等宽"]]) {
+            NSString *current = store.unifiedFontDesign.length ? store.unifiedFontDesign : @"system";
+            [sheet addOptionWithTitle:item[1]
+                             selected:[current isEqualToString:item[0]]
+                          destructive:NO
+                              handler:^{
+                store.unifiedFontDesign = [item[0] isEqualToString:@"system"] ? @"" : item[0];
+                weakStyleRow.valueText = styleSummary();
+            }];
+        }
+        for (NSArray *item in @[@[@0.85, @"字号 小"], @[@1.0, @"字号 标准"],
+                                @[@1.15, @"字号 大"], @[@1.3, @"字号 特大"]]) {
+            NSNumber *scale = item[0];
+            [sheet addOptionWithTitle:item[1]
+                             selected:(ABS(store.unifiedFontScale - scale.doubleValue) < 0.01)
+                          destructive:NO
+                              handler:^{
+                store.unifiedFontScale = scale.doubleValue;
+                weakStyleRow.valueText = styleSummary();
+            }];
+        }
+        [sheet presentFrom:host];
+    };
+    [section addRow:cardStyleRow];
 
     // ---- 自定义背景 ----
     A2SettingsRow *bgRow = [[A2SettingsRow alloc] init];

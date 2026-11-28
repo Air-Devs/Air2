@@ -131,6 +131,9 @@ FOUNDATION_EXPORT A2HomeSpan A2HomeSpanForSize(A2HomeCardSize size);
 
 /// 该类型的允许档位（白名单，升序）。默认档 = 白名单里的 A2HomeDefaultSizeForKind。
 FOUNDATION_EXPORT NSArray<NSNumber *> *A2HomeSizesForKind(A2HomeCardKind kind);
+/// 用户可手滑/菜单选择的四档：1x1、1x2、2x1、2x2。
+/// 旧布局里的 3x1/3x2 仍能读入，但不再作为新选择出现。
+FOUNDATION_EXPORT NSArray<NSNumber *> *A2HomeResizableSizes(void);
 FOUNDATION_EXPORT A2HomeCardSize A2HomeDefaultSizeForKind(A2HomeCardKind kind);
 
 /// 该类型是否必须带 target（kind 段判定，规范化与 picker 共用）。
@@ -219,6 +222,13 @@ FOUNDATION_EXPORT NSInteger const A2HomeCustomTitleMaxLength;
 @property (nonatomic, assign) NSInteger recentLimit;      // 2 / 4 / 6 / 8
 @property (nonatomic, strong, nullable) NSDictionary *unknownOptions;
 
+/// ---- 卡片外观（所有 kind 共用）----
+/// 0 = 使用默认值（保持旧布局 JSON 原样）。
+@property (nonatomic, assign) CGFloat cardCornerRadius;   // 8…32
+@property (nonatomic, assign) CGFloat cardOpacity;        // 0.5…1.0
+@property (nonatomic, copy) NSString *fontDesign;         // system / rounded / serif / mono
+@property (nonatomic, assign) CGFloat fontScale;          // 0.8…1.3
+
 /// ---- 自定义卡片（kind == A2HomeCardKindShortcutCustom）----
 @property (nonatomic, copy) NSString *customTitle;    ///< ≤ A2HomeCustomTitleMaxLength 字；空则用类型名
 @property (nonatomic, copy) NSString *customSymbol;   ///< 图标（A2HomeCustomSymbolChoices 内）
@@ -248,6 +258,16 @@ FOUNDATION_EXPORT NSInteger const A2HomeCustomTitleMaxLength;
 @property (nonatomic, assign) BOOL hasPosition;
 @property (nonatomic, assign) NSInteger column;
 @property (nonatomic, assign) NSInteger row;
+
+/// ---- 插件来源（只有「插件卡」才有；内置卡这两个字段恒为 nil）----
+/// 两个字段**同时**有值才构成一条可解析的插件引用；缺一个就当没有来源。
+///
+/// 为什么跟着卡片一起落盘、而不是另开一张「插件卡表」：
+/// 卡在布局里、引用也在卡片上，二者同一个生命周期 —— 插件卸载后那张卡仍要留在
+/// 用户布局里显示「暂不可用」，引用必须能在导入 / 导出 / 备份里一起走。
+/// 布局文档本身不认识插件，只把它当成两个不透明字符串存着（谁解释见卡片来源层）。
+@property (nonatomic, copy, nullable) NSString *pluginId;
+@property (nonatomic, copy, nullable) NSString *contributionId;
 
 + (instancetype)cardWithKind:(A2HomeCardKind)kind;
 /// 规范化单卡。不合格返回 nil（丢卡保篇），并可通过 reason 拿到原因做日志。
