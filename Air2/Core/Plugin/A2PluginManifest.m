@@ -65,7 +65,7 @@ static NSSet<NSString *> *A2ManifestContributesKeys(void) {
     return set;
 }
 
-/// 权限目录（24 项）与风险级。**与 `docs/PLUGIN-SECURITY.md` 第二节逐项对应**，
+/// 权限目录与风险级。**与 `docs/PLUGIN-SECURITY.md` 第二节逐项对应**，
 /// 新增 / 改名权限必须同时改：本表、schema 的 permissions 枚举、
 /// `PLUGIN-SECURITY.md` 第二节与第九节、`PLUGIN-AUTHORING.md` 3.3。
 static NSDictionary<NSString *, NSNumber *> *A2PermissionRiskTable(void) {
@@ -99,6 +99,7 @@ static NSDictionary<NSString *, NSNumber *> *A2PermissionRiskTable(void) {
             // 界面类
             @"ui.contribute": @(A2PluginRiskLow),
             @"ui.override": @(A2PluginRiskMedium),
+            @"settings.write": @(A2PluginRiskLow),
             // 实例类
             @"instance.guard": @(A2PluginRiskMedium),
             // P5 才可用
@@ -117,7 +118,7 @@ static NSSet<NSString *> *A2JSONOnlyPermissions(void) {
     dispatch_once(&once, ^{
         set = [NSSet setWithArray:@[
             @"version.decorate", @"download.source", @"version.filter",
-            @"ui.contribute", @"ui.override",
+            @"ui.contribute", @"ui.override", @"settings.write",
         ]];
     });
     return set;
@@ -938,9 +939,11 @@ A2PluginLimits A2PluginDefaultLimits(void) {
             return nil;
         }
         NSArray *permissionsArray = (NSArray *)permissionsValue;
-        if (permissionsArray.count > 24) {
+        NSUInteger catalogCount = A2PermissionRiskTable().count;
+        if (permissionsArray.count > catalogCount) {
             A2Fail(error, A2PluginErrorField, @"permissions",
-                   @"permissions 最多 24 项（权限目录一共 24 项）");
+                   @"permissions 最多 %lu 项（权限目录一共 %lu 项）",
+                   (unsigned long)catalogCount, (unsigned long)catalogCount);
             return nil;
         }
         for (id item in permissionsArray) {

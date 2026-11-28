@@ -32,12 +32,27 @@
 
 #import "A2PluginJSRuntimeManager.h"
 
+@class A2PluginMergedLaunch;
+
 NS_ASSUME_NONNULL_BEGIN
 
 @interface A2PluginJSRuntimeHost : NSObject
 
 /// 已装配的管理器（首次访问时建；真正启动仍要等 `startAfterFirstFrame`）。
 + (A2PluginJSRuntimeManager *)sharedManager;
+
+/// 当前全部插件暂存的启动参数快照（pluginId → state；只读副本）。
++ (NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)launchStateSnapshot;
+
+/// 单个插件的暂存快照；没有返回 nil。
++ (nullable NSDictionary<NSString *, id> *)launchStateForPluginId:(NSString *)pluginId;
+
+/// 只合并「已启用且仍有权限」的插件；host 集合为空（详情预览 / 诊断用）。
+/// 启动链要带 host 已占用参数时用 `A2PluginLaunchStateStore` 的同名方法。
++ (A2PluginMergedLaunch *)mergedLaunchStateForEnabledPlugins;
+
+/// 清掉一个插件的暂存参数（禁用 / 卸载时由 UI 调；幂等）。
++ (void)clearLaunchStateForPluginId:(NSString *)pluginId;
 
 /// 首帧之后调一次。内部切到后台队列读取注册表/已装目录，
 /// 不把 Phase B 的磁盘校验压在首帧上。

@@ -43,6 +43,9 @@
 #import "A2ModScanner.h"            // Core/Addons —— ★[A2-SFPEW] 兼容层的 FPE 模组检测（读 mods 目录的 mod id）★
 #import "A2LocalMod.h"              // Core/Addons —— 同上（modID / isEnabled）
 #import "A2PluginBootGuard.h"       // ★插件 P1 第⑤块★ 启动看门狗（marker 写在建 VM 之前、首帧到了才清）
+#import "A2PluginLaunchMerge.h"     // ★P3c-2★ 插件启动参数合并结果 / 注入开关（默认 OFF）
+#import "A2PluginLaunchStateStore.h" // ★P3c-1★ launchStateSink 快照 + 启用/权限资格过滤
+#import "A2PluginRegistry.h"        // 启动时重新读一次启用集（禁用/卸载/撤权立即排除）
 #import "A2Log.h"
 
 // ② 的判据 / 闰门全部落在 Natives/Support/A2LegacyJITGate（老 Air 原样移植）：
@@ -1447,6 +1450,73 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             }
         }
     }
+
+    // ========================================================================
+    // ★[A2-PLUGIN-JS] P3c-2：插件启动参数注入（默认 OFF）★
+    // ------------------------------------------------------------------------
+    // 时机：jvmOptions / plan.arguments 都已组好、交给 Bridge 之前取一次快照。
+    // 关闭（默认）⇒ 不读快照、不改任何数组，argv 与改造前逐字一致。
+    // 打开 ⇒ 只接受「注册表仍存在 + 已启用 + 该类别仍有授权」的插件；properties →
+    // `-Dkey=value`，jvmArgs → 主类之前，gameArgs → host 程序参数之后（写回 plan）。
+    // 单条非法只丢该条；合并后总量超限由合并器整批拒绝，均不阻断启动。
+    // ========================================================================
+    A2PluginMergedLaunch *pluginLaunch = nil;
+    BOOL pluginLaunchEnabled = A2PluginLaunchArgsFeatureEnabled();
+    if (pluginLaunchEnabled) {
+        A2PluginRegistry *pluginRegistry =
+            [[A2PluginRegistry alloc] initWithPluginsDirectory:A2PluginRegistry.defaultPluginsDirectory];
+        NSError *pluginRegistryError = nil;
+        if ([pluginRegistry loadWithError:&pluginRegistryError]) {
+            pluginLaunch = [[A2PluginLaunchStateStore sharedStore]
+                mergedLaunchWithRegistry:pluginRegistry
+                       hostPropertyNames:[A2PluginLaunchMerge hostPropertyNamesFromJVMArguments:jvmOptions]
+                        hostJVMArguments:jvmOptions
+                       hostGameArguments:plan.arguments];
+        } else {
+            [A2Log log:@"[A2-PLUGIN-JS] 启动参数跳过：插件注册表读不出来（%@）",
+             pluginRegistryError.localizedDescription ?: @"未知原因"];
+        }
+
+        if (pluginLaunch != nil) {
+            jvmOptions = [[A2PluginLaunchMerge jvmArgumentsByInjecting:pluginLaunch
+                                                              intoHost:jvmOptions
+                                                               enabled:YES] mutableCopy];
+            if (pluginLaunch.gameArgumentStrings.count > 0) {
+                A2LaunchPlan *withGameArgs =
+                    [plan planByAppendingProgramArguments:pluginLaunch.gameArgumentStrings];
+                NSError *planRewriteError = nil;
+                if ([withGameArgs writeToFile:planPath error:&planRewriteError]) {
+                    plan = withGameArgs;
+                } else {
+                    // 写盘失败不阻断启动：沿用已落盘的 host 参数（只是不追加 gameArgs）。
+                    [A2Log log:@"[A2-PLUGIN-JS] 游戏参数写回启动计划失败（不阻断）：%@",
+                     planRewriteError.localizedDescription ?: @"未知原因"];
+                }
+            }
+            for (A2PluginLaunchArgument *item in pluginLaunch.propertyArguments) {
+                [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=property key=%@",
+                 item.pluginId, item.key];
+            }
+            for (A2PluginLaunchArgument *item in pluginLaunch.jvmArguments) {
+                [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=jvm key=%@",
+                 item.pluginId, item.key];
+            }
+            for (A2PluginLaunchArgument *item in pluginLaunch.gameArguments) {
+                [A2Log log:@"[A2-PLUGIN-JS] 注入来源 plugin=%@ kind=game", item.pluginId];
+            }
+            for (A2PluginLaunchRejection *rejection in pluginLaunch.rejections) {
+                [A2Log log:@"[A2-PLUGIN-JS] 拒绝来源 plugin=%@ kind=%@ code=%@ reason=%@",
+                 rejection.pluginId, A2PluginLaunchKindName(rejection.kind),
+                 rejection.code, rejection.reason];
+            }
+        }
+    }
+    [A2Log criterion:@"[A2-PLUGIN-JS] 启动参数注入：enabled=%d properties=%lu jvm=%lu game=%lu rejected=%lu",
+     pluginLaunchEnabled ? 1 : 0,
+     (unsigned long)pluginLaunch.propertyArguments.count,
+     (unsigned long)pluginLaunch.jvmArguments.count,
+     (unsigned long)pluginLaunch.gameArguments.count,
+     (unsigned long)pluginLaunch.rejections.count];
 
     // 建 VM 会阻塞 ⇒ 放后台队列；结果回主线程。
     // ★启动遮罩★ 从这里开始用户看不到任何进展 ⇒ 立刻盖上，阶段播报会驱动它。

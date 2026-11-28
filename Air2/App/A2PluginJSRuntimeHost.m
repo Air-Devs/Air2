@@ -30,6 +30,8 @@
 #import "A2Log.h"
 #import "A2PluginContributionHost.h"
 #import "A2PluginInstaller.h"
+#import "A2PluginLaunchMerge.h"
+#import "A2PluginLaunchStateStore.h"
 #import "A2PluginRegistry.h"
 #import "A2PluginSettingsStore.h"
 #import "A2Toast.h"
@@ -240,11 +242,16 @@ static UIViewController *A2PluginJSTopViewController(void) {
             });
         };
         manager.launchStateSink = ^(NSDictionary<NSString *, id> *state) {
+            NSString *pluginId = [state[@"pluginId"] isKindOfClass:NSString.class]
+                ? state[@"pluginId"] : @"";
+            if (pluginId.length > 0) {
+                [[A2PluginLaunchStateStore sharedStore] setState:state forPluginId:pluginId];
+            }
             NSDictionary *properties = state[@"properties"] ?: @{};
             NSArray *jvmArgs = state[@"jvmArgs"] ?: @[];
             NSArray *gameArgs = state[@"gameArgs"] ?: @[];
             [A2Log log:@"[A2-PLUGIN-JS] 启动参数暂存已更新：plugin=%@ properties=%lu jvm=%lu game=%lu（等待启动链接线）",
-             state[@"pluginId"] ?: @"", (unsigned long)properties.count,
+             pluginId, (unsigned long)properties.count,
              (unsigned long)jvmArgs.count, (unsigned long)gameArgs.count];
         };
         manager.settingsValueProvider = ^id(NSString *pluginId, NSString *key) {
@@ -293,6 +300,26 @@ static UIViewController *A2PluginJSTopViewController(void) {
              exception.reason ?: exception.name];
         }
     });
+}
+
++ (NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)launchStateSnapshot {
+    return [A2PluginLaunchStateStore sharedStore].statesByPluginId;
+}
+
++ (NSDictionary<NSString *, id> *)launchStateForPluginId:(NSString *)pluginId {
+    return [[A2PluginLaunchStateStore sharedStore] stateForPluginId:pluginId];
+}
+
++ (A2PluginMergedLaunch *)mergedLaunchStateForEnabledPlugins {
+    A2PluginRegistry *registry = [A2PluginContributionHost packageRegistry];
+    return [[A2PluginLaunchStateStore sharedStore] mergedLaunchWithRegistry:registry
+                                                        hostPropertyNames:[NSSet set]
+                                                         hostJVMArguments:@[]
+                                                        hostGameArguments:@[]];
+}
+
++ (void)clearLaunchStateForPluginId:(NSString *)pluginId {
+    [[A2PluginLaunchStateStore sharedStore] removeStateForPluginId:pluginId];
 }
 
 + (void)stopAll {

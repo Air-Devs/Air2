@@ -35,6 +35,8 @@
 #import <dispatch/dispatch.h>   // 注册表的串行队列（见文件末尾【线程】）
 #include <string.h>
 
+#import "A2PluginPageBinding.h"
+
 #pragma mark - 错误
 
 NSString *A2PluginContributionErrorCodeString(A2PluginContributionError code) {
@@ -533,6 +535,11 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                    depth:(NSUInteger)depth
                nodeCount:(NSUInteger *)nodeCount
                    error:(NSError **)error;
++ (BOOL)validatePageActionTargets:(id)rawNode
+                            field:(NSString *)field
+                          pageIds:(NSSet<NSString *> *)pageIds
+                     settingsKeys:(NSSet<NSString *> *)settingsKeys
+                            error:(NSError **)error;
 @end
 
 @implementation A2PluginContributionSet
@@ -881,6 +888,31 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                 [pageIds addObject:page.pageId];
                 [pages addObject:page];
                 pageIndex++;
+            }
+
+            // P3.1/P3.2 跨页动作：host.openPage 的目标必须在本插件页面 id 集合里；
+            // host.setSetting 的 key 必须是本插件声明的 settings.section 设置项。
+            // 目标不存在就拒装 —— 不留「点了才知道没页面」的死按钮。
+            NSMutableSet<NSString *> *settingsKeys = [NSMutableSet set];
+            for (A2PluginSlotContribution *item in slots) {
+                if (item.identifier.length > 0 &&
+                    [item.slot isEqualToString:@"settings.section"] &&
+                    [item.component isEqualToString:@"switch.toggle"]) {
+                    [settingsKeys addObject:item.identifier];
+                }
+            }
+            NSUInteger validationIndex = 0;
+            for (A2PluginPageDescriptor *page in pages) {
+                NSString *pageField = [NSString stringWithFormat:@"ui.pages[%lu].root",
+                                       (unsigned long)validationIndex];
+                if (![self validatePageActionTargets:page.root
+                                               field:pageField
+                                             pageIds:pageIds
+                                        settingsKeys:settingsKeys
+                                               error:error]) {
+                    return nil;
+                }
+                validationIndex++;
             }
         }
 
@@ -1400,6 +1432,7 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
     NSDictionary *node = (NSDictionary *)rawNode;
     NSSet *allowedKeys = [NSSet setWithArray:@[
         @"component", @"id", @"label", @"icon", @"action", @"children", @"value", @"maxLines",
+        @"binding",
     ]];
     for (id key in node) {
         if (![key isKindOfClass:NSString.class] || ![allowedKeys containsObject:key]) {
@@ -1497,7 +1530,34 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         return NO;
     }
 
-    BOOL needsLabel = [component hasPrefix:@"text."] ||
+    BOOL isTextComponent = [component hasPrefix:@"text."];
+    id bindingValue = node[@"binding"];
+    BOOL hasBinding = (bindingValue != nil);
+    if (hasBinding) {
+        // v3.2：只读绑定只挂在 text.* 上；按钮 / 徽标 / 图标走 label 字面量。
+        if (!isTextComponent) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".binding"],
+                    @"%@ 不支持 binding：v3.2 只允许 text.* 显示只读绑定", component);
+            return NO;
+        }
+        if (!A2CIsString(bindingValue) ||
+            ![A2PluginPageBinding isValidBinding:(NSString *)bindingValue]) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".binding"],
+                    @"%@.binding 不合法：只支持 air2.settings.get(key) / "
+                    @"air2.plugin.version / air2.currentVersion.name", field);
+            return NO;
+        }
+        if (node[@"label"] != nil) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".label"],
+                    @"%@ 的 label 与 binding 二选一，不能同时出现", component);
+            return NO;
+        }
+    }
+
+    BOOL needsLabel = (isTextComponent && !hasBinding) ||
                       [component hasPrefix:@"button."] ||
                       [component isEqualToString:@"badge.status"];
     NSString *labelI18n = nil;
@@ -1581,11 +1641,111 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
             if (error) *error = actionError;
             return NO;
         }
-        if (![actionId isEqualToString:@"host.close"]) {
+        static NSSet<NSString *> *allowedActions = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            allowedActions = [NSSet setWithArray:@[
+                @"host.close", @"host.openPage", @"host.toast", @"host.setSetting",
+            ]];
+        });
+        if (![allowedActions containsObject:actionId]) {
             A2CFail(error, A2PluginContributionErrorField,
                     [field stringByAppendingString:@".action.id"],
-                    @"P3b 静态页只支持 host.close 动作（动态页面尚未接线）");
+                    @"静态页动作只允许 host.close / host.openPage / host.toast / host.setSetting");
             return NO;
+        }
+    }
+    return YES;
+}
+
++ (BOOL)validatePageActionTargets:(id)rawNode
+                            field:(NSString *)field
+                          pageIds:(NSSet<NSString *> *)pageIds
+                     settingsKeys:(NSSet<NSString *> *)settingsKeys
+                            error:(NSError **)error {
+    if (!A2CIsDictionary(rawNode)) return YES;   // 形状错误已在 validatePageNode 拦过
+    NSDictionary *node = (NSDictionary *)rawNode;
+    id actionValue = node[@"action"];
+    if (actionValue != nil) {
+        NSString *actionId = nil;
+        if (![self parseAction:actionValue
+                         field:[field stringByAppendingString:@".action"]
+                         outId:&actionId
+                         error:error]) {
+            return NO;
+        }
+        NSDictionary *payload = nil;
+        if (A2CIsDictionary(actionValue)) {
+            id payloadValue = ((NSDictionary *)actionValue)[@"payload"];
+            if (A2CIsDictionary(payloadValue)) payload = (NSDictionary *)payloadValue;
+        }
+
+        if ([actionId isEqualToString:@"host.openPage"]) {
+            NSString *pageId = payload[@"pageId"];
+            if (payload.count != 1 || !A2CIsString(pageId) ||
+                !A2CIsEntryIdentifier(pageId)) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".action.payload.pageId"],
+                        @"host.openPage 必须且只能带 payload.pageId（合法页面 id）");
+                return NO;
+            }
+            if (![pageIds containsObject:pageId]) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".action.payload.pageId"],
+                        @"host.openPage 的目标页面「%@」不在本插件 ui.pages 里", pageId);
+                return NO;
+            }
+        } else if ([actionId isEqualToString:@"host.toast"]) {
+            id message = payload[@"message"];
+            NSData *messageData = [message isKindOfClass:NSString.class]
+                ? [(NSString *)message dataUsingEncoding:NSUTF8StringEncoding] : nil;
+            if (payload.count != 1 || !A2CIsString(message) || messageData.length == 0 ||
+                messageData.length > 512 || [message containsString:@"\0"] ||
+                [(NSString *)message rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".action.payload.message"],
+                        @"host.toast 必须且只能带 payload.message（1～512 字节、不含换行 / NUL）");
+                return NO;
+            }
+        } else if ([actionId isEqualToString:@"host.setSetting"]) {
+            id key = payload[@"key"];
+            id value = payload[@"value"];
+            if (payload.count != 2 || !A2CIsString(key) || !A2CIsEntryIdentifier(key)) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".action.payload.key"],
+                        @"host.setSetting 必须且只能带 payload.key / payload.value");
+                return NO;
+            }
+            if (![settingsKeys containsObject:key]) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".action.payload.key"],
+                        @"host.setSetting 的 key「%@」不是本插件 settings.section 的设置项", key);
+                return NO;
+            }
+            if (![value isKindOfClass:NSNumber.class] ||
+                !([value isEqual:@YES] || [value isEqual:@NO] ||
+                  [value isEqual:@1] || [value isEqual:@0])) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".action.payload.value"],
+                        @"host.setSetting 的 value 必须是布尔值");
+                return NO;
+            }
+        }
+    }
+
+    id children = node[@"children"];
+    if (A2CIsArray(children)) {
+        NSArray *array = (NSArray *)children;
+        for (NSUInteger index = 0; index < array.count; index++) {
+            NSString *childField = [NSString stringWithFormat:@"%@.children[%lu]",
+                                    field, (unsigned long)index];
+            if (![self validatePageActionTargets:array[index]
+                                           field:childField
+                                         pageIds:pageIds
+                                    settingsKeys:settingsKeys
+                                           error:error]) {
+                return NO;
+            }
         }
     }
     return YES;
@@ -1640,15 +1800,29 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
     return YES;
 }
 
+/// 动作 id：普通动作仍用条目 id 规则；宿主内置动作按文档是 camelCase
+/// （`host.openPage` / `host.setSetting`），单独放行这四个白名单值。
+static BOOL A2CIsActionIdentifier(NSString *value) {
+    if ([value isEqualToString:@"host.close"] ||
+        [value isEqualToString:@"host.openPage"] ||
+        [value isEqualToString:@"host.toast"] ||
+        [value isEqualToString:@"host.setSetting"]) {
+        return YES;
+    }
+    return A2CIsEntryIdentifier(value);
+}
+
 /// `action`：字符串（等价 `{id}`）或 `{id, payload}`，payload 只允许标量。
 + (BOOL)parseAction:(id)value
               field:(NSString *)field
               outId:(NSString **)outId
               error:(NSError **)error {
     if (A2CIsString(value)) {
-        if (!A2CIsEntryIdentifier((NSString *)value)) {
+        if (!A2CIsActionIdentifier((NSString *)value)) {
             A2CFail(error, A2PluginContributionErrorField, field,
-                    @"%@ 的动作 id「%@」不合法（小写字母开头，只含 a-z 0-9 . _ -）", field, value);
+                    @"%@ 的动作 id「%@」不合法（小写字母开头，只含 a-z 0-9 . _ -；"
+                    @"宿主内置动作为 host.close / host.openPage / host.toast / host.setSetting）",
+                    field, value);
             return NO;
         }
         *outId = (NSString *)value;
@@ -1668,7 +1842,7 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         }
     }
     id actionId = [action objectForKey:@"id"];
-    if (!A2CIsString(actionId) || !A2CIsEntryIdentifier((NSString *)actionId)) {
+    if (!A2CIsString(actionId) || !A2CIsActionIdentifier((NSString *)actionId)) {
         A2CFail(error, A2PluginContributionErrorField, [field stringByAppendingString:@".id"],
                 @"%@.id 必填且必须是合法动作 id", field);
         return NO;
@@ -2002,6 +2176,30 @@ static const void *kA2ContributionQueueKey = &kA2ContributionQueueKey;
         pages = [set.pages copy];
     }];
     return pages ?: @[];
+}
+
+- (NSArray<A2PluginPageDescriptor *> *)pagesForSlot:(NSString *)slot {
+    if (![slot isKindOfClass:NSString.class] || slot.length == 0) return @[];
+    NSMutableArray<A2PluginPageDescriptor *> *result = [NSMutableArray array];
+    for (A2PluginContributionSet *set in [self a2_sortedSetsIn:[self a2_setsSnapshot]]) {
+        for (A2PluginPageDescriptor *page in set.pages) {
+            if ([page.slot isEqualToString:slot]) [result addObject:page];
+        }
+    }
+    [result sortUsingComparator:^NSComparisonResult(A2PluginPageDescriptor *left,
+                                                     A2PluginPageDescriptor *right) {
+        if (left.priority != right.priority) {
+            return left.priority < right.priority ? NSOrderedAscending : NSOrderedDescending;
+        }
+        NSComparisonResult byPlugin = [left.pluginId compare:right.pluginId];
+        if (byPlugin != NSOrderedSame) return byPlugin;
+        if (left.declarationIndex != right.declarationIndex) {
+            return left.declarationIndex < right.declarationIndex
+                ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return NSOrderedSame;
+    }];
+    return result;
 }
 
 - (nullable NSString *)themeTokenValue:(NSString *)token ownerPluginId:(NSString **)owner {

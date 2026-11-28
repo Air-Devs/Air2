@@ -23,29 +23,49 @@
 #import "A2PluginNativePageViewController.h"
 
 #import "A2Icon.h"
+#import "A2Log.h"
 #import "A2Metrics.h"
+#import "A2PluginContributionHost.h"
+#import "A2PluginPageBinding.h"
+#import "A2PluginRegistry.h"
+#import "A2PluginSettingsStore.h"
 #import "A2ThemeManager.h"
+#import "A2Toast.h"
 #import "A2Typography.h"
+#import "A2VersionManager.h"
 
 @interface A2PluginNativePageViewController ()
+@property (nonatomic, copy) NSArray<A2PluginPageDescriptor *> *pages;
 @property (nonatomic, strong) A2PluginPageDescriptor *page;
 @property (nonatomic, copy, nullable) NSString *pluginName;
 
 - (UIView *)viewForNode:(NSDictionary<NSString *, id> *)node;
 - (NSString *)textForLabel:(NSDictionary<NSString *, id> *)label;
+- (NSString *)textForTextNode:(NSDictionary<NSString *, id> *)node;
+- (void)handleActionValue:(id)actionValue;
+- (void)openPageId:(NSString *)pageId;
+- (void)performSetSetting:(NSDictionary<NSString *, id> *)payload;
+- (void)showToast:(NSString *)message;
 - (void)closePage;
 @end
 
 @implementation A2PluginNativePageViewController
 
-- (instancetype)initWithPage:(A2PluginPageDescriptor *)page
-                  pluginName:(nullable NSString *)pluginName {
+- (instancetype)initWithPages:(NSArray<A2PluginPageDescriptor *> *)pages
+                  currentPage:(A2PluginPageDescriptor *)page
+                   pluginName:(nullable NSString *)pluginName {
     self = [super init];
     if (self) {
+        _pages = [pages copy] ?: @[];
         _page = page;
         _pluginName = [pluginName copy];
     }
     return self;
+}
+
+- (instancetype)initWithPage:(A2PluginPageDescriptor *)page
+                  pluginName:(nullable NSString *)pluginName {
+    return [self initWithPages:(page != nil ? @[ page ] : @[]) currentPage:page pluginName:pluginName];
 }
 
 - (instancetype)init {
@@ -54,18 +74,23 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [self applyPageChrome];
+    [self renderRoot];
+}
+
+- (void)applyPageChrome {
     NSString *title = self.page.titleText.length ? self.page.titleText
                                                   : self.page.titleI18n;
     self.pageTitle = title.length ? title : self.page.pageId;
-    [self renderRoot];
 }
 
 - (void)renderRoot {
     UIView *rootView = [self viewForNode:self.page.root];
     if (rootView != nil) [self.contentStack addArrangedSubview:rootView];
-    if (self.pluginName.length > 0) {
+    NSString *provider = self.pluginName.length ? self.pluginName : self.page.pluginId;
+    if (provider.length > 0) {
         UILabel *footer = [[UILabel alloc] initWithFrame:CGRectZero];
-        footer.text = [NSString stringWithFormat:@"由「%@」提供的内置页面", self.pluginName];
+        footer.text = [NSString stringWithFormat:@"由「%@」提供的内置页面", provider];
         footer.font = [A2Typography caption];
         footer.textColor = A2ThemeManager.shared.scheme.cOnSurfaceVariant;
         footer.textAlignment = NSTextAlignmentCenter;
@@ -143,7 +168,7 @@
         [component isEqualToString:@"text.caption"] ||
         [component isEqualToString:@"text.heading"]) {
         UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
-        label.text = [self textForLabel:node[@"label"]];
+        label.text = [self textForTextNode:node];
         label.textColor = [component isEqualToString:@"text.caption"]
             ? theme.cOnSurfaceVariant : theme.cOnSurface;
         label.font = [component isEqualToString:@"text.heading"]
@@ -177,11 +202,12 @@
         } else {
             [button setTitleColor:theme.cPrimary forState:UIControlStateNormal];
         }
-        BOOL hasClose = node[@"action"] != nil;
-        if (hasClose) {
+        id actionValue = node[@"action"];
+        if (actionValue != nil) {
+            __weak typeof(self) weakSelf = self;
             [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
                 (void)action;
-                [self closePage];
+                [weakSelf handleActionValue:actionValue];
             }] forControlEvents:UIControlEventTouchUpInside];
         } else {
             button.enabled = NO;
@@ -242,6 +268,146 @@
     NSString *i18n = label[@"i18n"];
     if ([i18n isKindOfClass:NSString.class] && i18n.length > 0) return i18n;
     return @"";
+}
+
+- (NSString *)textForTextNode:(NSDictionary<NSString *, id> *)node {
+    id binding = node[@"binding"];
+    if (![binding isKindOfClass:NSString.class]) return [self textForLabel:node[@"label"]];
+    A2PluginSettingsStore *store = [A2PluginContributionHost settingsStore];
+    id value = [A2PluginPageBinding resolveBinding:(NSString *)binding
+                                          pluginId:self.page.pluginId
+                                     pluginVersion:self.page.pluginVersion
+                              settingsValueProvider:^id(NSString *pluginId, NSString *key) {
+        return [store valueForPluginId:pluginId key:key];
+    }
+                                 currentVersionName:A2VersionManager.shared.currentVersion.name];
+    return [A2PluginPageBinding displayStringForValue:value];
+}
+
+#pragma mark - 动作
+
+- (void)handleActionValue:(id)actionValue {
+    NSString *actionId = nil;
+    NSDictionary<NSString *, id> *payload = nil;
+    if ([actionValue isKindOfClass:NSString.class]) {
+        actionId = actionValue;
+    } else if ([actionValue isKindOfClass:NSDictionary.class]) {
+        NSDictionary *action = actionValue;
+        actionId = action[@"id"];
+        id payloadValue = action[@"payload"];
+        if ([payloadValue isKindOfClass:NSDictionary.class]) payload = payloadValue;
+    }
+
+    if ([actionId isEqualToString:@"host.close"]) {
+        [self closePage];
+    } else if ([actionId isEqualToString:@"host.openPage"]) {
+        NSString *pageId = payload[@"pageId"];
+        [self openPageId:pageId];
+    } else if ([actionId isEqualToString:@"host.toast"]) {
+        NSString *message = payload[@"message"];
+        [self showToast:message];
+    } else if ([actionId isEqualToString:@"host.setSetting"]) {
+        [self performSetSetting:payload];
+    } else {
+        [A2Log log:@"[A2-PLUGIN-PAGE] 未知动作已拒绝 plugin=%@ action=%@", self.page.pluginId, actionId ?: @""];
+        [self showToast:@"未知操作"];
+    }
+}
+
+- (void)openPageId:(NSString *)pageId {
+    if (![pageId isKindOfClass:NSString.class] || pageId.length == 0) {
+        [self showToast:@"页面不存在"];
+        return;
+    }
+    if ([pageId isEqualToString:self.page.pageId]) {
+        [self showToast:@"已经在这个页面"];
+        return;
+    }
+    A2PluginPageDescriptor *target = nil;
+    for (A2PluginPageDescriptor *candidate in self.pages) {
+        if ([candidate.pageId isEqualToString:pageId]) {
+            target = candidate;
+            break;
+        }
+    }
+    if (target == nil) {
+        [A2Log log:@"[A2-PLUGIN-PAGE] host.openPage 目标不存在 plugin=%@ page=%@",
+         self.page.pluginId, pageId];
+        [self showToast:@"页面不存在"];
+        return;
+    }
+    A2PluginNativePageViewController *controller =
+        [[A2PluginNativePageViewController alloc] initWithPages:self.pages
+                                                  currentPage:target
+                                                   pluginName:self.pluginName];
+    if (self.navigationController != nil) {
+        [self.navigationController pushViewController:controller animated:YES];
+    } else {
+        UINavigationController *navigation =
+            [[UINavigationController alloc] initWithRootViewController:controller];
+        [self presentViewController:navigation animated:YES completion:nil];
+    }
+}
+
+- (void)performSetSetting:(NSDictionary<NSString *, id> *)payload {
+    NSString *key = payload[@"key"];
+    id value = payload[@"value"];
+    if (key.length == 0 || ![value isKindOfClass:NSNumber.class]) {
+        [self showToast:@"设置参数不合法"];
+        return;
+    }
+
+    A2PluginRegistry *registry = [A2PluginContributionHost packageRegistry];
+    A2PluginRegistryEntry *entry = [registry entryForPluginId:self.page.pluginId];
+    if (entry == nil || !entry.isEnabled) {
+        [self showToast:@"插件未启用，不能写设置"];
+        return;
+    }
+    BOOL granted = [entry.permissionsGranted containsObject:@"settings.write"];
+    for (A2PluginCriticalGrant *grant in entry.criticalGrants) {
+        if ([grant.permissionId isEqualToString:@"settings.write"]) granted = YES;
+    }
+    if (!granted) {
+        [A2Log log:@"[A2-PLUGIN-PAGE] host.setSetting 越权拒绝 plugin=%@ key=%@（需要 settings.write）",
+         self.page.pluginId, key];
+        [self showToast:@"插件没有写设置权限，已拒绝"];
+        return;
+    }
+
+    BOOL declared = NO;
+    for (A2PluginSlotContribution *item in [[A2PluginContributionHost contributionRegistry] settingsItems]) {
+        if ([item.pluginId isEqualToString:self.page.pluginId] &&
+            [item.identifier isEqualToString:key] &&
+            [item.component isEqualToString:@"switch.toggle"]) {
+            declared = YES;
+            break;
+        }
+    }
+    if (!declared) {
+        [self showToast:@"这个设置项不属于该插件"];
+        return;
+    }
+
+    NSError *error = nil;
+    BOOL ok = [[A2PluginContributionHost settingsStore] applyBoolValue:[value boolValue]
+                                                         forPluginId:self.page.pluginId
+                                                                 key:key
+                                                               error:&error];
+    if (!ok) {
+        [A2Log log:@"[A2-PLUGIN-PAGE] host.setSetting 写入失败 plugin=%@ key=%@：%@",
+         self.page.pluginId, key, error.localizedDescription ?: @"未知原因"];
+        [self showToast:@"设置保存失败"];
+        return;
+    }
+    [A2Log criterion:@"[A2-PLUGIN-PAGE] host.setSetting 已保存 plugin=%@ key=%@ value=%@",
+     self.page.pluginId, key, [value boolValue] ? @"on" : @"off"];
+    [self showToast:@"设置已更新"];
+}
+
+- (void)showToast:(NSString *)message {
+    NSString *text = [message isKindOfClass:NSString.class] ? message : @"";
+    if (text.length == 0) return;
+    [A2Toast show:text inView:self.view];
 }
 
 - (void)closePage {

@@ -110,6 +110,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 程序参数（`--plan <path>`）。
 - (NSArray<NSString *> *)programArgumentsWithPlanPath:(NSString *)planPath;
 
+/// 在**宿主已有程序参数之后**追加一组参数（P3c-2 插件 gameArgs 的唯一落点）。
+/// 返回新对象；`arguments` 为空时返回 self（不复制、不改原对象）。
+- (instancetype)planByAppendingProgramArguments:(NSArray<NSString *> *)arguments;
+
 @end
 
 NS_ASSUME_NONNULL_END

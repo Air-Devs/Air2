@@ -56,6 +56,7 @@
 #import "A2DownloadViewController.h"
 
 #import "A2PluginContributionHost.h"   // ★插件 P2 接线★ 主页三处插入点（① ② ⑥）
+#import "A2PluginNativePageViewController.h"   // ★v3.1★ home.page 入口 + 多页返回栈
 #import "A2SettingsSection.h"          // ⑥ home.section 与设置页同一种「整块分区」
 
 // ★主页网格★ 开关 = home.ui.gridEnabled（默认 YES，见 A2HomeStore）。
@@ -121,6 +122,9 @@
 - (void)reloadPluginInsertions;
 /// ① home.toolbar.action：往 `_topTrailingStack` 尾部追加按钮（未装插件时一条不加）。
 - (void)installPluginToolbarActions;
+/// v3.1 home.page：主页顶栏一个聚合入口（只有一个页面时直接打开）。
+- (void)installPluginHomePagesEntry;
+- (void)openPluginHomePage:(A2PluginPageDescriptor *)page fromView:(UIView *)sourceView;
 /// ② home.card.badge：主卡右上角徽标（叠加在 contentView 上，不进主栈）。
 - (void)installCardBadges;
 /// ⑥ home.section：卡片区下方追加插件分区（一个插件一张卡）。
@@ -406,6 +410,9 @@
 /// 只**追加**：三个内置入口的位置与尺寸不变，未装插件时这个循环一条也不执行，
 /// 顶栏视觉与接线前逐字相同。
 - (void)installPluginToolbarActions {
+    // v3.1 home.page 是独立入口：没有 home.toolbar.action 时也要画。
+    [self installPluginHomePagesEntry];
+
     NSArray<A2PluginSlotContribution *> *entries =
         [A2PluginContributionHost entriesForSlot:@"home.toolbar.action"];
     if (entries.count == 0) return;
@@ -423,6 +430,81 @@
         button.tag = 707;
         [_topTrailingStack addArrangedSubview:button];
         [_pluginInsertedViews addObject:button];
+    }
+}
+
+/// v3.1 `home.page`：主页顶栏只加**一个**入口（不按页面数膨胀）。
+/// 只有一个页面时直接打开；多个页面先弹选择表。入口本身不画假按钮：
+/// 注册表里没有已启用插件的 home.page 时一条都不加。
+- (void)installPluginHomePagesEntry {
+    NSArray<A2PluginPageDescriptor *> *pages =
+        [[A2PluginContributionHost contributionRegistry] pagesForSlot:@"home.page"];
+    if (pages.count == 0) return;
+    [A2Log criterion:@"[A2-PLUGIN-UI] home.page 入口：%lu 个页面（插件 %lu 个）",
+     (unsigned long)pages.count,
+     (unsigned long)[[NSSet setWithArray:[pages valueForKey:@"pluginId"]] count]];
+
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setImage:[UIImage systemImageNamed:@"square.grid.2x2" withConfiguration:cfg]
+            forState:UIControlStateNormal];
+    [NSLayoutConstraint activateConstraints:@[
+        [button.widthAnchor constraintEqualToConstant:A2MinTouchTarget],
+        [button.heightAnchor constraintEqualToConstant:A2MinTouchTarget],
+    ]];
+    button.tag = 707;
+    __weak typeof(self) weakSelf = self;
+    __weak UIButton *weakButton = button;
+    [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        if (pages.count == 1) {
+            [self openPluginHomePage:pages.firstObject fromView:weakButton];
+            return;
+        }
+        UIAlertController *sheet =
+            [UIAlertController alertControllerWithTitle:@"插件页面"
+                                                message:nil
+                                         preferredStyle:UIAlertControllerStyleActionSheet];
+        for (A2PluginPageDescriptor *page in pages) {
+            NSString *title = page.titleText.length ? page.titleText
+                                                    : (page.titleI18n.length ? page.titleI18n : page.pageId);
+            NSString *label = [NSString stringWithFormat:@"%@ · %@", title, page.pluginId];
+            [sheet addAction:[UIAlertAction actionWithTitle:label
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *chosen) {
+                (void)chosen;
+                [self openPluginHomePage:page fromView:weakButton];
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+                                                 style:UIAlertActionStyleCancel
+                                               handler:nil]];
+        sheet.popoverPresentationController.sourceView = weakButton;
+        sheet.popoverPresentationController.sourceRect = weakButton.bounds;
+        [self presentViewController:sheet animated:YES completion:nil];
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [_topTrailingStack addArrangedSubview:button];
+    [_pluginInsertedViews addObject:button];
+}
+
+- (void)openPluginHomePage:(A2PluginPageDescriptor *)page fromView:(UIView *)sourceView {
+    (void)sourceView;
+    if (page == nil) return;
+    NSArray<A2PluginPageDescriptor *> *allPages =
+        [[A2PluginContributionHost contributionRegistry] pagesForPlugin:page.pluginId];
+    A2PluginNativePageViewController *controller =
+        [[A2PluginNativePageViewController alloc] initWithPages:(allPages.count ? allPages : @[ page ])
+                                                    currentPage:page
+                                                     pluginName:nil];
+    if (self.navigationController != nil) {
+        [self.navigationController pushViewController:controller animated:YES];
+    } else {
+        UINavigationController *navigation =
+            [[UINavigationController alloc] initWithRootViewController:controller];
+        [self presentViewController:navigation animated:YES completion:nil];
     }
 }
 

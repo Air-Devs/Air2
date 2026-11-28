@@ -32,6 +32,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface A2PluginNativePageViewController : A2BaseViewController
 
+/// v3.1：同一插件的全部页面（`host.openPage` 只能在集合内跳）+ 当前页。
+/// 返回栈由 `UINavigationController` 承担：每跳一页 push 一个实例，返回即 pop。
+- (instancetype)initWithPages:(NSArray<A2PluginPageDescriptor *> *)pages
+                  currentPage:(A2PluginPageDescriptor *)page
+                   pluginName:(nullable NSString *)pluginName;
+
+/// 兼容旧调用：只有当前页（没有其它页可跳）。
 - (instancetype)initWithPage:(A2PluginPageDescriptor *)page
                   pluginName:(nullable NSString *)pluginName;
 

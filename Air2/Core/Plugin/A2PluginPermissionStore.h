@@ -29,7 +29,7 @@
 //     谁能授予、什么时候失效，全部由 §3.4 那张表决定，判定只写在这里 ——
 //     UI 不允许自己拼「这条算不算已授权」。
 //
-//  2. **权限目录的静态表**（24 项）：风险级、后果分组、人话名称、§9 人话后果整句、
+//  2. **权限目录的静态表**：风险级、后果分组、人话名称、§9 人话后果整句、
 //     一句话定义、允许的操作、硬边界、危害场景（critical 才需要）、生效里程碑。
 //     UI 只能从这里取文案：§9 的硬要求是「凡是出现权限的地方都显示同一句人话后果」，
 //     文案一旦在 UI 里另抄一份，两处早晚不一致（改文档的人只改一处）。
@@ -142,7 +142,7 @@ FOUNDATION_EXPORT NSString *A2PluginMilestoneName(A2PluginMilestone milestone);
 /// 风险级（来自 `A2PluginRiskForPermission`，目录里不再写第二份）。
 @property (nonatomic, assign, readonly) A2PluginRisk risk;
 
-/// 后果分组（§3.2.1，24 项全覆盖且互斥）。
+/// 后果分组（§3.2.1，当前目录全覆盖且互斥）。
 @property (nonatomic, assign, readonly) A2PluginPermissionGroup group;
 
 /// 生效里程碑。
@@ -171,7 +171,7 @@ FOUNDATION_EXPORT NSString *A2PluginMilestoneName(A2PluginMilestone milestone);
 /// 风险级的展示名：`低` / `中` / `高危`。
 FOUNDATION_EXPORT NSString *A2PluginRiskDisplayName(A2PluginRisk risk);
 
-/// 整个权限目录（24 项，按 `A2PluginPermissionGroup` 分组顺序排列）。
+/// 整个权限目录（按 `A2PluginPermissionGroup` 分组顺序排列）。
 FOUNDATION_EXPORT NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void);
 
 /// 按 id 查目录条目；目录外的 id 返回 nil。

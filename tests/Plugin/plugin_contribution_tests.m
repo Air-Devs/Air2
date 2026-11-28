@@ -25,6 +25,7 @@
 
 #import "A2PluginContribution.h"
 #import "A2PluginManifest.h"
+#import "A2PluginPageBinding.h"
 
 static int gPass = 0;
 static int gFail = 0;
@@ -821,10 +822,13 @@ static void testV3StaticPages(void) {
     ((NSMutableDictionary *)badAction[@"ui"][@"pages"][0])[@"root"] =
         @{ @"component": @"button.primary",
            @"label": @{ @"text": @"打开" },
-           @"action": @"host.openPage" };
+           @"action": @{ @"id": @"host.openPage",
+                         @"payload": @{ @"pageId": @"missing" } } };
     error = nil;
     ok(ParseWithHost(badAction, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
-       @"静态页只允许 host.close，其他动作拒装");
+       @"host.openPage 指向不存在的页面时拒装");
+    expectError(@"E_FIELD", @"ui.pages[0].root.action.payload.pageId", error,
+                @"缺失目标页的码与字段");
 
     NSMutableDictionary *overrides = PageManifest();
     ((NSMutableDictionary *)overrides[@"ui"])[@"overrides"] =
@@ -840,6 +844,178 @@ static void testV3StaticPages(void) {
     ok(ParseWithHost(noPermission, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
        @"声明页面但没申请 ui.contribute 被拒");
     expectError(@"E_CONTRIB_PERM", @"permissions", error, @"页面权限门字段");
+}
+
+#pragma mark - v3.1 / v3.2 导航、动作与只读绑定
+
+static NSMutableDictionary *V3NavigationManifest(void) {
+    NSMutableDictionary *manifest = BaseManifest();
+    manifest[@"formatVersion"] = @3;
+    manifest[@"permissions"] = @[ @"ui.contribute", @"settings.write" ];
+    NSMutableDictionary *settingsItem =
+        SlotItem(@"settings.section", @"switch.toggle", @"debug", 0);
+    NSMutableArray *aboutChildren = [@[
+        [@{ @"component": @"text.label",
+            @"binding": @"air2.settings.get(debug)" } mutableCopy],
+        [@{ @"component": @"text.caption",
+            @"binding": @"air2.plugin.version" } mutableCopy],
+        [@{ @"component": @"button.primary",
+            @"label": @{ @"text": @"详情" },
+            @"action": @{ @"id": @"host.openPage",
+                          @"payload": @{ @"pageId": @"details" } } } mutableCopy],
+        [@{ @"component": @"button.secondary",
+            @"label": @{ @"text": @"提示" },
+            @"action": @{ @"id": @"host.toast",
+                          @"payload": @{ @"message": @"hello" } } } mutableCopy],
+        [@{ @"component": @"button.text",
+            @"label": @{ @"text": @"写设置" },
+            @"action": @{ @"id": @"host.setSetting",
+                          @"payload": @{ @"key": @"debug", @"value": @YES } } } mutableCopy],
+        [@{ @"component": @"button.text",
+            @"label": @{ @"text": @"关闭" },
+            @"action": @"host.close" } mutableCopy],
+    ] mutableCopy];
+    NSMutableDictionary *about = [@{
+        @"id": @"about",
+        @"slot": @"home.page",
+        @"title": @{ @"text": @"关于" },
+        @"mode": @"static",
+        @"root": @{ @"component": @"column", @"children": aboutChildren },
+    } mutableCopy];
+    NSMutableDictionary *details = [@{
+        @"id": @"details",
+        @"slot": @"home.page",
+        @"title": @{ @"text": @"详情" },
+        @"mode": @"static",
+        @"root": @{ @"component": @"text.label", @"label": @{ @"text": @"详情页" } },
+    } mutableCopy];
+    manifest[@"ui"] = [@{
+        @"slots": @[ settingsItem ],
+        @"pages": @[ about, details ],
+    } mutableCopy];
+    return manifest;
+}
+
+static void testV3NavigationActionsAndBinding(void) {
+    printf("\n--- v3.1/v3.2：多页 / host.openPage / toast / setSetting / 只读绑定 ---\n");
+    NSError *error = nil;
+    NSMutableDictionary *manifest = V3NavigationManifest();
+    A2PluginContributionSet *set = ParseWithHost(manifest, @"0.1.0",
+                                                  A2PluginHostMilestoneP3b, &error);
+    ok(set != nil, [NSString stringWithFormat:@"导航 + 动作 + 绑定 manifest 通过（%@）",
+                    error.localizedDescription ?: @"无错误"]);
+    eqInt((NSInteger)set.pages.count, 2, @"两个页面都进入贡献集");
+
+    A2PluginContributionRegistry *registry = [A2PluginContributionRegistry new];
+    ok([registry applyContributionSet:set error:&error], @"页面贡献集接入注册表");
+    NSArray<A2PluginPageDescriptor *> *homePages = [registry pagesForSlot:@"home.page"];
+    eqInt((NSInteger)homePages.count, 2, @"pagesForSlot 返回两个 home.page");
+    eqStr(homePages[0].pageId, @"about", @"页面按声明顺序排序（about）");
+    eqStr(homePages[1].pageId, @"details", @"页面按声明顺序排序（details）");
+
+    // 绑定解析：设置值 / 插件版本 / 当前版本名；缺失键 → 空串。
+    __block NSString *seenPluginId = nil;
+    __block NSString *seenKey = nil;
+    NSString *settingsOn = [A2PluginPageBinding displayStringForValue:
+        [A2PluginPageBinding resolveBinding:@"air2.settings.get(debug)"
+                                  pluginId:@"top.example.hello"
+                             pluginVersion:@"1.2.3"
+                      settingsValueProvider:^id(NSString *pluginId, NSString *key) {
+            seenPluginId = pluginId;
+            seenKey = key;
+            return @YES;
+        }
+                         currentVersionName:@"1.21.5"]];
+    eqStr(settingsOn, @"开", @"settings.get 布尔 YES → 开");
+    eqStr(seenPluginId, @"top.example.hello", @"绑定按当前插件隔离 pluginId");
+    eqStr(seenKey, @"debug", @"绑定解析出设置键");
+    NSString *settingsOff = [A2PluginPageBinding displayStringForValue:
+        [A2PluginPageBinding resolveBinding:@"air2.settings.get(debug)"
+                                  pluginId:@"top.example.hello"
+                             pluginVersion:@"1.2.3"
+                      settingsValueProvider:^id(NSString *pluginId, NSString *key) {
+            return @NO;
+        }
+                         currentVersionName:@"1.21.5"]];
+    eqStr(settingsOff, @"关", @"settings.get 布尔 NO → 关");
+    NSString *missing = [A2PluginPageBinding displayStringForValue:
+        [A2PluginPageBinding resolveBinding:@"air2.settings.get(absent)"
+                                  pluginId:@"top.example.hello"
+                             pluginVersion:@"1.2.3"
+                      settingsValueProvider:^id(NSString *pluginId, NSString *key) {
+            return nil;
+        }
+                         currentVersionName:@"1.21.5"]];
+    eqStr(missing, @"", @"缺失设置键 → 空串");
+    eqStr([A2PluginPageBinding displayStringForValue:
+           [A2PluginPageBinding resolveBinding:@"air2.plugin.version"
+                                     pluginId:@"top.example.hello"
+                                pluginVersion:@"1.2.3"
+                         settingsValueProvider:nil
+                            currentVersionName:@"1.21.5"]],
+          @"1.2.3", @"插件版本绑定");
+    eqStr([A2PluginPageBinding displayStringForValue:
+           [A2PluginPageBinding resolveBinding:@"air2.currentVersion.name"
+                                     pluginId:@"top.example.hello"
+                                pluginVersion:@"1.2.3"
+                         settingsValueProvider:nil
+                            currentVersionName:@"1.21.5"]],
+          @"1.21.5", @"当前版本名绑定");
+    ok(![A2PluginPageBinding isValidBinding:@"air2.settings.get(a b)"],
+       @"非法设置键绑定被拒");
+    ok(![A2PluginPageBinding isValidBinding:@"air2.shell.run(x)"],
+       @"非白名单绑定被拒");
+
+    // 安装期反例：绑定挂错组件 / label 与 binding 并存 / 动作参数越界。
+    NSMutableDictionary *buttonBinding = V3NavigationManifest();
+    ((NSMutableDictionary *)buttonBinding[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"button.primary",
+           @"label": @{ @"text": @"按钮" },
+           @"binding": @"air2.plugin.version",
+           @"action": @"host.close" };
+    error = nil;
+    ok(ParseWithHost(buttonBinding, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"button.* 不允许 binding");
+    expectError(@"E_FIELD", @"ui.pages[0].root.binding", error, @"绑定挂错组件的字段");
+
+    NSMutableDictionary *labelAndBinding = V3NavigationManifest();
+    ((NSMutableDictionary *)labelAndBinding[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"text.label",
+           @"label": @{ @"text": @"文本" },
+           @"binding": @"air2.plugin.version" };
+    error = nil;
+    ok(ParseWithHost(labelAndBinding, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"label 与 binding 同时出现时拒装");
+
+    NSMutableDictionary *badToast = V3NavigationManifest();
+    ((NSMutableDictionary *)badToast[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"button.primary",
+           @"label": @{ @"text": @"提示" },
+           @"action": @{ @"id": @"host.toast",
+                         @"payload": @{ @"message":
+                             [@"" stringByPaddingToLength:513 withString:@"x" startingAtIndex:0] } } };
+    error = nil;
+    ok(ParseWithHost(badToast, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"host.toast 超 512 字节拒装");
+
+    NSMutableDictionary *unknownSetting = V3NavigationManifest();
+    ((NSMutableDictionary *)unknownSetting[@"ui"][@"pages"][0])[@"root"] =
+        @{ @"component": @"button.primary",
+           @"label": @{ @"text": @"写设置" },
+           @"action": @{ @"id": @"host.setSetting",
+                         @"payload": @{ @"key": @"not-declared", @"value": @YES } } };
+    error = nil;
+    ok(ParseWithHost(unknownSetting, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"host.setSetting 写未声明键拒装");
+    expectError(@"E_FIELD", @"ui.pages[0].root.action.payload.key", error,
+                @"未声明设置键的字段");
+
+    NSMutableDictionary *duplicatePage = V3NavigationManifest();
+    ((NSMutableDictionary *)duplicatePage[@"ui"][@"pages"][1])[@"id"] = @"about";
+    error = nil;
+    ok(ParseWithHost(duplicatePage, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"同一插件页面 id 重复拒装");
+    expectError(@"E_CONTRIB_DUPLICATE", @"ui.pages[1]", error, @"重复页面 id 的码与字段");
 }
 
 #pragma mark - main
@@ -859,6 +1035,7 @@ int main(void) {
         testSettingsRegistry();
         testRemovalRestoresState();
         testV3StaticPages();
+        testV3NavigationActionsAndBinding();
         printf("\n--- 合计 ---\n");
         printf("PASS=%d FAIL=%d\n", gPass, gFail);
     }

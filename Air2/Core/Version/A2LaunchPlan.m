@@ -646,4 +646,17 @@ static NSString *A2PlanMavenRelativePath(NSString *mavenName) {
     return @[ A2LaunchPlanFlag, planPath ];
 }
 
+- (instancetype)planByAppendingProgramArguments:(NSArray<NSString *> *)arguments {
+    if (arguments.count == 0) return self;
+    A2LaunchPlan *copy = [[A2LaunchPlan alloc] init];
+    copy.versionID = self.versionID;
+    copy.mainClass = self.mainClass;
+    copy.arguments = [self.arguments arrayByAddingObjectsFromArray:arguments];
+    copy.properties = self.properties;
+    copy.classpath = self.classpath;
+    copy.nativeLibrary = self.nativeLibrary;
+    copy.runtimeFacts = self.runtimeFacts;
+    return copy;
+}
+
 @end

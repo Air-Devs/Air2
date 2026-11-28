@@ -196,6 +196,8 @@ static void testManifestAccepts(void) {
           @"version.decorate 是 low");
     eqInt(A2PluginRiskForPermission(@"instance.guard"), A2PluginRiskMedium,
           @"instance.guard 是 medium");
+    eqInt(A2PluginRiskForPermission(@"settings.write"), A2PluginRiskLow,
+          @"settings.write 是 low（只写本插件设置）");
     eqInt(A2PluginRiskForPermission(@"top.not.exists"), A2PluginRiskUnknown,
           @"目录外的权限 id 判 unknown");
     eqStr(A2PluginRiskName(A2PluginRiskCritical), @"critical", @"风险级字符串 critical");

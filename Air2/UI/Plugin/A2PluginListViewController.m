@@ -38,6 +38,8 @@
 #import "A2PluginContributionHost.h"   // ★P2 装配处★ 共享包注册表 / 安装器 / 贡献点注册表
 #import "A2PluginInstaller.h"
 #import "A2PluginLaunchChainConfirm.h"
+#import "A2PluginLaunchMerge.h"
+#import "A2PluginLaunchStateStore.h"
 #import "A2PluginManifest.h"
 #import "A2PluginNativePageViewController.h"
 #import "A2PluginNetworkPolicy.h"
@@ -894,6 +896,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (pageSection) [self addSection:pageSection];
     A2SettingsSection *v3PageSection = [self v3PagesSectionWithEntry:entry];
     if (v3PageSection) [self addSection:v3PageSection];
+    A2SettingsSection *launchArgsSection = [self launchArgumentsSectionWithEntry:entry];
+    if (launchArgsSection) [self addSection:launchArgsSection];
     A2SettingsSection *networkSection = [self networkSectionWithEntry:entry manifest:manifest];
     if (networkSection) [self addSection:networkSection];
     for (A2SettingsSection *section in [self permissionSectionsWithManifest:manifest
@@ -1019,15 +1023,16 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         row.title = page.titleText.length ? page.titleText
                                           : (page.titleI18n.length ? page.titleI18n : page.pageId);
         row.subtitle = [page.slot isEqualToString:@"home.page"]
-            ? @"首页页面入口（最小版从插件详情打开）"
-            : @"版本列表页面（覆盖尚未接线）";
+            ? @"首页入口；也可从这里打开"
+            : @"版本列表页面（替换尚未接线）";
         if (entry.isEnabled) {
             row.accessory = A2SettingsRowAccessoryDisclosure;
             row.onTap = ^{
                 __strong typeof(weakSelf) self = weakSelf;
                 A2PluginNativePageViewController *controller =
-                    [[A2PluginNativePageViewController alloc] initWithPage:page
-                                                                pluginName:self.pageTitle];
+                    [[A2PluginNativePageViewController alloc] initWithPages:pages
+                                                                currentPage:page
+                                                                 pluginName:self.pageTitle];
                 [self.navigationController pushViewController:controller animated:YES];
             };
         } else {
@@ -1035,6 +1040,87 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
             row.accessory = A2SettingsRowAccessoryNone;
         }
         [section addRow:row];
+    }
+    return section;
+}
+
+/// 启动参数（P3c-1）：只读预览该插件暂存的 properties / JVM / game 参数与被拒绝项。
+/// 不提供清空 / 编辑按钮 —— 写入口只有插件的 air2.launch.*，这里只负责让用户看见。
+- (nullable A2SettingsSection *)launchArgumentsSectionWithEntry:(A2PluginRegistryEntry *)entry {
+    NSDictionary<NSString *, id> *state =
+        [[A2PluginLaunchStateStore sharedStore] stateForPluginId:entry.pluginId];
+    if (state == nil) return nil;
+
+    A2PluginMergedLaunch *merged =
+        [A2PluginLaunchMerge mergeStates:@[ state ]
+                       hostPropertyNames:[NSSet set]
+                        hostJVMArguments:@[]
+                       hostGameArguments:@[]];
+    NSUInteger total = merged.propertyArguments.count + merged.jvmArguments.count +
+                       merged.gameArguments.count;
+    if (total == 0 && merged.rejections.count == 0) return nil;
+
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"启动参数（只读）"];
+    NSMutableArray<NSString *> *footer = [NSMutableArray array];
+    [footer addObject:[NSString stringWithFormat:
+                       @"暂存：属性 %lu 条 · JVM %lu 条 · 游戏 %lu 条 · 拒绝 %lu 条。",
+                       (unsigned long)merged.propertyArguments.count,
+                       (unsigned long)merged.jvmArguments.count,
+                       (unsigned long)merged.gameArguments.count,
+                       (unsigned long)merged.rejections.count]];
+    if (!A2PluginLaunchArgsFeatureEnabled()) {
+        [footer addObject:@"A2PluginLaunchArgsEnabled 关闭：只暂存，不注入启动命令。"];
+    }
+    if (!entry.isEnabled) {
+        [footer addObject:@"插件已停用：不参与下次启动的参数合并。"];
+    }
+    section.footerText = [footer componentsJoinedByString:@"\n"];
+
+    NSUInteger shown = 0;
+    NSArray<NSString *> *symbols = @[ @"slider.horizontal.3", @"terminal", @"gamecontroller" ];
+    NSArray<NSArray<A2PluginLaunchArgument *> *> *groups =
+        @[ merged.propertyArguments, merged.jvmArguments, merged.gameArguments ];
+    NSArray<NSString *> *kindNames = @[ @"启动属性", @"JVM 参数", @"游戏参数" ];
+    for (NSUInteger groupIndex = 0; groupIndex < groups.count; groupIndex++) {
+        NSArray<A2PluginLaunchArgument *> *items = groups[groupIndex];
+        NSUInteger limit = MIN(items.count, (NSUInteger)6);
+        for (NSUInteger index = 0; index < limit && shown < 12; index++) {
+            A2PluginLaunchArgument *item = items[index];
+            A2SettingsRow *row = [[A2SettingsRow alloc] init];
+            row.symbolName = symbols[groupIndex];
+            row.title = item.displayText;
+            row.subtitle = [NSString stringWithFormat:@"%@ · 来源 %@",
+                            kindNames[groupIndex], item.pluginId];
+            row.accessory = A2SettingsRowAccessoryNone;
+            [section addRow:row];
+            shown++;
+        }
+        if (items.count > limit) {
+            A2SettingsRow *more = [[A2SettingsRow alloc] init];
+            more.title = [NSString stringWithFormat:@"%@ 还有 %lu 条",
+                          kindNames[groupIndex], (unsigned long)(items.count - limit)];
+            more.accessory = A2SettingsRowAccessoryNone;
+            [section addRow:more];
+        }
+    }
+    NSUInteger rejectionLimit = MIN(merged.rejections.count, (NSUInteger)6);
+    for (NSUInteger index = 0; index < rejectionLimit && shown < 18; index++) {
+        A2PluginLaunchRejection *rejection = merged.rejections[index];
+        A2SettingsRow *row = [[A2SettingsRow alloc] init];
+        row.symbolName = @"exclamationmark.triangle";
+        row.title = [NSString stringWithFormat:@"已拒绝：%@（%@）",
+                     A2PluginLaunchKindName(rejection.kind), rejection.code];
+        row.subtitle = rejection.reason;
+        row.accessory = A2SettingsRowAccessoryNone;
+        [section addRow:row];
+        shown++;
+    }
+    if (merged.rejections.count > rejectionLimit) {
+        A2SettingsRow *more = [[A2SettingsRow alloc] init];
+        more.title = [NSString stringWithFormat:@"还有 %lu 条拒绝记录",
+                      (unsigned long)(merged.rejections.count - rejectionLimit)];
+        more.accessory = A2SettingsRowAccessoryNone;
+        [section addRow:more];
     }
     return section;
 }

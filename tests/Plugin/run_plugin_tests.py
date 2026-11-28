@@ -69,6 +69,8 @@ LOG_SRC = os.path.join(UTILS_DIR, "A2Log.m")
 BOOT_GUARD_SRC = os.path.join(PLUGIN_DIR, "A2PluginBootGuard.m")
 # ★P2★ 贡献点深校验 + 注册表。只依赖 A2PluginManifest 的 C 导出（版本比较 / id 判定 / 错误构造）。
 CONTRIBUTION_SRC = os.path.join(PLUGIN_DIR, "A2PluginContribution.m")
+# ★v3.2★ 静态页面只读绑定（air2.settings.get / 插件版本 / 当前版本名）
+PAGE_BINDING_SRC = os.path.join(PLUGIN_DIR, "A2PluginPageBinding.m")
 # ★Step 8★ 内置 HTML 页面：联网开关（registry networkAllowed）+ 只读资源解析。
 NETWORK_POLICY_SRC = os.path.join(PLUGIN_DIR, "A2PluginNetworkPolicy.m")
 PAGE_RESOURCE_SRC = os.path.join(PLUGIN_DIR, "A2PluginPageResource.m")
@@ -79,6 +81,10 @@ JS_RUNTIME_MANAGER_SRC = os.path.join(PLUGIN_DIR, "A2PluginJSRuntimeManager.m")
 SETTINGS_STORE_SRC = os.path.join(PLUGIN_DIR, "A2PluginSettingsStore.m")
 # ★P3b 更新源★ HTTPS 清单解析 / 下载前哈希校验 / 交给现有安装器。
 UPDATE_SERVICE_SRC = os.path.join(PLUGIN_DIR, "A2PluginUpdateService.m")
+
+# ★P3c-1★ 插件启动参数：纯函数合并器 + 快照 / 资格过滤
+LAUNCH_MERGE_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchMerge.m")
+LAUNCH_STATE_STORE_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchStateStore.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -94,7 +100,8 @@ TARGETS = [
         # ★P2★ 安装器现在会调 A2PluginContributionSet / Registry（解包时深校验、装完接入注册表），
         # 不把 CONTRIBUTION_SRC 编进来链接就会失败（undefined _OBJC_CLASS_$_A2PluginContributionSet）。
         "sources": [MANIFEST_SRC, REGISTRY_SRC, EXTRACTOR_SRC, INSTALLER_SRC,
-                    CONTRIBUTION_SRC, UPDATE_SERVICE_SRC,
+                    CONTRIBUTION_SRC, PAGE_BINDING_SRC, UPDATE_SERVICE_SRC,
+                    LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC,
                     ZIP_READER_SRC, LAUNCH_RISK_SRC, PERMISSION_STORE_SRC, LOG_SRC],
         "libraries": ["-lz"],       # A2ZipReader 的 deflate 走 zlib
     },
@@ -115,6 +122,13 @@ TARGETS = [
         "name": "plugin_page_tests",
         "test": os.path.join(HERE, "plugin_page_tests.m"),
         "sources": [MANIFEST_SRC, REGISTRY_SRC, NETWORK_POLICY_SRC, PAGE_RESOURCE_SRC, LOG_SRC],
+        "libraries": [],
+    },
+    {
+        # P3c-1：启动参数合并器 + 快照存储。纯 Foundation，无 UIKit。
+        "name": "plugin_launch_merge_tests",
+        "test": os.path.join(HERE, "plugin_launch_merge_tests.m"),
+        "sources": [LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC, REGISTRY_SRC, MANIFEST_SRC],
         "libraries": [],
     },
     {
@@ -139,7 +153,7 @@ TARGETS = [
         # 否则会出现「两套 semver 比较」这种最不该有的漂移。
         "name": "plugin_contribution_tests",
         "test": os.path.join(HERE, "plugin_contribution_tests.m"),
-        "sources": [CONTRIBUTION_SRC, MANIFEST_SRC],
+        "sources": [CONTRIBUTION_SRC, PAGE_BINDING_SRC, MANIFEST_SRC],
         "libraries": [],
     },
 ]

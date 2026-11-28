@@ -387,6 +387,10 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 /// 某个插件的 v3 静态页面（保序；未接入 / 没声明为空数组）。
 - (NSArray<A2PluginPageDescriptor *> *)pagesForPlugin:(NSString *)pluginId;
 
+/// 某个 slot 的全部页面（只含在册插件）：`(priority ↑, pluginId ↑, declarationIndex ↑)`。
+/// `home.page` 首页入口与 `versions.list.page` 替换页共用这一处排序。
+- (NSArray<A2PluginPageDescriptor *> *)pagesForSlot:(NSString *)slot;
+
 /// 解析某个主题 token 的最终取值；`ownerPluginId` 回传胜出插件（可传 NULL）。
 /// 多个插件声明同一 token 时取排序键最靠前的那个（ADR-018：插件互相覆盖时顺序必须确定）。
 - (nullable NSString *)themeTokenValue:(NSString *)token ownerPluginId:(NSString *_Nullable *_Nullable)owner;

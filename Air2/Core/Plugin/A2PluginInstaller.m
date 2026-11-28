@@ -42,6 +42,7 @@
 
 #import "A2Log.h"
 #import "A2PluginLaunchChainRisk.h"   // 启动链判据集合（10 次免责确认的触发条件）
+#import "A2PluginLaunchStateStore.h"  // 停用 / 卸载时清掉插件暂存的启动参数
 #import "A2PluginPackageExtractor.h"
 #import "A2PluginRegistry.h"
 
@@ -900,6 +901,7 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
     // 位置在写盘成功之后：registry 写不进去时内存已经回滚，贡献点也不该先动。
     if (!enabled) {
         [self withdrawContributionsForPluginId:pluginId];
+        [[A2PluginLaunchStateStore sharedStore] removeStateForPluginId:pluginId];
         return YES;
     }
 
@@ -968,6 +970,7 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
 
     // 条目没了，贡献点也要立刻消失：留着它会让 UI 继续画一个已经不存在的插件的东西。
     [self withdrawContributionsForPluginId:pluginId];
+    [[A2PluginLaunchStateStore sharedStore] removeStateForPluginId:pluginId];
 
     // 再删目录。删不干净不算失败：下次启动按孤儿目录清理（4.6 第 3 条）
     NSFileManager *fileManager = NSFileManager.defaultManager;

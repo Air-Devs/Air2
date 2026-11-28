@@ -421,6 +421,16 @@ NSArray<A2PluginPermissionInfo *> *A2PluginPermissionCatalog(void) {
             @[])];
 
         [items addObject:A2PermissionEntry(
+            @"settings.write", A2PluginPermissionGroupInterface,
+            A2PluginMilestoneP3b, @"改插件自己的设置",
+            @"能修改它自己声明的设置项（只影响这个插件）",
+            @"能从插件页面写本插件 settings.section 里的布尔开关。",
+            @[@"从宿主页面动作写本插件声明过的设置键"],
+            [NSString stringWithFormat:@"只能写本插件声明过的键，值只支持布尔；不能改宿主设置或其它插件。%@",
+             A2PluginReservedHomeLayoutBoundary()],
+            @[])];
+
+        [items addObject:A2PermissionEntry(
             @"version.decorate", A2PluginPermissionGroupInterface,
             A2PluginMilestoneP2, @"改版本显示名",
             @"能改版本列表上显示的名字和图标（只影响显示）",
