@@ -52,6 +52,7 @@
 #import "A2Typography.h"
 #import "A2Log.h"
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ③★ versions.list.badge
+#import "A2PluginJSRuntimeHost.h"      // P4：实例守卫 onBeforeOpen / onBeforeEdit
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 /// 游戏目录项
@@ -195,8 +196,26 @@
 - (void)loadVersions {
     A2VersionManager *mgr = A2VersionManager.shared;
     NSMutableArray<NSDictionary<NSString *, id> *> *out = [NSMutableArray array];
+    NSArray<A2PluginVersionFilter *> *filters = [A2PluginContributionHost versionFilters];
+    if (filters.count > 0) {
+        [A2Log log:@"[A2-PLUGIN-JS] version.filter active count=%lu",
+         (unsigned long)filters.count];
+    }
 
     for (A2Version *v in mgr.versions) {
+        BOOL hidden = NO;
+        BOOL pluginPinned = NO;
+        for (A2PluginVersionFilter *filter in filters) {
+            if ([filter hidesVersionName:v.name]) hidden = YES;
+            if ([filter pinsVersionName:v.name]) pluginPinned = YES;
+        }
+        if (hidden) {
+            [A2Log log:@"[A2-PLUGIN-JS] version.filter hide=%@", v.name];
+            continue;
+        }
+        if (pluginPinned) {
+            [A2Log log:@"[A2-PLUGIN-JS] version.filter pin=%@", v.name];
+        }
         // meta 文案：加载器 + 生效隔离档位（「仅 Mod」下原版/OptiFine 显示为关闭）。
         // 无效版本直接给原因（缺 json / 缺 jar / 解析失败），比档位更有用。
         NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -220,12 +239,18 @@
             @"name": v.name,
             @"meta": [parts componentsJoinedByString:@" · "],
             @"current": @(mgr.currentVersion == v),
-            @"pinned": @(v.isolation.isPinned),
+            @"pinned": @(v.isolation.isPinned || pluginPinned),
             @"valid": @(v.isValid),
             @"model": v,
         }];
     }
 
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        BOOL pa = [a[@"pinned"] boolValue];
+        BOOL pb = [b[@"pinned"] boolValue];
+        if (pa == pb) return NSOrderedSame;
+        return pa ? NSOrderedAscending : NSOrderedDescending;
+    }];
     _versions = out;
 }
 
@@ -481,6 +506,7 @@
         };
         row.onSettings = ^{
             __strong typeof(weakSelf) self = weakSelf;
+            if (![self a2_guardInstanceEvent:@"onBeforeEdit" model:model changes:@{}]) return;
             A2VersionSettingsViewController *vc =
                 [[A2VersionSettingsViewController alloc] initWithVersionName:name];
             [self.navigationController pushViewController:vc animated:YES];
@@ -605,6 +631,37 @@
 }
 /// 切换当前版本。
 /// 无效版本不允许选中（缺 jar 或 json 的版本启动必然失败）。
+/// P4：实例守卫。只有 allow/deny；拒绝时弹宿主提示，返回 NO。
+- (BOOL)a2_guardInstanceEvent:(NSString *)event
+                        model:(A2Version *)model
+                      changes:(NSDictionary<NSString *, id> *)changes {
+    A2PluginJSRuntimeManager *manager = [A2PluginJSRuntimeHost sharedManager];
+    if (manager == nil) return YES;
+    NSDictionary *instance = @{
+        @"id": model.name ?: @"",
+        @"name": model.name ?: @"",
+        @"versionId": model.versionInfo.minecraftVersion ?: model.name ?: @"",
+        @"loader": model.loaderInfo ?: @"",
+        @"isCurrent": @(A2VersionManager.shared.currentVersion == model),
+    };
+    BOOL allow = YES;
+    NSString *message = nil;
+    (void)[manager evaluateInstanceGuardEvent:event
+                                     instance:instance
+                                      changes:changes
+                                        allow:&allow
+                                      message:&message];
+    if (allow) return YES;
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"实例守卫拒绝"
+                                            message:message ?: @"插件拒绝了本次操作"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                             style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+    return NO;
+}
+
 - (void)selectVersion:(A2VersionRowView *)selected {
     NSArray<NSDictionary<NSString *, id> *> *visible = [self filteredVersions];
     NSInteger index = [_rowViews indexOfObject:selected];
@@ -616,6 +673,7 @@
                        model.invalidReason ?: @"版本文件不完整"] inView:self.view];
         return;
     }
+    if (![self a2_guardInstanceEvent:@"onBeforeOpen" model:model changes:@{}]) return;
 
     if (![A2VersionManager.shared selectCurrentVersion:model]) return;
 

@@ -170,6 +170,11 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
 
 #pragma mark - 读
 
++ (NSArray<A2PluginVersionFilter *> *)versionFilters {
+    [self assembleIfNeeded];
+    return [gA2PluginContributionRegistry versionFilters] ?: @[];
+}
+
 + (NSArray<A2PluginSlotContribution *> *)entriesForSlot:(NSString *)slot {
     [self assembleIfNeeded];
     if (![slot isKindOfClass:NSString.class] || slot.length == 0) return @[];

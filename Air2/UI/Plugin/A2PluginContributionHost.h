@@ -99,6 +99,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 顺序即 `(priority ↑, layer ↑, pluginId ↑, declarationIndex ↑)` —— 排序键只有注册表一处实现。
 + (NSArray<A2PluginSlotContribution *> *)entriesForSlot:(NSString *)slot;
 
+/// P4：所有启用插件的版本过滤（只影响显示；UI 只读）。
++ (NSArray<A2PluginVersionFilter *> *)versionFilters;
+
 #pragma mark - 画（component → UIKit，映射见 PLUGIN-COMPAT 2.3）
 
 /// 徽标 / 短文本 / 纯图标 → 一个小视图（胶囊底 + 单行文本，或纯图标）。
