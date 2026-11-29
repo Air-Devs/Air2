@@ -1751,6 +1751,89 @@ static void testInstanceGuard(void) {
     ok(allow, @"未授权 instance.guard ⇒ 默认 allow");
 }
 
+/// 回归：主页启动现在走 manager 的 onBeforeOpen。这里用真实 manager + 真实 JSCore
+/// 覆盖「26.2 拒绝 / 其它版本允许」和实例字典字段，防止 UI 接线后才发现回调没执行。
+static void testManagerLaunchGuard(void) {
+    printf("\n--- launch guard：manager allow / deny ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *root = TempDirectory();
+    NSString *script =
+        @"definePlugin({\n"
+        @"  onBeforeOpen: function (instance) {\n"
+        @"    if (instance.id === '26.2') {\n"
+        @"      return { allow: false, message: 'blocked launch' };\n"
+        @"    }\n"
+        @"    return { allow: true };\n"
+        @"  }\n"
+        @"});\n";
+    [script writeToFile:[root stringByAppendingPathComponent:@"entry.js"]
+             atomically:YES
+               encoding:NSUTF8StringEncoding
+                  error:NULL];
+    A2PluginJSRuntimeDescriptor *descriptor =
+        [[A2PluginJSRuntimeDescriptor alloc]
+         initWithPluginId:@"top.example.launchguard"
+           pluginVersion:@"1.0.0"
+           rootDirectory:root
+                manifest:ManifestWithPermissions(@[ @"instance.guard" ], @"entry.js", @"js")
+      grantedPermissions:[NSSet setWithObject:@"instance.guard"]];
+    A2TestRuntimeSource *source = [A2TestRuntimeSource new];
+    source.descriptors = @[ descriptor ];
+    A2PluginJSRuntimeManager *manager =
+        [[A2PluginJSRuntimeManager alloc] initWithSource:source
+                                                hostInfo:@{ @"apiVersion": @1,
+                                                            @"hostVersion": @"0.1.0",
+                                                            @"platform": @"ios" }
+                                            dataProvider:[[A2TestRuntimeDataProvider alloc] init]
+                                                 logSink:^(NSString *line) { (void)line; }];
+    [manager startAfterFirstFrame];
+    ok(WaitUntil(^BOOL {
+        return manager.runtimes.count == 1 && manager.runtimes.firstObject.isBooted;
+    }, 3.0), @"launch guard 插件已启动");
+
+    NSDictionary *info =
+        [A2PluginJSRuntimeManager instanceGuardInfoWithId:@"26.2"
+                                                     name:@"26.2"
+                                                versionId:@"26.2"
+                                                   loader:@"Fabric"
+                                                isCurrent:YES];
+    eqStr(info[@"id"], @"26.2", @"实例字典 id");
+    eqStr(info[@"name"], @"26.2", @"实例字典 name");
+    eqStr(info[@"versionId"], @"26.2", @"实例字典 versionId");
+    eqStr(info[@"loader"], @"Fabric", @"实例字典 loader");
+    ok([info[@"isCurrent"] boolValue], @"实例字典 isCurrent");
+
+    BOOL allow = YES;
+    NSString *message = nil;
+    BOOL evaluated = [manager evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                                instance:info
+                                                 changes:@{}
+                                                   allow:&allow
+                                                 message:&message];
+    ok(!evaluated, @"launch guard 拒绝时整体返回 NO");
+    ok(!allow, @"launch guard 26.2 被拒绝");
+    eqStr(message, @"blocked launch", @"launch guard 拒绝原因回传");
+
+    NSDictionary *other =
+        [A2PluginJSRuntimeManager instanceGuardInfoWithId:@"26.3"
+                                                     name:@"26.3"
+                                                versionId:@"26.3"
+                                                   loader:@"Fabric"
+                                                isCurrent:NO];
+    allow = NO;
+    message = nil;
+    evaluated = [manager evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                           instance:other
+                                            changes:@{}
+                                              allow:&allow
+                                            message:&message];
+    ok(evaluated && allow, @"launch guard 其它版本允许继续启动");
+    [manager stopAll];
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -1777,6 +1860,7 @@ int main(void) {
         testNetworkSurface();
         testDownloadSurface();
         testInstanceGuard();
+        testManagerLaunchGuard();
         printf("\n结果：PASS=%d FAIL=%d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;
     }

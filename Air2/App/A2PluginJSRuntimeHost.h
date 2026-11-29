@@ -33,6 +33,8 @@
 #import "A2PluginJSRuntimeManager.h"
 
 @class A2PluginMergedLaunch;
+@class A2Version;
+@class UIViewController;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -40,6 +42,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 已装配的管理器（首次访问时建；真正启动仍要等 `startAfterFirstFrame`）。
 + (A2PluginJSRuntimeManager *)sharedManager;
+
+/// P4：实例守卫的统一 UI 入口。用 `A2Version` 构造与版本列表相同的
+/// `{id,name,versionId,loader,isCurrent}`，依次询问所有启用插件；
+/// `allow=NO` 时在主线程弹「实例守卫拒绝」并返回 NO。
+/// **必须在真正执行打开/编辑之前调用**（启动游戏、保存版本配置）。
++ (BOOL)evaluateInstanceGuardEvent:(NSString *)event
+                           version:(A2Version *)version
+                           changes:(nullable NSDictionary<NSString *, id> *)changes
+                              from:(nullable UIViewController *)presenter;
 
 /// 当前全部插件暂存的启动参数快照（pluginId → state；只读副本）。
 + (NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)launchStateSnapshot;

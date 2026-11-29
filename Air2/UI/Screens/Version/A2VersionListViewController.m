@@ -52,7 +52,6 @@
 #import "A2Typography.h"
 #import "A2Log.h"
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ③★ versions.list.badge
-#import "A2PluginJSRuntimeHost.h"      // P4：实例守卫 onBeforeOpen / onBeforeEdit
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 /// 游戏目录项
@@ -525,7 +524,6 @@
         };
         row.onSettings = ^{
             __strong typeof(weakSelf) self = weakSelf;
-            if (![self a2_guardInstanceEvent:@"onBeforeEdit" model:model changes:@{}]) return;
             A2VersionSettingsViewController *vc =
                 [[A2VersionSettingsViewController alloc] initWithVersionName:name];
             [self.navigationController pushViewController:vc animated:YES];
@@ -650,37 +648,7 @@
 }
 /// 切换当前版本。
 /// 无效版本不允许选中（缺 jar 或 json 的版本启动必然失败）。
-/// P4：实例守卫。只有 allow/deny；拒绝时弹宿主提示，返回 NO。
-- (BOOL)a2_guardInstanceEvent:(NSString *)event
-                        model:(A2Version *)model
-                      changes:(NSDictionary<NSString *, id> *)changes {
-    A2PluginJSRuntimeManager *manager = [A2PluginJSRuntimeHost sharedManager];
-    if (manager == nil) return YES;
-    NSDictionary *instance = @{
-        @"id": model.name ?: @"",
-        @"name": model.name ?: @"",
-        @"versionId": model.versionInfo.minecraftVersion ?: model.name ?: @"",
-        @"loader": model.loaderInfo ?: @"",
-        @"isCurrent": @(A2VersionManager.shared.currentVersion == model),
-    };
-    BOOL allow = YES;
-    NSString *message = nil;
-    (void)[manager evaluateInstanceGuardEvent:event
-                                     instance:instance
-                                      changes:changes
-                                        allow:&allow
-                                      message:&message];
-    if (allow) return YES;
-    UIAlertController *alert =
-        [UIAlertController alertControllerWithTitle:@"实例守卫拒绝"
-                                            message:message ?: @"插件拒绝了本次操作"
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
-                                             style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-    return NO;
-}
-
+/// 点选只“切当前”，不是打开实例：`onBeforeOpen` 由主页真正启动入口调用。
 - (void)selectVersion:(A2VersionRowView *)selected {
     NSArray<NSDictionary<NSString *, id> *> *visible = [self filteredVersions];
     NSInteger index = [_rowViews indexOfObject:selected];
@@ -696,8 +664,6 @@
                        model.invalidReason ?: @"版本文件不完整"] inView:self.view];
         return;
     }
-    if (![self a2_guardInstanceEvent:@"onBeforeOpen" model:model changes:@{}]) return;
-
     if (![A2VersionManager.shared selectCurrentVersion:model]) return;
 
     for (A2VersionRowView *r in _rowViews) {

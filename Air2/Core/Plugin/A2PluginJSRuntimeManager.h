@@ -95,6 +95,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// 按 id 取实例；没有则 nil。
 - (nullable A2PluginJSRuntime *)runtimeForPluginId:(NSString *)pluginId;
 
+/// P4：实例守卫的统一实例字典（`id/name/versionId/loader/isCurrent`）。
+/// 版本列表、主页启动、版本设置共用这一处，避免字段名或 isCurrent 口径漂移。
++ (NSDictionary<NSString *, id> *)instanceGuardInfoWithId:(NSString *)instanceId
+                                                     name:(NSString *)name
+                                                versionId:(NSString *)versionId
+                                                   loader:(NSString *)loader
+                                                isCurrent:(BOOL)isCurrent;
+
 /// P4：在「打开 / 编辑实例」前依次询问所有启用的 `instance.guard` 插件。
 /// **允许为默认**：没有权限 / 未定义回调 / 超时 / 回调异常都按 allow（并记诊断）。
 /// 只能得到 allow/deny + message，不能修改 instance/changes。

@@ -227,6 +227,20 @@
     }
 }
 
++ (NSDictionary<NSString *, id> *)instanceGuardInfoWithId:(NSString *)instanceId
+                                                     name:(NSString *)name
+                                                versionId:(NSString *)versionId
+                                                   loader:(NSString *)loader
+                                                isCurrent:(BOOL)isCurrent {
+    return @{
+        @"id": instanceId ?: @"",
+        @"name": name ?: @"",
+        @"versionId": versionId ?: @"",
+        @"loader": loader ?: @"",
+        @"isCurrent": @(isCurrent),
+    };
+}
+
 - (BOOL)evaluateInstanceGuardEvent:(NSString *)event
                           instance:(NSDictionary<NSString *, id> *)instance
                            changes:(NSDictionary<NSString *, id> *)changes

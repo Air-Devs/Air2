@@ -389,6 +389,50 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
     return manager;
 }
 
++ (BOOL)evaluateInstanceGuardEvent:(NSString *)event
+                           version:(A2Version *)version
+                           changes:(NSDictionary<NSString *, id> *)changes
+                              from:(UIViewController *)presenter {
+    if (![version isKindOfClass:A2Version.class]) return YES;
+    A2PluginJSRuntimeManager *manager = [self sharedManager];
+    if (manager == nil) return YES;
+
+    NSString *versionId = version.versionInfo.minecraftVersion ?: version.name ?: @"";
+    NSDictionary *instance =
+        [A2PluginJSRuntimeManager instanceGuardInfoWithId:version.name ?: @""
+                                                     name:version.name ?: @""
+                                                versionId:versionId
+                                                   loader:version.loaderInfo ?: @""
+                                                isCurrent:(A2VersionManager.shared.currentVersion == version)];
+    BOOL allow = YES;
+    NSString *message = nil;
+    (void)[manager evaluateInstanceGuardEvent:event
+                                     instance:instance
+                                      changes:changes
+                                        allow:&allow
+                                      message:&message];
+    [A2Log log:@"[A2-PLUGIN-GUARD] %@ version=%@ allow=%d reason=%@",
+     event, version.name ?: @"?", allow ? 1 : 0, message ?: @"-"];
+    if (allow) return YES;
+
+    NSString *reason = message.length ? message : @"插件拒绝了本次操作";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *top = presenter;
+        if (top == nil || top.view.window == nil) top = A2PluginJSTopViewController();
+        while (top.presentedViewController != nil) top = top.presentedViewController;
+        if (top == nil) return;
+        UIAlertController *alert =
+            [UIAlertController alertControllerWithTitle:@"实例守卫拒绝"
+                                                message:reason
+                                         preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                                 style:UIAlertActionStyleDefault
+                                               handler:nil]];
+        [top presentViewController:alert animated:YES completion:nil];
+    });
+    return NO;
+}
+
 + (NSDictionary<NSString *, id> *)hostInfo {
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
     if (!A2PluginIsValidVersion(version)) version = @"0.1.0";

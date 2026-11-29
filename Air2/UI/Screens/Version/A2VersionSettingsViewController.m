@@ -62,6 +62,7 @@
 #import "A2RuntimeStrings.h"        // 渲染器显示名（缺 key 回退技术名）
 #import "A2Log.h"                  // 关闭/落盘事件落日志（[A2-VERCFG]）
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ④★ version.detail.header
+#import "A2PluginJSRuntimeHost.h"      // P4：实际保存版本配置前跑 onBeforeEdit
 
 @interface A2VersionSettingsViewController ()
 /// 版本名（在 init 里赋值，后续只读）
@@ -96,6 +97,10 @@
 @property (nonatomic, strong) A2SettingsRow *jvmRow;
 @property (nonatomic, strong) A2SettingsRow *gameArgsRow;
 @property (nonatomic, strong) A2SettingsRow *integrityRow;
+
+/// 落盘（P4：真正执行编辑前先问 onBeforeEdit）。
+- (BOOL)commitConfigWithReason:(NSString *)reason;
+- (BOOL)commitConfigWithReason:(NSString *)reason skipGuard:(BOOL)skipGuard;
 
 /// ★插件插入点 ④★ 标题卡里的插件徽标（`version.detail.header`）。没有条目时返回空数组。
 - (NSArray<UIView *> *)pluginHeaderBadges;
@@ -156,7 +161,7 @@
     // 出页兜底：除「放弃修改」之外的任何离开路径（侧滑返回、上层盖住、销毁）
     // 都把改动落盘，避免用户改了设置却因为退出方式不同而静默丢失。
     if (!self.discardsChangesOnExit && [self hasUnsavedChanges]) {
-        [self commitConfigWithReason:@"view_disappear"];
+        (void)[self commitConfigWithReason:@"view_disappear"];
     }
 }
 
@@ -195,15 +200,31 @@
 }
 
 /// 落盘并把快照对齐成当前值（之后 hasUnsavedChanges 自然为 NO）。
-- (void)commitConfigWithReason:(NSString *)reason {
+/// P4：这里才是“编辑真正执行”的位置；守卫拒绝时不写盘，页面保持 dirty。
+- (BOOL)commitConfigWithReason:(NSString *)reason {
+    return [self commitConfigWithReason:reason skipGuard:NO];
+}
+
+/// `skipGuard=YES` 只给“同一次用户动作里已经问过 onBeforeEdit”的后续落盘用
+/// （当前是重命名：先问守卫，改名后再把待保存配置落到新路径）。
+- (BOOL)commitConfigWithReason:(NSString *)reason skipGuard:(BOOL)skipGuard {
     if (![self hasUnsavedChanges]) {
         [self refreshDirtyUI];
-        return;
+        return YES;
+    }
+    if (!skipGuard &&
+        ![A2PluginJSRuntimeHost evaluateInstanceGuardEvent:@"onBeforeEdit"
+                                                   version:_version
+                                                   changes:@{}
+                                                      from:self]) {
+        [A2Log log:@"[A2-VERCFG] 实例守卫拒绝保存 %@ reason=%@", _version.name, reason ?: @"?"];
+        return NO;
     }
     [_version saveConfig];
     self.savedConfigSnapshot = [self configSnapshot];
     [self refreshDirtyUI];
     [A2Log log:@"[A2-VERCFG] 保存版本配置 %@ reason=%@", _version.name, reason ?: @"?"];
+    return YES;
 }
 
 /// 「保存」按钮只在有改动时可用；提示文字同理。
@@ -219,7 +240,7 @@
     self.saveButton = [self addTrailingButtonWithSymbol:@"checkmark" action:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
-        [self commitConfigWithReason:@"save_button"];
+        if (![self commitConfigWithReason:@"save_button"]) return;
         [A2Toast show:@"已保存" inView:self.view];
         UINotificationFeedbackGenerator *feedback = [UINotificationFeedbackGenerator new];
         [feedback notificationOccurred:UINotificationFeedbackTypeSuccess];
@@ -248,7 +269,7 @@
                       handler:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
-        [self commitConfigWithReason:@"close_save"];
+        if (![self commitConfigWithReason:@"close_save"]) return;
         [self closeSelf];
     }];
     [sheet addOptionWithTitle:@"放弃修改"
@@ -874,11 +895,19 @@
             NSString *newName = [text stringByTrimmingCharactersInSet:
                                  NSCharacterSet.whitespaceAndNewlineCharacterSet];
             if (newName.length == 0) { done(NO, @"名称不能为空"); return; }
+            if (![A2PluginJSRuntimeHost evaluateInstanceGuardEvent:@"onBeforeEdit"
+                                                           version:self.version
+                                                           changes:@{ @"name": newName }
+                                                              from:self]) {
+                done(NO, @"实例守卫拒绝");
+                return;
+            }
             NSError *err = nil;
             if ([A2VersionManager.shared renameVersion:self.version to:newName error:&err]) {
                 self.pageTitle = newName;
                 // 改名后配置目录也跟着换了：把待保存的改动落到新路径上。
-                [self commitConfigWithReason:@"rename"];
+                // 守卫已在改名之前问过，这一次落盘不再重复问。
+                (void)[self commitConfigWithReason:@"rename" skipGuard:YES];
                 done(YES, nil);
             } else {
                 done(NO, err.localizedDescription ?: @"重命名失败");

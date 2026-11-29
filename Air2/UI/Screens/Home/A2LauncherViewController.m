@@ -56,6 +56,7 @@
 #import "A2DownloadViewController.h"
 
 #import "A2PluginContributionHost.h"   // ★插件 P2 接线★ 主页三处插入点（① ② ⑥）
+#import "A2PluginJSRuntimeHost.h"      // P4：真正启动前跑 instance.guard onBeforeOpen
 #import "A2PluginNativePageViewController.h"   // ★v3.1★ home.page 入口 + 多页返回栈
 #import "A2SettingsSection.h"          // ⑥ home.section 与设置页同一种「整块分区」
 
@@ -198,6 +199,9 @@
 - (void)jumpToHomePage:(A2HomeJumpPage)page urlString:(nullable NSString *)urlString;
 /// 启动某个版本：切当前版本后走本 VC 的 launchGame（不新造启动链）。
 - (void)activateHomeVersion:(A2Version *)version;
+/// 真正启动入口。`guardApproved=YES` 只给“重启启动器后自动继续”用：
+/// 那一次点击在重启前已经问过 onBeforeOpen，不能重启完再问一遍。
+- (void)launchGameWithInstanceGuardApproved:(BOOL)guardApproved;
 /// 只读布局上禁止进入编辑 / 改结构；统一提示，避免每个入口各写一份文案。
 - (BOOL)ensureHomeWritable;
 /// 把 `homeDocument` 交给 A2HomeStore 的 250ms 合并窗口（只读模式不写）。
@@ -288,7 +292,7 @@
         __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            [weakSelf launchGame];
+            [weakSelf launchGameWithInstanceGuardApproved:YES];
         });
     }
 }
@@ -2166,11 +2170,31 @@
 #pragma mark - 动作与导航
 
 - (void)launchGame {
+    [self launchGameWithInstanceGuardApproved:NO];
+}
+
+- (void)launchGameWithInstanceGuardApproved:(BOOL)guardApproved {
     BOOL chainOn = [A2LaunchSession runtimeChainEnabled];
     A2Version *cur = A2VersionManager.shared.currentVersion;
     // ★点下去第一行就要有★：开关状态 + 当前版本，免得“点了没反应、日志也没有”。
-    [A2Log log:@"[A2-LAUNCH] tap：启动链开关=%@ 版本=%@",
-                 chainOn ? @"开" : @"关", cur.name ?: @"(未选版本)"];
+    [A2Log log:@"[A2-LAUNCH] tap：启动链开关=%@ 版本=%@ guardApproved=%@",
+                 chainOn ? @"开" : @"关", cur.name ?: @"(未选版本)",
+                 guardApproved ? @"是" : @"否"];
+
+    // P4：主页「启动游戏」就是真正的“打开实例”。必须在任何启动/重启动作之前
+    // 问完 instance.guard；拒绝就停在这里，不建 VM、也不重启启动器。
+    if (cur != nil && !guardApproved) {
+        if (![A2PluginJSRuntimeHost evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                                       version:cur
+                                                       changes:@{}
+                                                          from:self]) {
+            [A2Log criterion:@"[A2-LAUNCH] 实例守卫拒绝 ⇒ 停止启动 %@",
+             cur.name ?: @"(未选版本)"];
+            return;
+        }
+    } else if (guardApproved) {
+        [A2Log criterion:@"[A2-LAUNCH] 重启后继续启动：onBeforeOpen 已在重启前通过"];
+    }
 
     // ★[A2-RELAUNCH]★ 进程内 JVM 只能建一次。游戏退出后 JVM 还在，
     //   再走 JNI_CreateJavaVM 必然失败 ⇒ 自动重启启动器，重启后接着启动。
