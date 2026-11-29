@@ -75,6 +75,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) A2PluginJSToastSink toastSink;
 @property (nonatomic, copy, nullable) A2PluginJSLaunchStateSink launchStateSink;
 @property (nonatomic, copy, nullable) A2PluginJSSettingsValueProvider settingsValueProvider;
+/// P4：游戏目录 / 实例目录 / 导出出口；在 `startAfterFirstFrame` 之前设置。
+@property (nonatomic, copy, nullable) NSString *gameDirectory;
+@property (nonatomic, copy, nullable) NSString *(^instanceDirectoryResolver)(NSString *instanceId);
+@property (nonatomic, copy, nullable) A2PluginJSExportSink exportSink;
 
 /// 首帧之后调用一次：建上下文、按权限注入 air2.*、投递 onLoad/onBoot。
 /// **不阻塞主线程**：真正的载入在每个插件自己的串行队列上执行。

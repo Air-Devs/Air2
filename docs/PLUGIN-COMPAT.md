@@ -234,7 +234,9 @@ air2.files.writeGame("/var/mobile/…/config/x.json", bytes);         // ❌ E_I
 - 未授权的 token 函数**不存在**（能力注入，见 `PLUGIN-API.md` 第三节）。
 - token 不携带路径信息（不是 base64 路径，是随机句柄），插件无法从 token 反推目录结构。
 - 所有 token 都受「必须在目标根目录之内」的复核：解析后若逃逸（`..`、符号链接）→ `E_FORBIDDEN_ARG`。
-- token 只在**当前插件实例**内有效；写入 registry / 日志 / 页面 state 的 token 在下次启动后失效。
+- token 只在**当前插件实例**内有效；跨插件传入另一个实例 ⇒ `E_INVALID_ARG`；
+  写入 registry / 日志 / 页面 state 的 token 在下次启动后失效。
+- 文件一次读 ≤ 8 MB；游戏写入 config ≤ 4 MB、content ≤ 32 MB；export ≤ 512 MB。
 
 ### 3.3 为什么这条路不能松
 

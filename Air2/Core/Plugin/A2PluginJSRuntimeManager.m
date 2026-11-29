@@ -138,6 +138,9 @@
         runtime.toastSink = self.toastSink;
         runtime.launchStateSink = self.launchStateSink;
         runtime.settingsValueProvider = self.settingsValueProvider;
+        runtime.gameDirectory = self.gameDirectory;
+        runtime.instanceDirectoryResolver = self.instanceDirectoryResolver;
+        runtime.exportSink = self.exportSink;
         @synchronized(self) {
             self.runtimeMap[descriptor.pluginId] = runtime;
         }

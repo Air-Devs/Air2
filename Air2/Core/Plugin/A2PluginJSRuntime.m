@@ -29,6 +29,9 @@
 #import "A2PluginJSRuntime.h"
 
 #import "A2PluginLaunchFileResolver.h"
+#import "A2ZipReader.h"
+
+#include <zlib.h>
 
 #if __has_include(<JavaScriptCore/JavaScriptCore.h>)
 #import <JavaScriptCore/JavaScriptCore.h>
@@ -76,6 +79,32 @@ static const NSUInteger kA2PluginJSToastMaxBytes = 512;
 /// 2s 档在连续压测中稳定命中，因此入口取 2s（正常 entry 远低于此）。
 static const double kA2PluginJSEntryTimeoutMS = 2000.0;
 static const double kA2PluginJSBootstrapTimeoutMS = 1000.0;
+
+/// P4 文件 / 归档上限（PLUGIN-SECURITY 2.2 / PLUGIN-AUTHORING 8）。
+static const unsigned long long kA2PluginJSFileReadMaxBytes = 8ULL * 1024ULL * 1024ULL;
+static const unsigned long long kA2PluginJSGameConfigWriteMaxBytes = 4ULL * 1024ULL * 1024ULL;
+static const unsigned long long kA2PluginJSGameContentWriteMaxBytes = 32ULL * 1024ULL * 1024ULL;
+static const unsigned long long kA2PluginJSExportMaxBytes = 512ULL * 1024ULL * 1024ULL;
+static const unsigned long long kA2PluginJSArchiveEntryMaxBytes = 32ULL * 1024ULL * 1024ULL;
+static const unsigned long long kA2PluginJSArchiveTotalMaxBytes = 512ULL * 1024ULL * 1024ULL;
+static const NSUInteger kA2PluginJSArchiveMaxEntries = 4096;
+
+/// P4：宿主生成的文件 token（随机句柄）。插件拿不到 root/relative 之外的路径信息。
+@interface A2PluginPathToken : NSObject
+@property (nonatomic, copy) NSString *rootPath;
+@property (nonatomic, copy) NSString *relative;
+/// pluginData / pluginCache / pluginAsset / tmp / gameDir / gameRead /
+/// gameConfig / gameContent / instanceDir / export / archive
+@property (nonatomic, copy) NSString *kind;
+/// gameConfig / gameContent / nil（插件自有 token / 只读）
+@property (nonatomic, copy, nullable) NSString *writeCategory;
+@property (nonatomic, assign) BOOL canRead;
+@property (nonatomic, assign) BOOL canWrite;
+@property (nonatomic, assign) BOOL exportable;
+@end
+
+@implementation A2PluginPathToken
+@end
 
 #if A2_PLUGIN_HAS_JSCORE
 typedef bool (*A2JSShouldTerminateCallback)(JSContextGroupRef, void *);
@@ -369,17 +398,64 @@ static NSString *const kA2PluginJSBootstrap =
     "    digest: function (algo, data) { return invoke('crypto.digest', { algo: String(algo), data: String(data) }); },\n"
     "    randomBytes: function (count) { return invoke('crypto.randomBytes', { count: Number(count) }); }\n"
     "  });\n"
-    "  air2.paths = Object.freeze({\n"
-    "    pluginData: 'plugin:data',\n"
-    "    pluginCache: 'plugin:cache',\n"
-    "    pluginAsset: 'plugin:asset',\n"
-    "    tmp: 'plugin:tmp'\n"
-    "  });\n"
-    "  air2.files = Object.freeze({\n"
-    "    list: function (token) { return invoke('files.list', { token: String(token) }); },\n"
-    "    stat: function (token) { return invoke('files.stat', { token: String(token) }); },\n"
-    "    read: function (token, options) { return invoke('files.read', { token: String(token), encoding: (options && options.encoding) || 'utf8' }); },\n"
-    "    remove: function (token) { invoke('files.remove', { token: String(token) }); }\n"
+    "  air2.paths = (function () {\n"
+    "    var base = caps.paths || {};\n"
+    "    function pathFn(kind, baseToken) {\n"
+    "      var fn = function (name) {\n"
+    "        return invoke('paths.token', { kind: kind, name: name == null ? '' : String(name) });\n"
+    "      };\n"
+    "      try {\n"
+    "        Object.defineProperty(fn, 'toString', { value: function () {\n"
+    "          return baseToken || invoke('paths.token', { kind: kind, name: '' });\n"
+    "        }});\n"
+    "        Object.defineProperty(fn, 'valueOf', { value: function () { return fn.toString(); }});\n"
+    "      } catch (e) {}\n"
+    "      return fn;\n"
+    "    }\n"
+    "    var paths = {\n"
+    "      pluginData: pathFn('pluginData', base.pluginData),\n"
+    "      pluginCache: pathFn('pluginCache', base.pluginCache),\n"
+    "      pluginAsset: pathFn('pluginAsset', base.pluginAsset),\n"
+    "      tmp: pathFn('tmp', base.tmp)\n"
+    "    };\n"
+    "    if (caps.gameRead) paths.gameRead = pathFn('gameRead');\n"
+    "    if (caps.gameDir) paths.gameDir = pathFn('gameDir');\n"
+    "    if (caps.gameConfig) paths.gameConfig = pathFn('gameConfig');\n"
+    "    if (caps.gameContent) paths.gameContent = pathFn('gameContent');\n"
+    "    if (caps.instanceDir) paths.instanceDir = pathFn('instanceDir');\n"
+    "    if (caps.exportPath) paths.export = pathFn('export');\n"
+    "    return Object.freeze(paths);\n"
+    "  })();\n"
+    "  air2.files = (function () {\n"
+    "    var files = {\n"
+    "      list: function (token) { return invoke('files.list', { token: String(token) }); },\n"
+    "      stat: function (token) { return invoke('files.stat', { token: String(token) }); },\n"
+    "      read: function (token, options) { return invoke('files.read', { token: String(token), encoding: (options && options.encoding) || 'utf8' }); },\n"
+    "      remove: function (token) { invoke('files.remove', { token: String(token) }); }\n"
+    "    };\n"
+    "    if (caps.writeGame) {\n"
+    "      files.writeGame = function (token, data, options) {\n"
+    "        invoke('files.writeGame', { token: String(token), data: String(data),\n"
+    "                                   encoding: (options && options.encoding) || 'utf8' });\n"
+    "      };\n"
+    "    }\n"
+    "    if (caps.exportFile) {\n"
+    "      files.export = function (token, options) {\n"
+    "        invoke('files.export', { token: String(token),\n"
+    "                                 suggestedName: (options && options.suggestedName) || '',\n"
+    "                                 mime: (options && options.mime) || '' });\n"
+    "      };\n"
+    "    }\n"
+    "    return Object.freeze(files);\n"
+    "  })();\n"
+    "  air2.archive = Object.freeze({\n"
+    "    list: function (token) { return invoke('archive.list', { token: String(token) }); },\n"
+    "    extract: function (token, entryName, destToken, options) {\n"
+    "      invoke('archive.extract', { token: String(token), entryName: String(entryName),\n"
+    "                                 destToken: String(destToken),\n"
+    "                                 overwrite: !!(options && options.overwrite) });\n"
+    "    },\n"
+    "    create: function (options) { return invoke('archive.create', options || {}); }\n"
     "  });\n"
     "  air2.instance = Object.freeze({\n"
     "    list: function () { return invoke('instance.list', null); },\n"
@@ -524,6 +600,10 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
 @property (nonatomic, strong) NSDictionary<NSString *, NSString *> *localeTable;
 @property (nonatomic, assign) BOOL localeLoaded;
 
+/// P4：文件 token 注册表（只在当前插件实例内有效；卸载即失效）。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, A2PluginPathToken *> *fileTokens;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *basePathTokens;
+
 /// 启动参数暂存：全部在插件队列上写，读取走 pendingLaunchState 的同步快照。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *pendingProperties;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingJVMArgs;
@@ -550,12 +630,6 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
 - (BOOL)removeStorageValueForKey:(NSString *)key error:(NSError **)error;
 - (nullable NSString *)digestString:(id)algoValue data:(id)dataValue error:(NSError **)error;
 - (nullable NSString *)randomBytesWithCount:(id)countValue error:(NSError **)error;
-- (nullable NSString *)rootPathForToken:(NSString *)token
-                               readOnly:(BOOL *)readOnly
-                               relative:(NSString **)relative;
-- (nullable NSString *)pathForToken:(NSString *)token
-                           readOnly:(BOOL *)readOnly
-                              error:(NSError **)error;
 - (NSDictionary *)metadataForPath:(NSString *)path
                             token:(NSString *)token
                          relative:(NSString *)relative;
@@ -597,6 +671,42 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
                        arguments:(NSDictionary<NSString *, id> *)arguments
                            error:(NSError **)error;
 #endif
+
+#pragma mark - P4 文件 token / archive（声明）
+- (NSDictionary<NSString *, NSString *> *)basePathTokensDictionary;
+- (NSString *)pluginTemporaryDirectory;
+- (NSString *)registerTokenWithRoot:(NSString *)root
+                           relative:(NSString *)relative
+                               kind:(NSString *)kind
+                         canWriteIt:(BOOL)canWriteIt
+                        writeCategory:(nullable NSString *)writeCategory
+                          exportable:(BOOL)exportable;
+- (nullable A2PluginPathToken *)tokenEntryForHandle:(NSString *)token;
+- (nullable NSString *)pathForToken:(NSString *)token
+                         requireRead:(BOOL)requireRead
+                        requireWrite:(BOOL)requireWrite
+                              error:(NSError **)error;
+- (nullable NSString *)pathForTokenEntry:(A2PluginPathToken *)entry
+                                   error:(NSError **)error;
+- (NSString *)tokenForKind:(NSString *)kind
+                      name:(NSString *)name
+                     error:(NSError **)error;
+- (BOOL)writeGameToken:(NSString *)token
+                  data:(NSString *)data
+              encoding:(NSString *)encoding
+                 error:(NSError **)error;
+- (BOOL)exportToken:(NSString *)token
+       suggestedName:(NSString *)suggestedName
+                mime:(NSString *)mime
+               error:(NSError **)error;
+- (nullable id)archiveListToken:(NSString *)token error:(NSError **)error;
+- (BOOL)archiveExtractToken:(NSString *)token
+                  entryName:(NSString *)entryName
+                  destToken:(NSString *)destToken
+                  overwrite:(BOOL)overwrite
+                      error:(NSError **)error;
+- (nullable NSString *)archiveCreateWithArguments:(NSDictionary *)arguments
+                                            error:(NSError **)error;
 @end
 
 @implementation A2PluginJSRuntime
@@ -627,6 +737,8 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
         _pendingAdvancedArgs = [NSMutableArray array];
         _pendingAgents = [NSMutableArray array];
         _pendingClassPathEntries = [NSMutableArray array];
+        _fileTokens = [NSMutableDictionary dictionary];
+        _basePathTokens = [NSMutableDictionary dictionary];
 #if A2_PLUGIN_HAS_JSCORE
         _executionLimitState = [A2JSExecutionLimitState new];
 #endif
@@ -924,6 +1036,29 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
     caps[@"uiContribute"] = @([self hasAnyPermission:@[ @"ui.contribute" ]]);
     caps[@"uiOverride"] = @([self hasAnyPermission:@[ @"ui.override" ]]);
     caps[@"instanceGuard"] = @([self hasAnyPermission:@[ @"instance.guard" ]]);
+
+    // P4：文件 / 归档能力。游戏 token 与 writeGame/export 都按权限注入（无权限即不存在）。
+    BOOL gameRead = [self.grantedPermissions containsObject:@"files.game.read"];
+    BOOL gameWriteConfig =
+        [self.grantedPermissions containsObject:@"files.game.write.config"];
+    BOOL gameWriteContent =
+        [self.grantedPermissions containsObject:@"files.game.write.content"];
+    BOOL filesExport = [self.grantedPermissions containsObject:@"files.export"];
+    BOOL gameAnyWrite = gameWriteConfig || gameWriteContent;
+    caps[@"filesGameRead"] = @(gameRead);
+    caps[@"filesGameWriteConfig"] = @(gameWriteConfig);
+    caps[@"filesGameWriteContent"] = @(gameWriteContent);
+    caps[@"filesExport"] = @(filesExport);
+    caps[@"gameRead"] = @(gameRead);
+    caps[@"gameDir"] = @(gameRead || gameAnyWrite);
+    caps[@"gameConfig"] = @(gameWriteConfig);
+    caps[@"gameContent"] = @(gameWriteContent);
+    caps[@"instanceDir"] = @(gameRead || gameAnyWrite);
+    caps[@"exportPath"] = @(filesExport);
+    caps[@"writeGame"] = @(gameAnyWrite);
+    caps[@"exportFile"] = @(filesExport);
+    caps[@"archive"] = @YES;
+    caps[@"paths"] = [self basePathTokensDictionary];
 
     context[@"__air2Caps"] = caps;
     context[@"__air2Host"] = self.hostInfo;
@@ -1864,6 +1999,11 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
     if ([operation isEqualToString:@"crypto.randomBytes"]) {
         return [self randomBytesWithCount:arguments[@"count"] error:error];
     }
+    if ([operation isEqualToString:@"paths.token"]) {
+        NSString *kind = A2JSSafeString(arguments[@"kind"]) ?: @"";
+        NSString *name = A2JSSafeString(arguments[@"name"]) ?: @"";
+        return [self tokenForKind:kind name:name error:error] ?: nil;
+    }
     if ([operation isEqualToString:@"files.list"]) {
         return [self listToken:A2JSSafeString(arguments[@"token"]) error:error];
     }
@@ -1878,6 +2018,31 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
     if ([operation isEqualToString:@"files.remove"]) {
         return [self removeToken:A2JSSafeString(arguments[@"token"]) error:error]
                    ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"files.writeGame"]) {
+        return [self writeGameToken:A2JSSafeString(arguments[@"token"])
+                               data:A2JSSafeString(arguments[@"data"])
+                           encoding:A2JSSafeString(arguments[@"encoding"]) ?: @"utf8"
+                              error:error] ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"files.export"]) {
+        return [self exportToken:A2JSSafeString(arguments[@"token"])
+                    suggestedName:A2JSSafeString(arguments[@"suggestedName"])
+                             mime:A2JSSafeString(arguments[@"mime"])
+                            error:error] ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"archive.list"]) {
+        return [self archiveListToken:A2JSSafeString(arguments[@"token"]) error:error];
+    }
+    if ([operation isEqualToString:@"archive.extract"]) {
+        return [self archiveExtractToken:A2JSSafeString(arguments[@"token"])
+                               entryName:A2JSSafeString(arguments[@"entryName"])
+                               destToken:A2JSSafeString(arguments[@"destToken"])
+                               overwrite:[arguments[@"overwrite"] boolValue]
+                                   error:error] ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"archive.create"]) {
+        return [self archiveCreateWithArguments:arguments error:error];
     }
     if ([operation isEqualToString:@"instance.list"]) {
         return [self.dataProvider a2_instanceList] ?: @[];
@@ -2209,75 +2374,423 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
 
 #pragma mark - 文件 token
 
-- (nullable NSString *)rootPathForToken:(NSString *)token
-                              readOnly:(BOOL *)readOnly
-                              relative:(NSString **)relative {
-    if (![token isKindOfClass:NSString.class] || token.length == 0) return nil;
-    if (![token hasPrefix:@"plugin:"]) return nil;
-    NSString *rest = [token substringFromIndex:@"plugin:".length];
-    NSArray<NSString *> *parts = [rest componentsSeparatedByString:@"/"];
-    if (parts.count == 0 || [parts[0] length] == 0) return nil;
-    NSString *kind = parts[0];
-    NSString *root = nil;
-    if ([kind isEqualToString:@"data"]) {
-        root = [self.rootDirectory stringByAppendingPathComponent:@"data"];
-    } else if ([kind isEqualToString:@"cache"]) {
-        root = [self.rootDirectory stringByAppendingPathComponent:@"cache"];
-    } else if ([kind isEqualToString:@"asset"]) {
-        root = [self.rootDirectory stringByAppendingPathComponent:@"assets"];
-        if (readOnly) *readOnly = YES;
-    } else if ([kind isEqualToString:@"tmp"]) {
-        root = [self.rootDirectory stringByAppendingPathComponent:@"tmp"];
-    } else {
+/// 安全相对路径：空串表示根；拒绝绝对路径 / 反斜杠 / 控制字符 / `.` / `..` / 空段。
+static BOOL A2PluginSafeRelativePath(NSString *path) {
+    if (![path isKindOfClass:NSString.class]) return NO;
+    if (path.length == 0) return YES;
+    if (path.length > 512) return NO;
+    if ([path hasPrefix:@"/"] || [path hasPrefix:@"~"]) return NO;
+    if ([path containsString:@"\\"]) return NO;
+    for (NSString *part in [path componentsSeparatedByString:@"/"]) {
+        if (part.length == 0) return NO;
+        if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) return NO;
+        if ([part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location
+            != NSNotFound) {
+            return NO;
+        }
+        if ([part hasSuffix:@" "] || [part hasSuffix:@"."]) return NO;
+    }
+    return YES;
+}
+
+static BOOL A2PluginPathStartsWith(NSString *path, NSString *prefix) {
+    return [path isEqualToString:prefix] ||
+           [path hasPrefix:[prefix stringByAppendingString:@"/"]];
+}
+
+static BOOL A2PluginGameReadPathAllowed(NSString *relative) {
+    if (relative.length == 0) return YES;
+    NSString *first = [relative componentsSeparatedByString:@"/"].firstObject;
+    static NSSet<NSString *> *allowed = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        allowed = [NSSet setWithArray:@[@"options.txt", @"config", @"logs", @"mods",
+                                        @"resourcepacks", @"shaderpacks", @"saves",
+                                        @"schematics"]];
+    });
+    return [allowed containsObject:first];
+}
+
+static BOOL A2PluginGameConfigPathAllowed(NSString *relative) {
+    if (relative.length == 0) return NO;
+    if ([relative isEqualToString:@"options.txt"] ||
+        [relative isEqualToString:@"servers.dat"]) return YES;
+    if (A2PluginPathStartsWith(relative, @"config")) return YES;
+    if (A2PluginPathStartsWith(relative, @"mods")) {
+        if ([relative isEqualToString:@"mods"]) return YES;   // 目录 token：用于建目录
+        return [relative.pathExtension.lowercaseString isEqualToString:@"toml"];
+    }
+    return NO;
+}
+
+static BOOL A2PluginGameContentPathAllowed(NSString *relative) {
+    if (relative.length == 0) return NO;
+    NSString *first = [relative componentsSeparatedByString:@"/"].firstObject;
+    static NSSet<NSString *> *allowed = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        allowed = [NSSet setWithArray:@[@"mods", @"resourcepacks", @"shaderpacks",
+                                        @"saves", @"schematics"]];
+    });
+    return [allowed containsObject:first];
+}
+
+/// 把目录条目拼到目标 token 根下（entryName 已经过 A2PluginSafeRelativePath）。
+static NSString *A2PluginArchiveEntryPath(NSString *destRoot, NSString *entryName) {
+    return entryName.length ? [destRoot stringByAppendingPathComponent:entryName] : destRoot;
+}
+
+- (NSString *)registerTokenWithRoot:(NSString *)root
+                           relative:(NSString *)relative
+                               kind:(NSString *)kind
+                         canWriteIt:(BOOL)canWriteIt
+                        writeCategory:(NSString *)writeCategory
+                          exportable:(BOOL)exportable {
+    A2PluginPathToken *entry = [A2PluginPathToken new];
+    entry.rootPath = root ?: @"";
+    entry.relative = relative ?: @"";
+    entry.kind = kind ?: @"";
+    entry.canRead = YES;
+    entry.canWrite = canWriteIt;
+    entry.writeCategory = writeCategory;
+    entry.exportable = exportable;
+    NSString *handle = [@"tok:" stringByAppendingString:
+                        NSUUID.UUID.UUIDString.lowercaseString];
+    self.fileTokens[handle] = entry;
+    return handle;
+}
+
+- (nullable A2PluginPathToken *)tokenEntryForHandle:(NSString *)token {
+    if (token.length == 0) return nil;
+    return self.fileTokens[token];
+}
+
+- (NSString *)pluginTemporaryDirectory {
+    return [[NSTemporaryDirectory() stringByAppendingPathComponent:@"Air2PluginTmp"]
+            stringByAppendingPathComponent:self.pluginId];
+}
+
+- (NSDictionary<NSString *, NSString *> *)basePathTokensDictionary {
+    NSDictionary<NSString *, NSString *> *roots = @{
+        @"pluginData": [self.rootDirectory stringByAppendingPathComponent:@"data"],
+        @"pluginCache": [self.rootDirectory stringByAppendingPathComponent:@"cache"],
+        @"pluginAsset": [self.rootDirectory stringByAppendingPathComponent:@"assets"],
+        @"tmp": [self pluginTemporaryDirectory],
+    };
+    for (NSString *kind in roots) {
+        if (self.basePathTokens[kind].length > 0) continue;
+        BOOL writable = ![kind isEqualToString:@"pluginAsset"];
+        self.basePathTokens[kind] =
+            [self registerTokenWithRoot:roots[kind] relative:@"" kind:kind
+                             canWriteIt:writable writeCategory:nil exportable:YES];
+    }
+    return [self.basePathTokens copy];
+}
+
+- (nullable NSString *)pathForTokenEntry:(A2PluginPathToken *)entry
+                                   error:(NSError **)error {
+    if (entry == nil || entry.rootPath.length == 0) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"无效的文件 token");
+        }
         return nil;
     }
-    NSMutableArray<NSString *> *safeParts = [NSMutableArray array];
-    for (NSUInteger i = 1; i < parts.count; i++) {
-        NSString *part = parts[i];
-        if (part.length == 0) return nil;                // 空段 / 双斜杠
-        if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) return nil;
-        if ([part rangeOfCharacterFromSet:
-              [NSCharacterSet characterSetWithCharactersInString:@"\\"]].location != NSNotFound) {
-            return nil;
+    NSString *root = [entry.rootPath stringByStandardizingPath];
+    NSString *candidate = entry.relative.length > 0
+        ? [root stringByAppendingPathComponent:entry.relative] : root;
+    candidate = [candidate stringByStandardizingPath];
+    if (!A2PluginPathStartsWith(candidate, root)) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"文件 token 跑出了目标根目录");
         }
-        if ([part rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
-            return nil;
-        }
-        [safeParts addObject:part];
+        return nil;
     }
-    if (relative) *relative = [safeParts componentsJoinedByString:@"/"];
-    return root;
+    NSString *resolvedRoot = [root stringByResolvingSymlinksInPath];
+    NSString *resolvedCandidate = [candidate stringByResolvingSymlinksInPath];
+    if (!A2PluginPathStartsWith(resolvedCandidate, resolvedRoot)) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"文件 token 指向了符号链接逃逸路径");
+        }
+        return nil;
+    }
+    return candidate;
 }
 
 - (nullable NSString *)pathForToken:(NSString *)token
-                           readOnly:(BOOL *)readOnly
+                         requireRead:(BOOL)requireRead
+                        requireWrite:(BOOL)requireWrite
                               error:(NSError **)error {
-    NSString *relative = nil;
-    BOOL isReadOnly = NO;
-    NSString *root = [self rootPathForToken:token readOnly:&isReadOnly relative:&relative];
-    if (root == nil) {
+    A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+    if (entry == nil) {
         if (error) {
             *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
-                               @"无效的文件 token：%@", token ?: @"(nil)");
+                               @"无效的文件 token（不是本插件实例生成的）");
         }
         return nil;
     }
-    NSString *standardRoot = [root stringByStandardizingPath];
-    NSString *candidate = relative.length > 0
-        ? [standardRoot stringByAppendingPathComponent:relative]
-        : standardRoot;
-    candidate = [candidate stringByStandardizingPath];
-    if (!([candidate isEqualToString:standardRoot] ||
-          [candidate hasPrefix:[standardRoot stringByAppendingString:@"/"]])) {
+    if (requireRead && !entry.canRead) {
         if (error) {
             *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
-                               @"文件 token 跑出了插件目录");
+                               @"该 token 没有读权限");
         }
         return nil;
     }
-    if (readOnly) *readOnly = isReadOnly;
-    return candidate;
+    if (requireWrite && !entry.canWrite) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                               @"该 token 没有写权限");
+        }
+        return nil;
+    }
+    return [self pathForTokenEntry:entry error:error];
 }
+
+- (nullable NSString *)tokenForKind:(NSString *)kind
+                               name:(NSString *)name
+                              error:(NSError **)error {
+    if (kind.length == 0) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"paths.token 缺 kind");
+        return nil;
+    }
+    NSString *relative = name ?: @"";
+    if (!A2PluginSafeRelativePath(relative)) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"路径 token 参数不合法（绝对路径 / .. / 反斜杠）");
+        return nil;
+    }
+
+    NSDictionary<NSString *, NSString *> *base = [self basePathTokensDictionary];
+    if ([kind isEqualToString:@"pluginData"] ||
+        [kind isEqualToString:@"pluginCache"] ||
+        [kind isEqualToString:@"pluginAsset"] ||
+        [kind isEqualToString:@"tmp"]) {
+        if (relative.length == 0) return base[kind];
+        A2PluginPathToken *root = self.fileTokens[base[kind]];
+        if (root == nil) return nil;
+        return [self registerTokenWithRoot:root.rootPath relative:relative kind:kind
+                                canWriteIt:root.canWrite writeCategory:nil exportable:YES];
+    }
+
+    BOOL gameRead = [self.grantedPermissions containsObject:@"files.game.read"];
+    BOOL configWrite = [self.grantedPermissions containsObject:@"files.game.write.config"];
+    BOOL contentWrite = [self.grantedPermissions containsObject:@"files.game.write.content"];
+    BOOL exportPermission = [self.grantedPermissions containsObject:@"files.export"];
+
+    if ([kind isEqualToString:@"gameRead"]) {
+        if (!gameRead) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"缺少 files.game.read");
+            return nil;
+        }
+        if (!A2PluginGameReadPathAllowed(relative)) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"该路径不在 files.game.read 白名单");
+            return nil;
+        }
+        if (self.gameDirectory.length == 0) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                          @"宿主没有提供当前游戏目录");
+            return nil;
+        }
+        return [self registerTokenWithRoot:self.gameDirectory relative:relative
+                                      kind:kind canWriteIt:NO writeCategory:nil exportable:YES];
+    }
+    if ([kind isEqualToString:@"gameDir"]) {
+        if (!gameRead && !configWrite && !contentWrite) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"缺少游戏目录权限");
+            return nil;
+        }
+        if (self.gameDirectory.length == 0) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                          @"宿主没有提供当前游戏目录");
+            return nil;
+        }
+        return [self registerTokenWithRoot:self.gameDirectory relative:@"" kind:kind
+                                canWriteIt:NO writeCategory:nil exportable:YES];
+    }
+    if ([kind isEqualToString:@"gameConfig"] || [kind isEqualToString:@"gameContent"]) {
+        BOOL isConfig = [kind isEqualToString:@"gameConfig"];
+        if (isConfig ? !configWrite : !contentWrite) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          isConfig ? @"缺少 files.game.write.config"
+                                                   : @"缺少 files.game.write.content");
+            return nil;
+        }
+        BOOL allowed = isConfig ? A2PluginGameConfigPathAllowed(relative)
+                                : A2PluginGameContentPathAllowed(relative);
+        if (!allowed) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"该路径不在对应游戏文件写白名单");
+            return nil;
+        }
+        if (self.gameDirectory.length == 0) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                          @"宿主没有提供当前游戏目录");
+            return nil;
+        }
+        return [self registerTokenWithRoot:self.gameDirectory relative:relative kind:kind
+                                canWriteIt:YES
+                             writeCategory:(isConfig ? @"config" : @"content")
+                               exportable:YES];
+    }
+    if ([kind isEqualToString:@"instanceDir"]) {
+        if (!gameRead && !configWrite && !contentWrite) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"缺少实例目录权限");
+            return nil;
+        }
+        NSString *root = self.instanceDirectoryResolver ? self.instanceDirectoryResolver(relative) : nil;
+        if (root.length == 0) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                          @"宿主没有提供该实例目录");
+            return nil;
+        }
+        return [self registerTokenWithRoot:root relative:@"" kind:kind
+                                canWriteIt:NO writeCategory:nil exportable:YES];
+    }
+    if ([kind isEqualToString:@"export"]) {
+        if (!exportPermission) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"缺少 files.export");
+            return nil;
+        }
+        NSString *root = [[NSTemporaryDirectory()
+                           stringByAppendingPathComponent:@"Air2PluginExport"]
+                          stringByAppendingPathComponent:self.pluginId];
+        [[NSFileManager defaultManager] createDirectoryAtPath:root
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        return [self registerTokenWithRoot:root relative:relative kind:kind
+                                canWriteIt:YES writeCategory:nil exportable:YES];
+    }
+
+    if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                  @"未知 paths.token kind：%@", kind);
+    return nil;
+}
+
+
+- (BOOL)writeGameToken:(NSString *)token
+                  data:(NSString *)data
+              encoding:(NSString *)encoding
+                 error:(NSError **)error {
+    A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+    if (entry == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"无效的文件 token");
+        return NO;
+    }
+    if (!entry.canWrite || entry.writeCategory.length == 0) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"该 token 不是游戏写入 token");
+        return NO;
+    }
+    NSString *permission = [@"files.game.write." stringByAppendingString:entry.writeCategory];
+    if (![self.grantedPermissions containsObject:permission]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"缺少 %@", permission);
+        return NO;
+    }
+    if (![encoding isEqualToString:@"utf8"] && ![encoding isEqualToString:@"base64"]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"编码只支持 utf8 / base64");
+        return NO;
+    }
+    NSData *bytes = nil;
+    if ([encoding isEqualToString:@"base64"]) {
+        bytes = [[NSData alloc] initWithBase64EncodedString:data ?: @""
+                                                     options:0];
+        if (bytes == nil) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"base64 数据不合法");
+            return NO;
+        }
+    } else {
+        bytes = [data ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+        if (bytes == nil) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"不是 UTF-8 字符串");
+            return NO;
+        }
+    }
+    unsigned long long limit = [entry.writeCategory isEqualToString:@"config"]
+        ? kA2PluginJSGameConfigWriteMaxBytes : kA2PluginJSGameContentWriteMaxBytes;
+    if (bytes.length > limit) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                      @"写入 %lu 字节，超过上限 %llu 字节",
+                                      (unsigned long)bytes.length, limit);
+        return NO;
+    }
+    NSString *path = [self pathForTokenEntry:entry error:error];
+    if (path == nil) return NO;
+    BOOL isDir = NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && isDir) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"写入目标是目录：%@", entry.relative);
+        return NO;
+    }
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    [[NSFileManager defaultManager] createDirectoryAtPath:parent
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    // 写入前再做一次符号链接复核（父目录可能在 token 创建后才被换成链接）。
+    NSString *resolvedRoot = [entry.rootPath stringByResolvingSymlinksInPath];
+    NSString *resolvedParent = [parent stringByResolvingSymlinksInPath];
+    if (!A2PluginPathStartsWith(resolvedParent, resolvedRoot)) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"写入路径发生符号链接逃逸");
+        return NO;
+    }
+    NSError *writeError = nil;
+    if (![bytes writeToFile:path options:NSDataWritingAtomic error:&writeError]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                                      @"写游戏文件失败：%@",
+                                      writeError.localizedDescription ?: @"未知原因");
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)exportToken:(NSString *)token
+       suggestedName:(NSString *)suggestedName
+                mime:(NSString *)mime
+               error:(NSError **)error {
+    NSString *path = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
+    if (path == nil) return NO;
+    if (![self.grantedPermissions containsObject:@"files.export"]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"缺少 files.export");
+        return NO;
+    }
+    NSDictionary<NSFileAttributeKey, id> *attributes =
+        [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+    if (attributes == nil || [attributes[NSFileType] isEqual:NSFileTypeDirectory]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"只能导出普通文件");
+        return NO;
+    }
+    unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
+    if (size > kA2PluginJSExportMaxBytes) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                      @"导出文件超过 512 MB");
+        return NO;
+    }
+    A2PluginJSExportSink sink = self.exportSink;
+    if (sink == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                      @"当前宿主没有提供系统分享面板");
+        return NO;
+    }
+    NSString *name = suggestedName.length > 0
+        ? suggestedName.lastPathComponent : path.lastPathComponent;
+    if (!A2PluginSafeRelativePath(name) || name.length == 0) name = @"export.bin";
+    sink(path, name, mime ?: @"application/octet-stream");
+    return YES;
+}
+
 
 - (NSDictionary *)metadataForPath:(NSString *)path
                             token:(NSString *)token
@@ -2297,19 +2810,27 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
 }
 
 - (nullable NSArray *)listToken:(NSString *)token error:(NSError **)error {
-    NSString *path = [self pathForToken:token readOnly:NULL error:error];
-    if (path == nil) return nil;
+    A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+    NSString *path = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
+    if (path == nil || entry == nil) return nil;
     NSFileManager *manager = NSFileManager.defaultManager;
     BOOL isDirectory = NO;
     if (![manager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
         return @[];
     }
-    NSString *prefix = [token hasSuffix:@"/"] ? token : [token stringByAppendingString:@"/"];
     NSArray<NSString *> *names = [manager contentsOfDirectoryAtPath:path error:NULL] ?: @[];
     NSMutableArray *result = [NSMutableArray arrayWithCapacity:names.count];
     for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
         NSString *childPath = [path stringByAppendingPathComponent:name];
-        NSString *childToken = [prefix stringByAppendingString:name];
+        NSString *childRelative = entry.relative.length > 0
+            ? [entry.relative stringByAppendingPathComponent:name] : name;
+        if (!A2PluginSafeRelativePath(childRelative)) continue;
+        NSString *childToken = [self registerTokenWithRoot:entry.rootPath
+                                                  relative:childRelative
+                                                      kind:entry.kind
+                                                canWriteIt:entry.canWrite
+                                               writeCategory:entry.writeCategory
+                                                 exportable:entry.exportable];
         NSDictionary *meta = [self metadataForPath:childPath token:childToken relative:name];
         if (meta) [result addObject:meta];
     }
@@ -2317,19 +2838,23 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
 }
 
 - (nullable NSDictionary *)statToken:(NSString *)token error:(NSError **)error {
-    NSString *relative = nil;
-    NSString *path = [self pathForToken:token readOnly:NULL error:error];
+    NSString *path = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
     if (path == nil) return nil;
-    NSString *root = [self rootPathForToken:token readOnly:NULL relative:&relative];
-    (void)root;
-    return [self metadataForPath:path token:token relative:relative];
+    A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+    return [self metadataForPath:path token:token relative:entry.relative.lastPathComponent ?: @""];
 }
 
 - (nullable NSString *)readToken:(NSString *)token
                         encoding:(NSString *)encoding
                            error:(NSError **)error {
-    BOOL readOnly = NO;
-    NSString *path = [self pathForToken:token readOnly:&readOnly error:error];
+    if (![encoding isEqualToString:@"utf8"] && ![encoding isEqualToString:@"base64"]) {
+        if (error) {
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"编码只支持 utf8 / base64");
+        }
+        return nil;
+    }
+    NSString *path = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
     if (path == nil) return nil;
     NSDictionary<NSFileAttributeKey, id> *attributes =
         [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
@@ -2341,7 +2866,7 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
         return nil;
     }
     unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
-    if (size > 8ULL * 1024ULL * 1024ULL) {
+    if (size > kA2PluginJSFileReadMaxBytes) {
         if (error) {
             *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
                                @"文件 %llu 字节，超过单次读取 8 MB", size);
@@ -2371,16 +2896,16 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
 }
 
 - (BOOL)removeToken:(NSString *)token error:(NSError **)error {
-    BOOL readOnly = NO;
-    NSString *path = [self pathForToken:token readOnly:&readOnly error:error];
-    if (path == nil) return NO;
-    if (readOnly) {
+    A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+    if (entry == nil) {
         if (error) {
-            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
-                               @"plugin:asset 是只读的");
+            *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                               @"无效的文件 token");
         }
         return NO;
     }
+    NSString *path = [self pathForToken:token requireRead:NO requireWrite:YES error:error];
+    if (path == nil) return NO;
     NSError *removeError = nil;
     if (![[NSFileManager defaultManager] removeItemAtPath:path error:&removeError]) {
         if (error) {
@@ -2391,6 +2916,326 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
         return NO;
     }
     return YES;
+}
+
+#pragma mark - P4 archive
+
+static void A2PluginZipAppendU16(NSMutableData *data, uint16_t value) {
+    uint8_t bytes[2] = {(uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF)};
+    [data appendBytes:bytes length:2];
+}
+
+static void A2PluginZipAppendU32(NSMutableData *data, uint32_t value) {
+    uint8_t bytes[4] = {(uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF),
+                        (uint8_t)((value >> 16) & 0xFF), (uint8_t)((value >> 24) & 0xFF)};
+    [data appendBytes:bytes length:4];
+}
+
+/// 只写 stored zip（不加密、不 zip64、不多卷）；名称必须是安全相对路径。
+static NSData *A2PluginBuildStoredZip(NSArray<NSDictionary *> *entries,
+                                      NSError **error) {
+    NSMutableData *out = [NSMutableData data];
+    NSMutableData *central = [NSMutableData data];
+    NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *entry in entries) {
+        NSString *name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : @"";
+        NSData *payload = [entry[@"data"] isKindOfClass:NSData.class] ? entry[@"data"] : [NSData data];
+        if (!A2PluginSafeRelativePath(name) || name.length == 0 ||
+            [name hasSuffix:@"/"] || [seen containsObject:name]) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"归档条目名不合法或重复：%@", name);
+            return nil;
+        }
+        [seen addObject:name];
+        if (payload.length > kA2PluginJSArchiveEntryMaxBytes) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                          @"归档条目超过 32 MB：%@", name);
+            return nil;
+        }
+        NSData *nameData = [name dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t crc = (uint32_t)crc32(0, payload.bytes, (uInt)payload.length);
+        uint32_t offset = (uint32_t)out.length;
+        [offsets addObject:@(offset)];
+
+        A2PluginZipAppendU32(out, 0x04034b50);
+        A2PluginZipAppendU16(out, 20);
+        A2PluginZipAppendU16(out, 0x0800);   // UTF-8
+        A2PluginZipAppendU16(out, 0);        // stored
+        A2PluginZipAppendU16(out, 0);
+        A2PluginZipAppendU16(out, 0);
+        A2PluginZipAppendU32(out, crc);
+        A2PluginZipAppendU32(out, (uint32_t)payload.length);
+        A2PluginZipAppendU32(out, (uint32_t)payload.length);
+        A2PluginZipAppendU16(out, (uint16_t)nameData.length);
+        A2PluginZipAppendU16(out, 0);
+        [out appendData:nameData];
+        [out appendData:payload];
+    }
+    uint32_t centralOffset = (uint32_t)out.length;
+    for (NSUInteger i = 0; i < entries.count; i++) {
+        NSDictionary *entry = entries[i];
+        NSString *name = entry[@"name"];
+        NSData *payload = entry[@"data"];
+        NSData *nameData = [name dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t crc = (uint32_t)crc32(0, payload.bytes, (uInt)payload.length);
+        A2PluginZipAppendU32(central, 0x02014b50);
+        A2PluginZipAppendU16(central, (3u << 8) | 20u);
+        A2PluginZipAppendU16(central, 20);
+        A2PluginZipAppendU16(central, 0x0800);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU32(central, crc);
+        A2PluginZipAppendU32(central, (uint32_t)payload.length);
+        A2PluginZipAppendU32(central, (uint32_t)payload.length);
+        A2PluginZipAppendU16(central, (uint16_t)nameData.length);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU16(central, 0);
+        A2PluginZipAppendU32(central, 0);
+        A2PluginZipAppendU32(central, offsets[i].unsignedIntValue);
+        [central appendData:nameData];
+    }
+    [out appendData:central];
+    A2PluginZipAppendU32(out, 0x06054b50);
+    A2PluginZipAppendU16(out, 0);
+    A2PluginZipAppendU16(out, 0);
+    A2PluginZipAppendU16(out, (uint16_t)entries.count);
+    A2PluginZipAppendU16(out, (uint16_t)entries.count);
+    A2PluginZipAppendU32(out, (uint32_t)central.length);
+    A2PluginZipAppendU32(out, centralOffset);
+    A2PluginZipAppendU16(out, 0);
+    return out;
+}
+
+- (nullable NSArray *)archiveListToken:(NSString *)token error:(NSError **)error {
+    NSString *path = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
+    if (path == nil) return nil;
+    A2ZipReader *reader = [[A2ZipReader alloc] initWithPath:path];
+    if (reader == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"不是可读的 zip：%@", path.lastPathComponent);
+        return nil;
+    }
+    if (reader.hasUnsupportedFeatures) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                      @"不支持 zip64 / 加密 / 多卷归档");
+        return nil;
+    }
+    NSMutableArray *result = [NSMutableArray array];
+    for (A2ZipEntryInfo *info in reader.entryInfos) {
+        [result addObject:@{
+            @"name": info.name ?: @"",
+            @"size": @(info.uncompressedSize),
+            @"compressedSize": @(info.compressedSize),
+            @"isDir": @(info.isDirectory),
+        }];
+    }
+    return result;
+}
+
+- (BOOL)archiveExtractToken:(NSString *)token
+                  entryName:(NSString *)entryName
+                  destToken:(NSString *)destToken
+                  overwrite:(BOOL)overwrite
+                      error:(NSError **)error {
+    if (!A2PluginSafeRelativePath(entryName) || entryName.length == 0) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"归档条目名不合法");
+        return NO;
+    }
+    NSString *sourcePath = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
+    if (sourcePath == nil) return NO;
+    A2ZipReader *reader = [[A2ZipReader alloc] initWithPath:sourcePath];
+    if (reader == nil || reader.hasUnsupportedFeatures) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                      @"不支持 zip64 / 加密 / 多卷归档");
+        return NO;
+    }
+    A2ZipEntryInfo *target = nil;
+    for (A2ZipEntryInfo *info in reader.entryInfos) {
+        if ([info.name isEqualToString:entryName]) { target = info; break; }
+    }
+    if (target == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"归档里没有条目：%@", entryName);
+        return NO;
+    }
+    if (target.isSymbolicLink || !A2PluginSafeRelativePath(target.name)) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"归档条目是符号链接或路径不合法");
+        return NO;
+    }
+    A2PluginPathToken *destEntry = [self tokenEntryForHandle:destToken];
+    if (destEntry == nil || !destEntry.canWrite) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"目标 token 没有写权限");
+        return NO;
+    }
+    NSString *destRoot = [self pathForToken:destToken requireRead:NO requireWrite:YES error:error];
+    if (destRoot == nil) return NO;
+    BOOL destIsDir = NO;
+    BOOL destExists = [[NSFileManager defaultManager] fileExistsAtPath:destRoot
+                                                           isDirectory:&destIsDir];
+    if (!destExists) {
+        destIsDir = destEntry.relative.length == 0 ||
+                    [destEntry.kind isEqualToString:@"gameDir"] ||
+                    [destEntry.kind isEqualToString:@"instanceDir"];
+    }
+    NSString *finalPath = destIsDir
+        ? A2PluginArchiveEntryPath(destRoot, entryName) : destRoot;
+    finalPath = finalPath.stringByStandardizingPath;
+    if (!A2PluginPathStartsWith(finalPath, destRoot.stringByStandardizingPath)) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"归档条目跑出了目标目录");
+        return NO;
+    }
+    if (target.isDirectory) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:finalPath
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        return YES;
+    }
+    if ([[NSFileManager defaultManager] fileExistsAtPath:finalPath] && !overwrite) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"目标已存在，且没有 overwrite");
+        return NO;
+    }
+    unsigned long long limit = [destEntry.writeCategory isEqualToString:@"config"]
+        ? kA2PluginJSGameConfigWriteMaxBytes
+        : ([destEntry.writeCategory isEqualToString:@"content"]
+            ? kA2PluginJSGameContentWriteMaxBytes : kA2PluginJSArchiveEntryMaxBytes);
+    NSData *payload = [reader dataForEntry:target.name maxBytes:limit];
+    if (payload == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_IO",
+                                      @"解压条目失败或超过目标上限：%@", target.name);
+        return NO;
+    }
+    NSString *parent = finalPath.stringByDeletingLastPathComponent;
+    [[NSFileManager defaultManager] createDirectoryAtPath:parent
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *resolvedRoot = [destEntry.rootPath stringByResolvingSymlinksInPath];
+    NSString *resolvedParent = [parent stringByResolvingSymlinksInPath];
+    if (!A2PluginPathStartsWith(resolvedParent, resolvedRoot)) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"解压目标发生符号链接逃逸");
+        return NO;
+    }
+    NSError *writeError = nil;
+    if (![payload writeToFile:finalPath options:NSDataWritingAtomic error:&writeError]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_IO",
+                                      @"解压写盘失败：%@",
+                                      writeError.localizedDescription ?: @"未知原因");
+        return NO;
+    }
+    return YES;
+}
+
+- (nullable NSString *)archiveCreateWithArguments:(NSDictionary *)arguments
+                                            error:(NSError **)error {
+    NSString *format = [arguments[@"format"] isKindOfClass:NSString.class]
+        ? arguments[@"format"] : @"";
+    if (![format isEqualToString:@"zip"] && ![format isEqualToString:@"mrpack"]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"archive.create 只支持 zip / mrpack");
+        return nil;
+    }
+    NSArray *inputEntries = [arguments[@"entries"] isKindOfClass:NSArray.class]
+        ? arguments[@"entries"] : nil;
+    if (inputEntries == nil || inputEntries.count > kA2PluginJSArchiveMaxEntries) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"archive.create 的 entries 不合法");
+        return nil;
+    }
+    NSMutableArray<NSDictionary *> *zipEntries = [NSMutableArray array];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    unsigned long long total = 0;
+    for (NSDictionary *item in inputEntries) {
+        if (![item isKindOfClass:NSDictionary.class]) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"entries 条目必须是对象");
+            return nil;
+        }
+        NSString *name = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : @"";
+        NSString *token = [item[@"token"] isKindOfClass:NSString.class] ? item[@"token"] : @"";
+        if (!A2PluginSafeRelativePath(name) || name.length == 0 ||
+            [name hasSuffix:@"/"] || [names containsObject:name]) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                          @"archive.create 条目名不合法或重复：%@", name);
+            return nil;
+        }
+        NSString *path = [self pathForToken:token requireRead:YES requireWrite:NO error:error];
+        if (path == nil) return nil;
+        NSDictionary<NSFileAttributeKey, id> *attrs =
+            [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+        if (attrs == nil || [attrs[NSFileType] isEqual:NSFileTypeDirectory]) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"archive.create 只能打包普通文件：%@", name);
+            return nil;
+        }
+        unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+        total += size;
+        if (size > kA2PluginJSArchiveEntryMaxBytes ||
+            total > kA2PluginJSArchiveTotalMaxBytes) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                          @"archive.create 超过大小上限");
+            return nil;
+        }
+        NSData *payload = [NSData dataWithContentsOfFile:path];
+        if (payload == nil) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_IO",
+                                          @"读不到归档条目：%@", name);
+            return nil;
+        }
+        [names addObject:name];
+        [zipEntries addObject:@{ @"name": name, @"data": payload }];
+    }
+
+    if ([format isEqualToString:@"mrpack"]) {
+        id manifest = arguments[@"manifest"];
+        if (![manifest isKindOfClass:NSDictionary.class]) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"mrpack 需要 manifest 对象");
+            return nil;
+        }
+        if ([names containsObject:@"modrinth.index.json"]) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"entries 不能覆盖 modrinth.index.json");
+            return nil;
+        }
+        NSError *jsonError = nil;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:manifest
+                                                       options:NSJSONWritingSortedKeys
+                                                         error:&jsonError];
+        if (json == nil) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"manifest 不是有效 JSON：%@",
+                                          jsonError.localizedDescription ?: @"未知原因");
+            return nil;
+        }
+        [zipEntries insertObject:@{ @"name": @"modrinth.index.json", @"data": json }
+                         atIndex:0];
+    }
+
+    NSData *zip = A2PluginBuildStoredZip(zipEntries, error);
+    if (zip == nil) return nil;
+    NSString *archiveRoot = [[self pluginTemporaryDirectory]
+                             stringByAppendingPathComponent:@"archives"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:archiveRoot
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *filename = [NSString stringWithFormat:@"%@.%@", NSUUID.UUID.UUIDString.lowercaseString,
+                          [format isEqualToString:@"mrpack"] ? @"mrpack" : @"zip"];
+    NSString *path = [archiveRoot stringByAppendingPathComponent:filename];
+    NSError *writeError = nil;
+    if (![zip writeToFile:path options:NSDataWritingAtomic error:&writeError]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_IO",
+                                      @"归档写盘失败：%@",
+                                      writeError.localizedDescription ?: @"未知原因");
+        return nil;
+    }
+    return [self registerTokenWithRoot:archiveRoot relative:filename kind:@"archive"
+                            canWriteIt:NO writeCategory:nil exportable:YES];
 }
 
 #pragma mark - 卸载
@@ -2412,6 +3257,8 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
     self.isBooted = NO;
     self.pluginDefinition = nil;
     self.context = nil;
+    [self.fileTokens removeAllObjects];
+    [self.basePathTokens removeAllObjects];
     [self logLine:[NSString stringWithFormat:@"已卸载 %@", self.pluginId]];
 }
 

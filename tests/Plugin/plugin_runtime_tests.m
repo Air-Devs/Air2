@@ -14,6 +14,7 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <zlib.h>
 
 #import "A2PluginJSRuntime.h"
 #import "A2PluginJSRuntimeManager.h"
@@ -38,6 +39,13 @@ static void eqInt(NSInteger got, NSInteger want, NSString *what) {
                      what, (long)got, (long)want]);
 }
 
+static void eqStr(NSString *got, NSString *want, NSString *what) {
+    NSString *g = got ?: @"(nil)";
+    NSString *w = want ?: @"(nil)";
+    ok([g isEqualToString:w],
+       [NSString stringWithFormat:@"%@（得到 %@，期望 %@）", what, g, w]);
+}
+
 static NSString *ErrorCode(NSError *error) {
     return error.userInfo[A2PluginErrorCodeKey] ?: @"(无码)";
 }
@@ -52,6 +60,122 @@ static NSString *TempDirectory(void) {
                                                attributes:nil
                                                     error:NULL];
     return directory;
+}
+
+#pragma mark - P4 测试夹具（game dir / 原始 zip）
+
+static void A2TestAppendU16(NSMutableData *out, uint16_t value) {
+    uint8_t bytes[2] = {(uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF)};
+    [out appendBytes:bytes length:2];
+}
+
+static void A2TestAppendU32(NSMutableData *out, uint32_t value) {
+    uint8_t bytes[4] = {(uint8_t)(value & 0xFF), (uint8_t)((value >> 8) & 0xFF),
+                        (uint8_t)((value >> 16) & 0xFF), (uint8_t)((value >> 24) & 0xFF)};
+    [out appendBytes:bytes length:4];
+}
+
+@interface A2TestZipEntry : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong) NSData *payload;
+@property (nonatomic, assign) uint16_t flags;
+@property (nonatomic, assign) uint32_t externalAttributes;
+@end
+
+@implementation A2TestZipEntry
+@end
+
+static NSData *A2TestBuildZip(NSArray<A2TestZipEntry *> *entries) {
+    NSMutableData *out = [NSMutableData data];
+    NSMutableData *central = [NSMutableData data];
+    NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
+    for (A2TestZipEntry *entry in entries) {
+        NSData *name = [entry.name dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t offset = (uint32_t)out.length;
+        [offsets addObject:@(offset)];
+        uint32_t crc = (uint32_t)crc32(0, entry.payload.bytes, (uInt)entry.payload.length);
+
+        A2TestAppendU32(out, 0x04034b50);
+        A2TestAppendU16(out, 20);
+        A2TestAppendU16(out, entry.flags | 0x0800);
+        A2TestAppendU16(out, 0);                     // stored
+        A2TestAppendU16(out, 0);
+        A2TestAppendU16(out, 0);
+        A2TestAppendU32(out, crc);
+        A2TestAppendU32(out, (uint32_t)entry.payload.length);
+        A2TestAppendU32(out, (uint32_t)entry.payload.length);
+        A2TestAppendU16(out, (uint16_t)name.length);
+        A2TestAppendU16(out, 0);
+        [out appendData:name];
+        [out appendData:entry.payload];
+    }
+
+    uint32_t centralOffset = (uint32_t)out.length;
+    for (NSUInteger i = 0; i < entries.count; i++) {
+        A2TestZipEntry *entry = entries[i];
+        NSData *name = [entry.name dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t crc = (uint32_t)crc32(0, entry.payload.bytes, (uInt)entry.payload.length);
+        A2TestAppendU32(central, 0x02014b50);
+        A2TestAppendU16(central, (3u << 8) | 20u);   // Unix
+        A2TestAppendU16(central, 20);
+        A2TestAppendU16(central, entry.flags | 0x0800);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU32(central, crc);
+        A2TestAppendU32(central, (uint32_t)entry.payload.length);
+        A2TestAppendU32(central, (uint32_t)entry.payload.length);
+        A2TestAppendU16(central, (uint16_t)name.length);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU16(central, 0);
+        A2TestAppendU32(central, entry.externalAttributes);
+        A2TestAppendU32(central, offsets[i].unsignedIntValue);
+        [central appendData:name];
+    }
+    [out appendData:central];
+    A2TestAppendU32(out, 0x06054b50);
+    A2TestAppendU16(out, 0);
+    A2TestAppendU16(out, 0);
+    A2TestAppendU16(out, (uint16_t)entries.count);
+    A2TestAppendU16(out, (uint16_t)entries.count);
+    A2TestAppendU32(out, (uint32_t)central.length);
+    A2TestAppendU32(out, centralOffset);
+    A2TestAppendU16(out, 0);
+    return out;
+}
+
+static A2TestZipEntry *A2TestZipEntryMake(NSString *name, NSString *text) {
+    A2TestZipEntry *entry = [A2TestZipEntry new];
+    entry.name = name;
+    entry.payload = [text dataUsingEncoding:NSUTF8StringEncoding];
+    return entry;
+}
+
+static NSString *A2TestMakeGameDirectory(void) {
+    NSString *root = TempDirectory();
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:[root stringByAppendingPathComponent:@"config"]
+  withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtPath:[root stringByAppendingPathComponent:@"mods"]
+  withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtPath:[root stringByAppendingPathComponent:@"logs"]
+  withIntermediateDirectories:YES attributes:nil error:NULL];
+    [fm createDirectoryAtPath:[root stringByAppendingPathComponent:@"libraries"]
+  withIntermediateDirectories:YES attributes:nil error:NULL];
+    [@"fov:70\n" writeToFile:[root stringByAppendingPathComponent:@"options.txt"]
+                 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@"key=value\n" writeToFile:[root stringByAppendingPathComponent:@"config/test.cfg"]
+                   atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@"jar" writeToFile:[root stringByAppendingPathComponent:@"mods/a.jar"]
+            atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [@"secret" writeToFile:[root stringByAppendingPathComponent:@"libraries/hidden.jar"]
+               atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    [fm createSymbolicLinkAtPath:[root stringByAppendingPathComponent:@"link"]
+             withDestinationPath:@"/etc"
+                          error:NULL];
+    return root;
 }
 
 static A2PluginManifest *ParseManifest(NSDictionary *dictionary, NSError **error) {
@@ -1000,6 +1124,308 @@ static void testBaseSurfaces(void) {
        @"files.list(pluginData) 能看到刚写下的 storage.json");
 }
 
+#pragma mark - ⑧ P4 paths / files / archive
+
+static void testPathCapabilityInjection(void) {
+    printf("\n--- air2.paths 能力注入 / game token ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *game = A2TestMakeGameDirectory();
+    NSMutableData *big = [NSMutableData dataWithLength:8 * 1024 * 1024 + 1];
+    [big writeToFile:[game stringByAppendingPathComponent:@"config/big.bin"] atomically:YES];
+    NSString *instance = TempDirectory();
+    [@"instance" writeToFile:[instance stringByAppendingPathComponent:@"instance.marker"]
+                 atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+    NSString *script =
+        @"definePlugin({\n"
+        @"  render: function () {\n"
+        @"    var out = {\n"
+        @"      gameRead: typeof air2.paths.gameRead,\n"
+        @"      gameConfig: typeof air2.paths.gameConfig,\n"
+        @"      gameContent: typeof air2.paths.gameContent,\n"
+        @"      gameDir: typeof air2.paths.gameDir,\n"
+        @"      instanceDir: typeof air2.paths.instanceDir,\n"
+        @"      writeGame: typeof air2.files.writeGame,\n"
+        @"      exportFile: typeof air2.files.export,\n"
+        @"      archive: typeof air2.archive,\n"
+        @"      pluginDataType: typeof air2.paths.pluginData,\n"
+        @"      baseToken: String(air2.paths.pluginData),\n"
+        @"      baseList: air2.files.list(air2.paths.pluginData).length\n"
+        @"    };\n"
+        @"    try { air2.files.read('tok:forged'); } catch (e) { out.forged = e.code; }\n"
+        @"    return JSON.stringify(out);\n"
+        @"  }\n"
+        @"});\n";
+    A2PluginJSRuntime *none = MakeRuntime(script, @[], [NSSet set], nil, NULL);
+    none.gameDirectory = game;
+    NSError *error = nil;
+    ok(LoadRuntime(none, &error), @"无权限插件载入");
+    NSDictionary *json = RenderJSON(none, &error);
+    ok(json != nil, @"无权限 shape 返回 JSON");
+    eqStr(json[@"gameRead"], @"undefined", @"无 files.game.read ⇒ gameRead 不存在");
+    eqStr(json[@"gameConfig"], @"undefined", @"无 config 写 ⇒ gameConfig 不存在");
+    eqStr(json[@"gameContent"], @"undefined", @"无 content 写 ⇒ gameContent 不存在");
+    eqStr(json[@"gameDir"], @"undefined", @"无游戏权限 ⇒ gameDir 不存在");
+    eqStr(json[@"instanceDir"], @"undefined", @"无游戏权限 ⇒ instanceDir 不存在");
+    eqStr(json[@"writeGame"], @"undefined", @"无写权限 ⇒ files.writeGame 不存在");
+    eqStr(json[@"exportFile"], @"undefined", @"无 files.export ⇒ files.export 不存在");
+    eqStr(json[@"archive"], @"object", @"air2.archive 始终存在");
+    eqStr(json[@"pluginDataType"], @"function", @"pluginData 可调用，也兼容旧 token 用法");
+    ok([json[@"baseToken"] hasPrefix:@"tok:"], @"pluginData token 是不透明 tok:");
+    ok([json[@"baseToken"] rangeOfString:game].location == NSNotFound,
+       @"token 不含游戏绝对路径");
+    eqInt([json[@"baseList"] integerValue], 0, @"pluginData 基础 token 可 list");
+    eqStr(json[@"forged"], @"E_INVALID_ARG", @"伪造 token 被拒（不跨插件/不猜）");
+
+    NSString *readScript =
+        @"definePlugin({\n"
+        @"  render: function () {\n"
+        @"    var out = {\n"
+        @"      gameRead: typeof air2.paths.gameRead,\n"
+        @"      gameConfig: typeof air2.paths.gameConfig,\n"
+        @"      gameContent: typeof air2.paths.gameContent,\n"
+        @"      writeGame: typeof air2.files.writeGame,\n"
+        @"      text: air2.files.read(air2.paths.gameRead('options.txt')),\n"
+        @"      b64: air2.files.read(air2.paths.gameRead('options.txt'), { encoding: 'base64' }),\n"
+        @"      list: air2.files.list(air2.paths.gameRead('config')).length,\n"
+        @"      stat: air2.files.stat(air2.paths.gameRead('mods/a.jar')).size,\n"
+        @"      dirList: air2.files.list(air2.paths.gameDir()).length,\n"
+        @"      instanceList: air2.files.list(air2.paths.instanceDir('inst1')).length\n"
+        @"    };\n"
+        @"    try { air2.paths.gameRead('../evil'); } catch (e) { out.escape = e.code; }\n"
+        @"    try { air2.files.read(air2.paths.gameRead('link/passwd')); } catch (e) { out.symlink = e.code; }\n"
+        @"    try { air2.files.read(air2.paths.gameRead('libraries/hidden.jar')); } catch (e) { out.library = e.code; }\n"
+        @"    try { air2.files.read(air2.paths.gameRead('options.txt'), { encoding: 'hex' }); } catch (e) { out.encoding = e.code; }\n"
+        @"    try { air2.files.read(air2.paths.gameRead('config/big.bin')); } catch (e) { out.big = e.code; }\n"
+        @"    try { air2.files.remove(air2.paths.gameRead('options.txt')); } catch (e) { out.remove = e.code; }\n"
+        @"    return JSON.stringify(out);\n"
+        @"  }\n"
+        @"});\n";
+    A2PluginJSRuntime *reader = MakeRuntime(readScript, @[@"files.game.read"],
+                                            [NSSet setWithObject:@"files.game.read"], nil, NULL);
+    reader.gameDirectory = game;
+    reader.instanceDirectoryResolver = ^NSString *(NSString *instanceId) {
+        return [instanceId isEqualToString:@"inst1"] ? instance : nil;
+    };
+    ok(LoadRuntime(reader, &error), @"只读游戏插件载入");
+    json = RenderJSON(reader, &error);
+    ok(json != nil, @"只读游戏 shape 返回 JSON");
+    eqStr(json[@"gameRead"], @"function", @"有 files.game.read ⇒ gameRead 存在");
+    eqStr(json[@"writeGame"], @"undefined", @"只读 ⇒ writeGame 仍不存在");
+    eqStr(json[@"gameConfig"], @"undefined", @"只读 ⇒ gameConfig 不存在");
+    eqStr(json[@"gameContent"], @"undefined", @"只读 ⇒ gameContent 不存在");
+    ok([json[@"text"] isEqualToString:@"fov:70\n"], @"gameRead 读 options.txt（utf8）");
+    ok([json[@"b64"] length] > 0, @"gameRead 支持 base64");
+    eqInt([json[@"list"] integerValue], 2, @"gameRead(config) 可列目录（test.cfg + big.bin）");
+    eqInt([json[@"stat"] integerValue], 3, @"gameRead(mods/a.jar) 可 stat");
+    ok([json[@"dirList"] integerValue] >= 4, @"gameDir 根 token 可列目录");
+    eqInt([json[@"instanceList"] integerValue], 1, @"instanceDir token 可列实例目录");
+    eqStr(json[@"escape"], @"E_FORBIDDEN_ARG", @"gameRead('..') ⇒ E_FORBIDDEN_ARG");
+    eqStr(json[@"symlink"], @"E_FORBIDDEN_ARG", @"符号链接逃逸 ⇒ E_FORBIDDEN_ARG");
+    eqStr(json[@"library"], @"E_FORBIDDEN_ARG", @"libraries/ 不在 read token 白名单");
+    eqStr(json[@"encoding"], @"E_INVALID_ARG", @"只认 utf8 / base64");
+    eqStr(json[@"big"], @"E_BUDGET", @"单次读取超过 8 MB ⇒ E_BUDGET");
+    eqStr(json[@"remove"], @"E_FORBIDDEN_ARG", @"游戏只读 token 不能 remove");
+}
+
+static void testCrossPluginTokenAndWrite(void) {
+    printf("\n--- 跨插件 token / 写权限分离 ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *game = A2TestMakeGameDirectory();
+
+    NSString *tokenScript =
+        @"definePlugin({ render: function () {\n"
+        @"  var t = air2.paths.pluginData('secret.txt');\n"
+        @"  return JSON.stringify({ token: String(t), type: typeof t });\n"
+        @"}});\n";
+    NSString *rootA = nil;
+    A2PluginJSRuntime *a = MakeRuntime(tokenScript, @[], [NSSet set], nil, &rootA);
+    [[NSFileManager defaultManager] createDirectoryAtPath:
+        [rootA stringByAppendingPathComponent:@"data"]
+                            withIntermediateDirectories:YES attributes:nil error:NULL];
+    [@"from-a" writeToFile:[[rootA stringByAppendingPathComponent:@"data"]
+                             stringByAppendingPathComponent:@"secret.txt"]
+                atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    NSError *error = nil;
+    ok(LoadRuntime(a, &error), @"插件 A 载入");
+    NSDictionary *aJSON = RenderJSON(a, &error);
+    NSString *foreignToken = aJSON[@"token"];
+    ok([foreignToken hasPrefix:@"tok:"], @"插件 A 生成 token");
+
+    NSString *readForeign =
+        [NSString stringWithFormat:
+         @"definePlugin({ render: function () {\n"
+         @"  var out = {};\n"
+         @"  try { out.value = air2.files.read('%@'); } catch (e) { out.code = e.code; }\n"
+         @"  return JSON.stringify(out);\n"
+         @"}});\n", foreignToken];
+    A2PluginJSRuntime *b = MakeRuntime(readForeign, @[], [NSSet set], nil, NULL);
+    ok(LoadRuntime(b, &error), @"插件 B 载入");
+    NSDictionary *bJSON = RenderJSON(b, &error);
+    eqStr(bJSON[@"code"], @"E_INVALID_ARG", @"跨插件 token 在 B 中无效");
+
+    NSString *configScript =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = { writeGame: typeof air2.files.writeGame,\n"
+        @"              gameConfig: typeof air2.paths.gameConfig,\n"
+        @"              gameContent: typeof air2.paths.gameContent };\n"
+        @"  var t = air2.paths.gameConfig('config/plugin.cfg');\n"
+        @"  air2.files.writeGame(t, 'written', { encoding: 'utf8' });\n"
+        @"  try { air2.files.writeGame(air2.paths.gameConfig('mods/a.jar'), 'x'); }\n"
+        @"  catch (e) { out.badConfig = e.code; }\n"
+        @"  try { air2.files.writeGame(air2.paths.pluginData('x.txt'), 'x'); }\n"
+        @"  catch (e) { out.pluginWrite = e.code; }\n"
+        @"  try { air2.files.writeGame(air2.paths.gameConfig('config/huge.cfg'),\n"
+        @"        new Array(4 * 1024 * 1024 + 2).join('a')); }\n"
+        @"  catch (e) { out.huge = e.code; }\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    A2PluginJSRuntime *cfg = MakeRuntime(configScript, @[@"files.game.write.config"],
+                                         [NSSet setWithObject:@"files.game.write.config"],
+                                         nil, NULL);
+    cfg.gameDirectory = game;
+    ok(LoadRuntime(cfg, &error), @"config 写插件载入");
+    NSDictionary *cfgJSON = RenderJSON(cfg, &error);
+    eqStr(cfgJSON[@"writeGame"], @"function", @"config 写 ⇒ writeGame 存在");
+    eqStr(cfgJSON[@"gameConfig"], @"function", @"config 写 ⇒ gameConfig 存在");
+    eqStr(cfgJSON[@"gameContent"], @"undefined", @"config 写 ⇒ gameContent 不存在");
+    eqStr([NSString stringWithContentsOfFile:
+           [game stringByAppendingPathComponent:@"config/plugin.cfg"]
+                                  encoding:NSUTF8StringEncoding error:NULL],
+          @"written", @"writeGame 写配置落盘");
+    eqStr(cfgJSON[@"badConfig"], @"E_FORBIDDEN_ARG", @"config token 不能写 mods/*.jar");
+    eqStr(cfgJSON[@"pluginWrite"], @"E_FORBIDDEN_ARG", @"writeGame 不接受插件自有 token");
+    eqStr(cfgJSON[@"huge"], @"E_BUDGET", @"config 单次写 4 MB 上限");
+
+    NSString *contentScript =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = { writeGame: typeof air2.files.writeGame,\n"
+        @"              gameConfig: typeof air2.paths.gameConfig,\n"
+        @"              gameContent: typeof air2.paths.gameContent };\n"
+        @"  air2.files.writeGame(air2.paths.gameContent('mods/new.jar'), 'amFy', { encoding: 'base64' });\n"
+        @"  try { air2.paths.gameContent('libraries/x.jar'); }\n"
+        @"  catch (e) { out.library = e.code; }\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    A2PluginJSRuntime *content = MakeRuntime(contentScript, @[@"files.game.write.content"],
+                                             [NSSet setWithObject:@"files.game.write.content"],
+                                             nil, NULL);
+    content.gameDirectory = game;
+    ok(LoadRuntime(content, &error), @"content 写插件载入");
+    NSDictionary *contentJSON = RenderJSON(content, &error);
+    eqStr(contentJSON[@"writeGame"], @"function", @"content 写 ⇒ writeGame 存在");
+    eqStr(contentJSON[@"gameContent"], @"function", @"content 写 ⇒ gameContent 存在");
+    eqStr(contentJSON[@"gameConfig"], @"undefined", @"content 写 ⇒ gameConfig 不存在");
+    eqStr([NSString stringWithContentsOfFile:
+           [game stringByAppendingPathComponent:@"mods/new.jar"]
+                                  encoding:NSUTF8StringEncoding error:NULL],
+          @"jar", @"content base64 写入落盘");
+    eqStr(contentJSON[@"library"], @"E_FORBIDDEN_ARG", @"content token 不能碰 libraries/");
+}
+
+static void testExportAndArchive(void) {
+    printf("\n--- export / archive zip / mrpack ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *root = nil;
+    NSString *script =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = { archive: typeof air2.archive, exportFile: typeof air2.files.export,\n"
+        @"              exportPath: typeof air2.paths.export };\n"
+        @"  var a = air2.paths.pluginData('a.txt');\n"
+        @"  var zip = air2.archive.create({ format: 'zip', entries: [{ token: a, name: 'a.txt' }] });\n"
+        @"  out.list = air2.archive.list(zip).map(function (e) { return e.name; });\n"
+        @"  air2.archive.extract(zip, 'a.txt', air2.paths.pluginData('out.txt'));\n"
+        @"  out.content = air2.files.read(air2.paths.pluginData('out.txt'));\n"
+        @"  try { air2.archive.extract(zip, 'a.txt', air2.paths.pluginData('out.txt')); }\n"
+        @"  catch (e) { out.overwrite = e.code; }\n"
+        @"  var mp = air2.archive.create({ format: 'mrpack', manifest: { name: 'Test', files: [] }, entries: [] });\n"
+        @"  air2.archive.extract(mp, 'modrinth.index.json', air2.paths.pluginData('index.json'));\n"
+        @"  out.index = air2.files.read(air2.paths.pluginData('index.json'));\n"
+        @"  try { air2.archive.create({ format: 'zip', entries: [{ token: a, name: '../evil' }] }); }\n"
+        @"  catch (e) { out.escape = e.code; }\n"
+        @"  try { air2.archive.create({ format: 'rar', entries: [] }); }\n"
+        @"  catch (e) { out.format = e.code; }\n"
+        @"  air2.files.export(zip, { suggestedName: 'pack.zip', mime: 'application/zip', path: '/tmp/evil' });\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    A2PluginJSRuntime *runtime = MakeRuntime(script, @[@"files.export"],
+                                             [NSSet setWithObject:@"files.export"], nil, &root);
+    [[NSFileManager defaultManager] createDirectoryAtPath:
+        [root stringByAppendingPathComponent:@"data"]
+                            withIntermediateDirectories:YES attributes:nil error:NULL];
+    [@"A" writeToFile:[[root stringByAppendingPathComponent:@"data"]
+                       stringByAppendingPathComponent:@"a.txt"]
+           atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    __block NSString *exportPath = nil;
+    __block NSString *exportName = nil;
+    __block NSString *exportMime = nil;
+    runtime.exportSink = ^(NSString *filePath, NSString *suggestedName, NSString *mimeType) {
+        exportPath = [filePath copy];
+        exportName = [suggestedName copy];
+        exportMime = [mimeType copy];
+    };
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"export/archive 插件载入");
+    NSDictionary *json = RenderJSON(runtime, &error);
+    ok(json != nil, @"export/archive 返回 JSON");
+    eqStr(json[@"archive"], @"object", @"archive 基础对象存在");
+    eqStr(json[@"exportFile"], @"function", @"files.export 有权限时存在");
+    eqStr(json[@"exportPath"], @"function", @"paths.export 有权限时存在");
+    ok([json[@"list"] containsObject:@"a.txt"], @"archive.list 列出条目");
+    eqStr(json[@"content"], @"A", @"archive.extract 解出内容");
+    ok(json[@"overwrite"] != nil, @"重复解压不 overwrite 时报错");
+    ok([json[@"index"] containsString:@"\"name\""], @"mrpack 写入 modrinth.index.json");
+    eqStr(json[@"escape"], @"E_FORBIDDEN_ARG", @"archive.create 拒绝 ../ 条目名");
+    eqStr(json[@"format"], @"E_INVALID_ARG", @"archive.create 拒绝未知 format");
+    ok(exportPath.length > 0, @"files.export 调用宿主出口");
+    eqStr(exportName, @"pack.zip", @"export 传 suggestedName");
+    eqStr(exportMime, @"application/zip", @"export 传 mime");
+    ok(![exportPath isEqualToString:@"/tmp/evil"], @"export 忽略插件指定的 path");
+
+    // 原始恶意 zip：路径逃逸 / 符号链接 / 加密
+    NSString *evilRoot = nil;
+    NSString *evilScript =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = {};\n"
+        @"  var z = air2.paths.pluginData('evil.zip');\n"
+        @"  try { air2.archive.list(z); } catch (e) { out.list = e.code; }\n"
+        @"  try { air2.archive.extract(z, '../evil.txt', air2.paths.pluginData('x')); }\n"
+        @"  catch (e) { out.escape = e.code; }\n"
+        @"  try { air2.archive.extract(z, 'link', air2.paths.pluginData('y')); }\n"
+        @"  catch (e) { out.link = e.code; }\n"
+        @"  try { air2.archive.list(air2.paths.pluginData('enc.zip')); }\n"
+        @"  catch (e) { out.encrypted = e.code; }\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    A2PluginJSRuntime *evil = MakeRuntime(evilScript, @[], [NSSet set], nil, &evilRoot);
+    NSString *evilData = [evilRoot stringByAppendingPathComponent:@"data"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:evilData
+                            withIntermediateDirectories:YES attributes:nil error:NULL];
+    A2TestZipEntry *traversal = A2TestZipEntryMake(@"../evil.txt", @"bad");
+    A2TestZipEntry *link = A2TestZipEntryMake(@"link", @"/etc/passwd");
+    link.externalAttributes = (0120777u << 16);
+    [A2TestBuildZip(@[traversal, link]) writeToFile:
+        [evilData stringByAppendingPathComponent:@"evil.zip"] atomically:YES];
+    A2TestZipEntry *encrypted = A2TestZipEntryMake(@"secret.txt", @"x");
+    encrypted.flags = 0x0001;   // encrypted
+    [A2TestBuildZip(@[encrypted]) writeToFile:
+        [evilData stringByAppendingPathComponent:@"enc.zip"] atomically:YES];
+    ok(LoadRuntime(evil, &error), @"恶意 zip 插件载入");
+    NSDictionary *evilJSON = RenderJSON(evil, &error);
+    eqStr(evilJSON[@"escape"], @"E_FORBIDDEN_ARG", @"archive.extract 拒绝 ../ 条目");
+    eqStr(evilJSON[@"link"], @"E_FORBIDDEN_ARG", @"archive.extract 拒绝符号链接条目");
+    eqStr(evilJSON[@"encrypted"], @"E_NOT_SUPPORTED", @"archive.list 拒绝加密 zip");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -1020,6 +1446,9 @@ int main(void) {
         testSettingsProvider();
         testManagerPhaseB();
         testBaseSurfaces();
+        testPathCapabilityInjection();
+        testCrossPluginTokenAndWrite();
+        testExportAndArchive();
         printf("\n结果：PASS=%d FAIL=%d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;
     }

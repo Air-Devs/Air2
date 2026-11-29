@@ -109,6 +109,12 @@ FOUNDATION_EXPORT double A2PluginJSCallbackHardTimeoutMS(NSString *callback);
 /// 实现方只需要把它写进宿主日志。
 typedef void (^A2PluginJSLogSink)(NSString *line);
 
+/// P4：`air2.files.export` 的宿主出口。运行时只交出「已通过 token 校验的路径」；
+/// 系统分享面板 / 文件名清洗 / 临时落点由宿主负责，插件**不能**指定落盘路径。
+typedef void (^A2PluginJSExportSink)(NSString *filePath,
+                                    NSString *suggestedName,
+                                    NSString *mimeType);
+
 /// 轻提示出口。在插件队列上同步调用；实现方需要自己切到主线程再碰 UIKit。
 typedef void (^A2PluginJSToastSink)(NSString *message);
 
@@ -170,6 +176,16 @@ typedef id _Nullable (^A2PluginJSSettingsValueProvider)(NSString *pluginId, NSSt
 
 /// `air2.settings.get` 的只读出口；必须在 load 之前设置。未设置时返回 null。
 @property (nonatomic, copy, nullable) A2PluginJSSettingsValueProvider settingsValueProvider;
+
+/// P4：当前版本的「游戏目录」根（宿主注入；测试可设临时目录）。
+/// nil ⇒ game token 构造返回 E_NOT_SUPPORTED，不会退回某个猜测路径。
+@property (nonatomic, copy, nullable) NSString *gameDirectory;
+
+/// P4：实例 id → 实例目录根。nil / 返回 nil ⇒ `air2.paths.instanceDir(id)` 报错。
+@property (nonatomic, copy, nullable) NSString *(^instanceDirectoryResolver)(NSString *instanceId);
+
+/// P4：`air2.files.export` 的宿主出口；nil 时 export 调用报 E_NOT_SUPPORTED。
+@property (nonatomic, copy, nullable) A2PluginJSExportSink exportSink;
 
 /// 建 JSContext、注入 air2.*、执行 entry.js 并校验 definePlugin。
 /// **只能在该实例的 queue 上调用**。失败时上下文被丢弃，不会留下半初始化实例。

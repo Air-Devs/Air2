@@ -147,8 +147,8 @@ TARGETS = [
         "name": "plugin_runtime_tests",
         "test": os.path.join(HERE, "plugin_runtime_tests.m"),
         "sources": [MANIFEST_SRC, JS_RUNTIME_SRC, JS_RUNTIME_MANAGER_SRC,
-                    LAUNCH_FILE_RESOLVER_SRC],
-        "libraries": ["-framework", "JavaScriptCore", "-framework", "Security"],
+                    LAUNCH_FILE_RESOLVER_SRC, ZIP_READER_SRC],
+        "libraries": ["-framework", "JavaScriptCore", "-framework", "Security", "-lz"],
     },
     {
         # P2：贡献点（manifest v2 纯 JSON 声明 + 纯内存注册表）。

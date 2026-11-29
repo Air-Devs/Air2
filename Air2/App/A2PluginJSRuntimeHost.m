@@ -35,6 +35,7 @@
 #import "A2PluginRegistry.h"
 #import "A2PluginSettingsStore.h"
 #import "A2Toast.h"
+#import "A2VersionIsolation.h"
 #import "A2VersionManager.h"
 
 /// 插件 toast 只允许投到当前最上层控制器；没有可见界面时直接丢弃（不补弹窗、不抢焦点）。
@@ -53,6 +54,41 @@ static UIViewController *A2PluginJSTopViewController(void) {
         controller = controller.presentedViewController;
     }
     return controller;
+}
+
+/// P4：`files.export` 的 UI 出口。插件只能交 token；这里把 token 解析后的文件
+/// 复制到宿主临时目录（用 suggestedName 命名），再交给系统分享面板。
+/// 插件无法指定任何落盘路径。
+static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName, NSString *mime) {
+    if (filePath.length == 0) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *top = A2PluginJSTopViewController();
+        if (top == nil) return;
+        NSString *name = suggestedName.lastPathComponent;
+        if (name.length == 0) name = filePath.lastPathComponent ?: @"export.bin";
+        NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                               [NSString stringWithFormat:@"Air2PluginExportShare/%@",
+                                NSUUID.UUID.UUIDString]];
+        [[NSFileManager defaultManager] createDirectoryAtPath:directory
+                                  withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *destination = [directory stringByAppendingPathComponent:name];
+        NSError *copyError = nil;
+        if (![[NSFileManager defaultManager] copyItemAtPath:filePath
+                                                     toPath:destination
+                                                      error:&copyError]) {
+            [A2Log log:@"[A2-PLUGIN-EXPORT] 复制导出文件失败：%@",
+             copyError.localizedDescription ?: @"未知原因"];
+            return;
+        }
+        [A2Log log:@"[A2-PLUGIN-EXPORT] 分享面板：%@（mime=%@）", name, mime ?: @"-"];
+        UIActivityViewController *activity =
+            [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:destination]]
+                                              applicationActivities:nil];
+        activity.popoverPresentationController.sourceView = top.view;
+        activity.popoverPresentationController.sourceRect = CGRectMake(
+            CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
+        [top presentViewController:activity animated:YES completion:nil];
+    });
 }
 
 #pragma mark - 只读元数据
@@ -256,6 +292,15 @@ static UIViewController *A2PluginJSTopViewController(void) {
         };
         manager.settingsValueProvider = ^id(NSString *pluginId, NSString *key) {
             return [[A2PluginContributionHost settingsStore] valueForPluginId:pluginId key:key];
+        };
+        manager.gameDirectory = A2VersionManager.shared.gameDirectory;
+        A2GamePath *gamePath = [A2GamePath pathWithGameHome:A2GamePath.defaultGameHome];
+        manager.instanceDirectoryResolver = ^NSString *(NSString *instanceId) {
+            if (instanceId.length == 0) return nil;
+            return [gamePath versionPath:instanceId];
+        };
+        manager.exportSink = ^(NSString *filePath, NSString *suggestedName, NSString *mime) {
+            A2PluginJSPresentExport(filePath, suggestedName, mime);
         };
     });
     return manager;

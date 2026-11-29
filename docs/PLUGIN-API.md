@@ -241,30 +241,44 @@ air2.settings.get("debug")   // => true / false / null（key 未保存过）
 
 `air2.files` 是基础对象：插件自有 token（`air2.paths.pluginData/pluginCache/pluginAsset/tmp`）
 的 `list/stat/read/remove` 始终可用；下表中标记权限的方法在未授权时**属性不存在**。
+所有 token 都是宿主生成的随机句柄（`tok:…`），不是路径、不能跨插件实例使用；
+伪造 token / 跨插件 token ⇒ `E_INVALID_ARG`，`..` / 绝对路径 / 符号链接逃逸 ⇒
+`E_FORBIDDEN_ARG`。
 
 | 方法 | 权限 | 说明 |
 |---|---|---|
-| `files.list(token)` | token 对应权限 | 列出目录项：`{ name, size, isDir, mtime }`，不含绝对路径 |
-| `files.stat(token)` | token 对应权限 | 单文件元数据 |
+| `files.list(token)` | 读该 token 的权限 | 列出目录项：`{ name, token, size, isDir, mtime }`，不含绝对路径 |
+| `files.stat(token)` | 读该 token 的权限 | 单文件 / 目录元数据 |
 | `files.read(token, { encoding })` | `files.game.read`（游戏 token）/ 无（插件 token） | `encoding` 为 `"utf8"` 或 `"base64"`；单次 ≤ 8 MB |
-| `files.writeGame(token, data, { encoding })` | `files.game.write.config` / `.content` | `data` 为字符串；二进制用 base64 |
-| `files.remove(token)` | 对应写权限 | 删除游戏文件或插件文件；游戏文件删除前进备份区 |
-| `files.export(token, { suggestedName, mime })` | `files.export` | 交给系统分享面板；插件不能指定落盘路径 |
-| `files.copy(fromToken, toToken)` | 两端权限 | 复制；用于整合包解压后落位 |
+| `files.writeGame(token, data, { encoding })` | `files.game.write.config` / `.content` | 只接受 `gameConfig` / `gameContent` token；config ≤ 4 MB，content ≤ 32 MB；`utf8` / `base64`，原子写入 |
+| `files.remove(token)` | 对应写权限 | 删除游戏或插件文件；游戏只读 token / `pluginAsset` ⇒ `E_FORBIDDEN_ARG` |
+| `files.export(token, { suggestedName, mime })` | `files.export` | 交给系统分享面板；只接受可读 token，插件不能指定落盘路径；单次 ≤ 512 MB |
+| `files.copy(fromToken, toToken)` | 两端权限 | P4 本批未开放（保留现有 API 之外的后续项） |
 
 `encoding` 默认 `"utf8"`。二进制内容一律 base64，避免跨 JSCore 边界传 `ArrayBuffer`
 造成「看起来能传、实际类型不稳定」的兼容问题。
 
+游戏写入白名单（与 `PLUGIN-SECURITY.md` 2.2 一致）：
+
+- `gameConfig`：`options.txt`、`servers.dat`、`config/**`、`mods/**/*.toml`
+- `gameContent`：`mods/**`、`resourcepacks/**`、`shaderpacks/**`、`saves/**`、`schematics/**`
+- 读取：`options.txt`、`config/**`、`logs/**`、`mods/**`、`resourcepacks/**`、
+  `shaderpacks/**`、`saves/**`、`schematics/**`；`libraries/**` 永远不可读/写。
+
 ### 4.6 `air2.archive` 的方法
+
+`air2.archive` 对象始终存在（读取仍受 token 的读权限约束）。只支持普通 `stored`
+zip；zip64 / 加密 / 多卷 / 其它压缩算法 ⇒ `E_NOT_SUPPORTED`。
 
 | 方法 | 说明 |
 |---|---|
-| `archive.list(token)` | 列出 zip 条目：`{ name, size, compressedSize, isDir }`；不支持 zip64 / 加密 / 多卷 |
-| `archive.extract(token, entryName, destToken, { overwrite })` | 解压单条到目标 token；路径逃逸 → `E_FORBIDDEN_ARG` |
-| `archive.create({ format, entries, manifest? })` | 创建临时归档，返回 token。`format` 为 `"zip"` / `"mrpack"`；`entries` 为 `[{ token, name }]`；`mrpack` 会自动写入 `modrinth.index.json`（内容由 `manifest` 提供） |
+| `archive.list(token)` | 列出 zip 条目：`{ name, size, compressedSize, isDir }`；token 必须可读 |
+| `archive.extract(token, entryName, destToken, { overwrite })` | 解压单条到目标 token；目标必须可写；`..` / 绝对路径 / 符号链接条目 ⇒ `E_FORBIDDEN_ARG` |
+| `archive.create({ format, entries, manifest? })` | 创建临时归档并返回 token。`format` 为 `"zip"` / `"mrpack"`；`entries` 为 `[{ token, name }]`；`mrpack` 自动写入 `modrinth.index.json`（内容由 `manifest` 提供） |
 
 `archive.create` 只写宿主临时目录，不直接落盘到用户可见位置；要交给用户，必须再走
 `files.export`。这样「生成整合包」和「把整合包交给用户」是两个可审计的动作。
+归档条目名必须是安全相对路径，重复名会被拒；单条 ≤ 32 MB，总量 ≤ 512 MB。
 
 ### 4.7 `air2.crypto` 的方法
 

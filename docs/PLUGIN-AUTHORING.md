@@ -580,6 +580,11 @@ air2.files.export(zip, { suggestedName: "MyPack.zip", mime: "application/zip" })
 - `mrpack` 的 `modrinth.index.json` 由插件提供；宿主只负责打包与导出，不猜你的整合包结构。
 - 导出前宿主会展示文件清单与总大小；单次 ≤ 512 MB。
 - `files.export` 走系统分享面板，插件不能指定任意落盘路径。
+- `air2.paths` 返回的 token 是**宿主生成的随机句柄**：不要写入 registry / 日志 /
+  页面 state，也不要传给另一个插件；跨插件 token 会被拒（`E_INVALID_ARG`）。
+- 文件单次读取 ≤ 8 MB；`writeGame` 的 config ≤ 4 MB、content ≤ 32 MB；
+  `archive` 单条 ≤ 32 MB、总量 ≤ 512 MB。
+- `air2.archive` 只支持普通 stored zip；zip64 / 加密 / 多卷会明确报 `E_NOT_SUPPORTED`。
 
 ---
 
