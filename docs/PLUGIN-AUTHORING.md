@@ -105,6 +105,7 @@ myplugin/
 | `locales` | — | object | BCP-47 → 文件路径 | 键写 `zh_CN`（要用连字符 `zh-Hans`） |
 | `files` | ✅ | array | 见 3.6 | 手工填写漏文件（用第一节脚本生成） |
 | `native` | — | object | P5：`{ "ios": "native/ios/x.dylib" }`；v2 不允许 | 在 v2 包里写 native |
+| `network` | — | object | P4：`{ "domains": ["api.example.com"] }`；只有同时申请 `network.http` 才注入 `air2.net` | 写 `https://…` / 端口 / IP / `localhost` |
 
 ### 3.2 `air2.host`（对宿主的要求）
 

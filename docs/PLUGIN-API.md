@@ -289,6 +289,34 @@ zip；zip64 / 加密 / 多卷 / 其它压缩算法 ⇒ `E_NOT_SUPPORTED`。
 
 `crypto.digest` 读文件 token 时仍受该 token 的读权限约束；没有权限 → token 不存在。
 
+### 4.7.1 `air2.net` 的方法（P4）
+
+`air2.net` 只在**同时**满足以下条件时存在：申请了 `network.http`，且 manifest 声明了
+`network.domains`。没有域名声明 ⇒ 对象不存在（不是运行时拒绝）。
+
+```json
+"network": { "domains": ["api.example.com", "cdn.example.com"] }
+```
+
+域名只收小写 DNS 主机名：不能带 `http://`、端口、路径、通配符；拒绝 IP 字面量 /
+`localhost` / `*.local`。
+
+| 方法 | 说明 |
+|---|---|
+| `net.get(url, { headers?, timeoutMs?, maxBytes?, encoding? })` | GET；返回 `{ status, url, headers, body, encoding }` |
+| `net.post(url, body, { headers?, encoding?, responseEncoding?, timeoutMs?, maxBytes? })` | POST；`body` 为字符串，`encoding` 为 `utf8` / `base64` |
+
+边界（宿主强制）：
+
+- 只允许 `GET` / `POST`；URL 必须是 `http(s)` 绝对地址，host 必须在
+  `network.domains` 内且不能是 IP / 内网地址。
+- 请求头 ≤ 16 个、名 ≤ 64 字符、值 ≤ 1024 字符，禁止换行注入。
+- POST body ≤ 8 MB；响应 ≤ 8 MB（`maxBytes` 只能调小，不能超过 8 MB）。
+- `timeoutMs` 默认 15000，范围 1000～60000。
+- 重定向最多 5 跳，只能落在同域或已声明域名；`https → http` 降级一律拒绝。
+- 响应默认按 `utf8` 返回；二进制请显式 `encoding: "base64"`（或 `responseEncoding`）。
+- 不注入 `fetch` / `XMLHttpRequest` / `WebSocket`；所有出站都必须走 `air2.net`。
+
 ### 4.8 `air2.download` 的方法
 
 | 方法 | 权限 | 说明 |

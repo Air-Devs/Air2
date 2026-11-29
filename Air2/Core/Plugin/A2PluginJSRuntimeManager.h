@@ -79,6 +79,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) NSString *gameDirectory;
 @property (nonatomic, copy, nullable) NSString *(^instanceDirectoryResolver)(NSString *instanceId);
 @property (nonatomic, copy, nullable) A2PluginJSExportSink exportSink;
+@property (nonatomic, copy, nullable) A2PluginJSNetworkRequester networkRequester;
 
 /// 首帧之后调用一次：建上下文、按权限注入 air2.*、投递 onLoad/onBoot。
 /// **不阻塞主线程**：真正的载入在每个插件自己的串行队列上执行。

@@ -115,6 +115,15 @@ typedef void (^A2PluginJSExportSink)(NSString *filePath,
                                     NSString *suggestedName,
                                     NSString *mimeType);
 
+/// P4：出站 HTTP 的唯一出口。运行时先做域名/方法/大小校验，再把请求交给它。
+/// `allowedDomains` 是 manifest 声明的完整域名列表；宿主也必须用它校验重定向目标。
+/// 宿主默认实现用 NSURLSession；单测注入假实现，不碰真实网络。
+typedef void (^A2PluginJSNetworkRequester)(NSURLRequest *request,
+                                           NSArray<NSString *> *allowedDomains,
+                                           void (^completion)(NSData * _Nullable data,
+                                                              NSURLResponse * _Nullable response,
+                                                              NSError * _Nullable error));
+
 /// 轻提示出口。在插件队列上同步调用；实现方需要自己切到主线程再碰 UIKit。
 typedef void (^A2PluginJSToastSink)(NSString *message);
 
@@ -186,6 +195,9 @@ typedef id _Nullable (^A2PluginJSSettingsValueProvider)(NSString *pluginId, NSSt
 
 /// P4：`air2.files.export` 的宿主出口；nil 时 export 调用报 E_NOT_SUPPORTED。
 @property (nonatomic, copy, nullable) A2PluginJSExportSink exportSink;
+
+/// P4：`air2.net` 的宿主传输实现；nil 时网络调用报 E_NOT_SUPPORTED。
+@property (nonatomic, copy, nullable) A2PluginJSNetworkRequester networkRequester;
 
 /// 建 JSContext、注入 air2.*、执行 entry.js 并校验 definePlugin。
 /// **只能在该实例的 queue 上调用**。失败时上下文被丢弃，不会留下半初始化实例。

@@ -59,8 +59,36 @@ static UIViewController *A2PluginJSTopViewController(void) {
 /// P4：`files.export` 的 UI 出口。插件只能交 token；这里把 token 解析后的文件
 /// 复制到宿主临时目录（用 suggestedName 命名），再交给系统分享面板。
 /// 插件无法指定任何落盘路径。
-static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName, NSString *mime) {
-    if (filePath.length == 0) return;
+/// P4：网络重定向守卫。只允许跳到 manifest 声明的域名，最多 5 跳，禁止 https→http。
+@interface A2PluginJSNetworkRedirectGuard : NSObject <NSURLSessionTaskDelegate>
+@property (nonatomic, copy) NSArray<NSString *> *allowedDomains;
+@property (nonatomic, assign) NSUInteger redirectCount;
+@end
+
+@implementation A2PluginJSNetworkRedirectGuard
+
+- (void)URLSession:(NSURLSession *)session
+                      task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+                    newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    (void)session;
+    (void)response;
+    self.redirectCount++;
+    NSString *host = request.URL.host.lowercaseString;
+    BOOL allowed = host.length > 0 && [self.allowedDomains containsObject:host];
+    BOOL downgrade = [task.originalRequest.URL.scheme.lowercaseString isEqualToString:@"https"] &&
+                     [request.URL.scheme.lowercaseString isEqualToString:@"http"];
+    if (!allowed || downgrade || self.redirectCount > 5) {
+        completionHandler(nil);   // 返回原 3xx，不再跟随
+        return;
+    }
+    completionHandler(request);
+}
+
+@end
+
+static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName, NSString *mime) {    if (filePath.length == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *top = A2PluginJSTopViewController();
         if (top == nil) return;
@@ -301,6 +329,29 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
         };
         manager.exportSink = ^(NSString *filePath, NSString *suggestedName, NSString *mime) {
             A2PluginJSPresentExport(filePath, suggestedName, mime);
+        };
+        manager.networkRequester = ^(NSURLRequest *request, NSArray<NSString *> *allowedDomains,
+                                     void (^completion)(NSData *, NSURLResponse *, NSError *)) {
+            NSURLSessionConfiguration *configuration =
+                [NSURLSessionConfiguration ephemeralSessionConfiguration];
+            configuration.timeoutIntervalForRequest =
+                MAX(5.0, MIN(60.0, request.timeoutInterval));
+            configuration.timeoutIntervalForResource = 60.0;
+            configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+            A2PluginJSNetworkRedirectGuard *guard = [A2PluginJSNetworkRedirectGuard new];
+            guard.allowedDomains = allowedDomains ?: @[];
+            NSURLSession *session =
+                [NSURLSession sessionWithConfiguration:configuration
+                                              delegate:guard
+                                         delegateQueue:nil];
+            NSURLSessionDataTask *task =
+                [session dataTaskWithRequest:request
+                           completionHandler:^(NSData *data, NSURLResponse *response,
+                                               NSError *error) {
+                    completion(data, response, error);
+                    [session finishTasksAndInvalidate];
+                }];
+            [task resume];
         };
     });
     return manager;

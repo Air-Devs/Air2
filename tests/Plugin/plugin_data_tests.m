@@ -77,6 +77,7 @@ static NSMutableDictionary *FullManifest(void) {
         @"author": @{@"name": @"示例作者", @"url": @"https://example.com/me"},
         @"homepage": @"https://example.com",
         @"license": @"MIT",
+        @"network": @{@"domains": @[@"api.example.com", @"cdn.example.com"]},
         @"air2": @{@"host": @{@"apiVersion": @1, @"minHostVersion": @"0.1.0"}},
         @"platforms": @[@"ios", @"android"],
         @"permissions": @[@"download.source", @"network.http", @"launch.args"],
@@ -165,6 +166,8 @@ static void testManifestAccepts(void) {
     eqStr(full.authorURL, @"https://example.com/me", @"完整 manifest 的 author.url");
     eqStr(full.homepage, @"https://example.com", @"完整 manifest 的 homepage");
     eqStr(full.license, @"MIT", @"完整 manifest 的 license");
+    eqInt((NSInteger)full.networkDomains.count, 2, @"完整 manifest 解析 network.domains");
+    eqStr(full.networkDomains.firstObject, @"api.example.com", @"network.domains 原样保留");
     eqStr(full.minHostVersion, @"0.1.0", @"完整 manifest 的 air2.host.minHostVersion");
     ok(full.maxHostVersion == nil, @"没声明 maxHostVersion 时为 nil");
     eqStr(full.entry, @"entry.js", @"完整 manifest 的 entry");
@@ -267,6 +270,22 @@ static void testManifestRejects(void) {
     NSMutableDictionary *m4 = MinimalManifest();
     m4[@"permissons"] = @[@"launch.args"];   // 故意拼错
     expectReject(@"未知顶层字段被拒", m4, @"E_FIELD");
+
+    NSMutableDictionary *m4n = MinimalManifest();
+    m4n[@"network"] = @{@"domains": @[@"https://api.example.com"]};
+    expectReject(@"network.domains 带 scheme 被拒", m4n, @"E_FIELD");
+
+    NSMutableDictionary *m4n2 = MinimalManifest();
+    m4n2[@"network"] = @{@"domains": @[@"API.Example.com"]};
+    expectReject(@"network.domains 大写被拒", m4n2, @"E_FIELD");
+
+    NSMutableDictionary *m4n3 = MinimalManifest();
+    m4n3[@"network"] = @{@"domains": @[@"127.0.0.1"]};
+    expectReject(@"network.domains IP 字面量被拒", m4n3, @"E_FIELD");
+
+    NSMutableDictionary *m4n4 = MinimalManifest();
+    m4n4[@"network"] = @{@"hosts": @[@"api.example.com"]};
+    expectReject(@"network 未知字段被拒", m4n4, @"E_FIELD");
 
     // id / version / type
     NSMutableDictionary *m5 = MinimalManifest();

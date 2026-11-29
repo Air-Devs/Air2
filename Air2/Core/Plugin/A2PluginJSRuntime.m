@@ -457,6 +457,26 @@ static NSString *const kA2PluginJSBootstrap =
     "    },\n"
     "    create: function (options) { return invoke('archive.create', options || {}); }\n"
     "  });\n"
+    "  if (caps.network) {\n"
+    "    air2.net = Object.freeze({\n"
+    "      get: function (url, options) {\n"
+    "        return invoke('net.request', { method: 'GET', url: String(url),\n"
+    "          headers: (options && options.headers) ? JSON.stringify(options.headers) : '',\n"
+    "          timeoutMs: (options && options.timeoutMs) || 0,\n"
+    "          maxBytes: (options && options.maxBytes) || 0,\n"
+    "          encoding: (options && options.encoding) || 'utf8' });\n"
+    "      },\n"
+    "      post: function (url, body, options) {\n"
+    "        return invoke('net.request', { method: 'POST', url: String(url),\n"
+    "          body: body == null ? '' : String(body),\n"
+    "          bodyEncoding: (options && options.encoding) || 'utf8',\n"
+    "          headers: (options && options.headers) ? JSON.stringify(options.headers) : '',\n"
+    "          timeoutMs: (options && options.timeoutMs) || 0,\n"
+    "          maxBytes: (options && options.maxBytes) || 0,\n"
+    "          encoding: (options && options.responseEncoding) || 'utf8' });\n"
+    "      }\n"
+    "    });\n"
+    "  }\n"
     "  air2.instance = Object.freeze({\n"
     "    list: function () { return invoke('instance.list', null); },\n"
     "    get: function (id) { return invoke('instance.get', { id: String(id) }); }\n"
@@ -707,6 +727,8 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
                       error:(NSError **)error;
 - (nullable NSString *)archiveCreateWithArguments:(NSDictionary *)arguments
                                             error:(NSError **)error;
+- (nullable NSDictionary *)networkRequestWithArguments:(NSDictionary *)arguments
+                                                 error:(NSError **)error;
 @end
 
 @implementation A2PluginJSRuntime
@@ -1059,6 +1081,9 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
     caps[@"exportFile"] = @(filesExport);
     caps[@"archive"] = @YES;
     caps[@"paths"] = [self basePathTokensDictionary];
+    BOOL networkAllowed = [self.grantedPermissions containsObject:@"network.http"] &&
+                          self.manifest.networkDomains.count > 0;
+    caps[@"network"] = @(networkAllowed);
 
     context[@"__air2Caps"] = caps;
     context[@"__air2Host"] = self.hostInfo;
@@ -2043,6 +2068,9 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
     }
     if ([operation isEqualToString:@"archive.create"]) {
         return [self archiveCreateWithArguments:arguments error:error];
+    }
+    if ([operation isEqualToString:@"net.request"]) {
+        return [self networkRequestWithArguments:arguments error:error];
     }
     if ([operation isEqualToString:@"instance.list"]) {
         return [self.dataProvider a2_instanceList] ?: @[];
@@ -3236,6 +3264,229 @@ static NSData *A2PluginBuildStoredZip(NSArray<NSDictionary *> *entries,
     }
     return [self registerTokenWithRoot:archiveRoot relative:filename kind:@"archive"
                             canWriteIt:NO writeCategory:nil exportable:YES];
+}
+
+#pragma mark - P4 network
+
+static BOOL A2PluginHostLooksPrivate(NSString *host) {
+    NSString *h = host.lowercaseString;
+    if (h.length == 0) return YES;
+    if ([h isEqualToString:@"localhost"] || [h hasSuffix:@".local"]) return YES;
+    if ([h containsString:@":"] || [h hasPrefix:@"["]) return YES;   // IPv6 字面量
+    NSArray<NSString *> *parts = [h componentsSeparatedByString:@"."];
+    if (parts.count == 4) {
+        BOOL numeric = YES;
+        for (NSString *part in parts) {
+            if (part.length == 0 ||
+                [part rangeOfCharacterFromSet:
+                 [NSCharacterSet decimalDigitCharacterSet].invertedSet].location != NSNotFound) {
+                numeric = NO;
+                break;
+            }
+        }
+        if (numeric) return YES;   // 任何 IP 字面量都不允许（域名必须在 manifest 声明）
+    }
+    if ([h hasPrefix:@"10."] || [h hasPrefix:@"127."] ||
+        [h hasPrefix:@"169.254."] || [h hasPrefix:@"192.168."]) return YES;
+    if ([h hasPrefix:@"172."]) {
+        NSArray *p = [h componentsSeparatedByString:@"."];
+        if (p.count >= 2) {
+            NSInteger second = [p[1] integerValue];
+            if (second >= 16 && second <= 31) return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)networkHostAllowed:(NSString *)host {
+    if (host.length == 0 || A2PluginHostLooksPrivate(host)) return NO;
+    NSString *normalized = host.lowercaseString;
+    if ([normalized hasSuffix:@"."]) {
+        normalized = [normalized substringToIndex:normalized.length - 1];
+    }
+    return [self.manifest.networkDomains containsObject:normalized];
+}
+
+- (nullable NSDictionary *)networkRequestWithArguments:(NSDictionary *)arguments
+                                                 error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"network.http"] ||
+        self.manifest.networkDomains.count == 0) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"缺少 network.http 或 manifest 没有声明域名");
+        return nil;
+    }
+    NSString *method = [arguments[@"method"] isKindOfClass:NSString.class]
+        ? [(NSString *)arguments[@"method"] uppercaseString] : @"GET";
+    if (![method isEqualToString:@"GET"] && ![method isEqualToString:@"POST"]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"air2.net 只支持 GET / POST");
+        return nil;
+    }
+    NSString *urlString = [arguments[@"url"] isKindOfClass:NSString.class]
+        ? arguments[@"url"] : @"";
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url == nil || url.host.length == 0 ||
+        !(([url.scheme.lowercaseString isEqualToString:@"https"]) ||
+          ([url.scheme.lowercaseString isEqualToString:@"http"]))) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"url 必须是 http(s) 绝对地址");
+        return nil;
+    }
+    if (![self networkHostAllowed:url.host]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"域名不在 manifest.network.domains：%@", url.host);
+        return nil;
+    }
+
+    NSInteger timeoutMs = [arguments[@"timeoutMs"] respondsToSelector:@selector(integerValue)]
+        ? [arguments[@"timeoutMs"] integerValue] : 15000;
+    if (timeoutMs <= 0) timeoutMs = 15000;
+    timeoutMs = MIN(MAX(timeoutMs, 1000), 60000);
+
+    unsigned long long maxBytes =
+        [arguments[@"maxBytes"] respondsToSelector:@selector(unsignedLongLongValue)]
+        ? [arguments[@"maxBytes"] unsignedLongLongValue] : kA2PluginJSFileReadMaxBytes;
+    if (maxBytes == 0) maxBytes = kA2PluginJSFileReadMaxBytes;
+    maxBytes = MIN(maxBytes, kA2PluginJSFileReadMaxBytes);
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = method;
+    request.timeoutInterval = (NSTimeInterval)timeoutMs / 1000.0;
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+
+    id headersValue = arguments[@"headers"];
+    if ([headersValue isKindOfClass:NSString.class] && [(NSString *)headersValue length] > 0) {
+        NSData *headerData = [(NSString *)headersValue dataUsingEncoding:NSUTF8StringEncoding];
+        id parsed = headerData ? [NSJSONSerialization JSONObjectWithData:headerData
+                                                                 options:0 error:NULL] : nil;
+        headersValue = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
+        if (headersValue == nil) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"headers 不是合法 JSON 对象");
+            return nil;
+        }
+    } else if (![headersValue isKindOfClass:NSDictionary.class]) {
+        headersValue = nil;
+    }
+    if (headersValue != nil) {
+        NSDictionary *headers = (NSDictionary *)headersValue;
+        if (headers.count > 16) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                          @"请求头最多 16 个");
+            return nil;
+        }
+        for (id key in headers) {
+            id value = headers[key];
+            if (![key isKindOfClass:NSString.class] || ![value isKindOfClass:NSString.class]) {
+                if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                              @"headers 的键和值必须是字符串");
+                return nil;
+            }
+            NSString *name = key;
+            NSString *headerValue = value;
+            if (name.length == 0 || name.length > 64 ||
+                headerValue.length > 1024 ||
+                [name rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound ||
+                [headerValue rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+                if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                              @"请求头不合法：%@", name);
+                return nil;
+            }
+            [request setValue:headerValue forHTTPHeaderField:name];
+        }
+    }
+
+    if ([method isEqualToString:@"POST"]) {
+        NSString *body = [arguments[@"body"] isKindOfClass:NSString.class]
+            ? arguments[@"body"] : @"";
+        NSString *bodyEncoding = [arguments[@"bodyEncoding"] isKindOfClass:NSString.class]
+            ? arguments[@"bodyEncoding"] : @"utf8";
+        NSData *bodyData = nil;
+        if ([bodyEncoding isEqualToString:@"base64"]) {
+            bodyData = [[NSData alloc] initWithBase64EncodedString:body options:0];
+            if (bodyData == nil) {
+                if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                              @"POST body 不是合法 base64");
+                return nil;
+            }
+        } else if ([bodyEncoding isEqualToString:@"utf8"]) {
+            bodyData = [body dataUsingEncoding:NSUTF8StringEncoding];
+        } else {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"bodyEncoding 只支持 utf8 / base64");
+            return nil;
+        }
+        if (bodyData.length > kA2PluginJSFileReadMaxBytes) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                          @"POST body 超过 8 MB");
+            return nil;
+        }
+        request.HTTPBody = bodyData;
+    }
+
+    A2PluginJSNetworkRequester requester = self.networkRequester;
+    if (requester == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                      @"当前宿主没有提供网络传输");
+        return nil;
+    }
+
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSData *data = nil;
+    __block NSURLResponse *response = nil;
+    __block NSError *transportError = nil;
+    requester(request, self.manifest.networkDomains,
+              ^(NSData *d, NSURLResponse *r, NSError *e) {
+        data = [d copy];
+        response = r;
+        transportError = e;
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)((timeoutMs + 1000) * NSEC_PER_MSEC)));
+    if (transportError != nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorEntry, @"E_IO",
+                                      @"网络请求失败：%@",
+                                      transportError.localizedDescription ?: @"未知原因");
+        return nil;
+    }
+    if (response == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_TIMEOUT",
+                                      @"网络请求超时");
+        return nil;
+    }
+    if (data.length > maxBytes) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                      @"响应超过 %llu 字节", maxBytes);
+        return nil;
+    }
+    NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class]
+        ? (NSHTTPURLResponse *)response : nil;
+    NSString *encoding = [arguments[@"encoding"] isKindOfClass:NSString.class]
+        ? arguments[@"encoding"] : @"utf8";
+    NSString *body = nil;
+    if ([encoding isEqualToString:@"base64"]) {
+        body = [data base64EncodedStringWithOptions:0] ?: @"";
+    } else if ([encoding isEqualToString:@"utf8"]) {
+        body = [[NSString alloc] initWithData:data ?: [NSData data]
+                                     encoding:NSUTF8StringEncoding];
+        if (body == nil) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"响应不是 UTF-8，请用 base64");
+            return nil;
+        }
+    } else {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"responseEncoding 只支持 utf8 / base64");
+        return nil;
+    }
+    return @{
+        @"status": @(http ? http.statusCode : 0),
+        @"url": response.URL.absoluteString ?: url.absoluteString,
+        @"headers": http.allHeaderFields ?: @{},
+        @"body": body ?: @"",
+        @"encoding": encoding,
+    };
 }
 
 #pragma mark - 卸载

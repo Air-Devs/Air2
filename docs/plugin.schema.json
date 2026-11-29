@@ -413,6 +413,24 @@
       "minLength": 1,
       "maxLength": 64
     },
+    "network": {
+      "description": "P4：出站域名声明。只有同时申请 network.http 才注入 air2.net；域名必须小写、无 scheme/端口/路径，拒绝 IP/localhost。",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "domains": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 253,
+            "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+          }
+        }
+      }
+    },
     "air2": {
       "description": "对宿主的要求（声明）。运行时同名的 air2.host 是宿主给的只读视图，两者不是同一个东西。",
       "type": "object",

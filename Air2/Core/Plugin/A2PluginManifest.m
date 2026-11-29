@@ -40,6 +40,7 @@ static NSSet<NSString *> *A2ManifestTopLevelKeys(void) {
             @"formatVersion", @"id", @"name", @"version", @"type", @"description",
             @"author", @"homepage", @"license", @"air2", @"platforms", @"permissions",
             @"depends", @"entry", @"ui", @"contributes", @"locales", @"files", @"native",
+            @"network",
         ]];
     });
     return set;
@@ -222,6 +223,47 @@ static BOOL A2IsString(id value) {
 
 static BOOL A2IsDictionary(id value) {
     return [value isKindOfClass:NSDictionary.class];
+}
+
+/// P4：manifest 声明的出站域名只收「小写 DNS 主机名」：
+/// 不含 scheme / 端口 / 路径 / 通配符，且拒绝 localhost / *.local / 纯 IP。
+static BOOL A2IsValidNetworkDomain(NSString *domain) {
+    if (![domain isKindOfClass:NSString.class]) return NO;
+    if (domain.length < 3 || domain.length > 253) return NO;
+    if (![domain isEqualToString:domain.lowercaseString]) return NO;
+    if ([domain hasPrefix:@"http://"] || [domain hasPrefix:@"https://"] ||
+        [domain hasPrefix:@"."] || [domain hasSuffix:@"."] ||
+        [domain containsString:@"/"] || [domain containsString:@":"] ||
+        [domain containsString:@"\\"] || [domain containsString:@"*"] ||
+        [domain containsString:@" "]) {
+        return NO;
+    }
+    if ([domain isEqualToString:@"localhost"] || [domain hasSuffix:@".local"]) return NO;
+    NSArray<NSString *> *labels = [domain componentsSeparatedByString:@"."];
+    if (labels.count < 2) return NO;
+    for (NSString *label in labels) {
+        if (label.length == 0 || label.length > 63) return NO;
+        if ([label hasPrefix:@"-"] || [label hasSuffix:@"-"]) return NO;
+        NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+                                   @"abcdefghijklmnopqrstuvwxyz0123456789-"];
+        if ([label rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) {
+            return NO;
+        }
+    }
+    NSString *last = labels.lastObject;
+    NSCharacterSet *digits = [NSCharacterSet decimalDigitCharacterSet];
+    if ([last rangeOfCharacterFromSet:digits.invertedSet].location == NSNotFound) return NO;
+    if (labels.count == 4) {
+        BOOL allNumeric = YES;
+        for (NSString *label in labels) {
+            if ([label rangeOfCharacterFromSet:digits.invertedSet].location != NSNotFound) {
+                allNumeric = NO;
+                break;
+            }
+        }
+        if (allNumeric) return NO;
+    }
+    return YES;
 }
 
 static BOOL A2IsArray(id value) {
@@ -568,6 +610,7 @@ static BOOL A2AllKeysAllowed(NSDictionary *dict, NSSet<NSString *> *allowed, NSS
 @property (nonatomic, copy, nullable) NSString *authorURL;
 @property (nonatomic, copy, nullable) NSString *homepage;
 @property (nonatomic, copy, nullable) NSString *license;
+@property (nonatomic, copy) NSArray<NSString *> *networkDomains;
 @property (nonatomic, assign) NSInteger apiVersion;
 @property (nonatomic, copy, nullable) NSString *minHostVersion;
 @property (nonatomic, copy, nullable) NSString *maxHostVersion;
@@ -793,6 +836,47 @@ A2PluginLimits A2PluginDefaultLimits(void) {
             A2Fail(error, A2PluginErrorField, @"homepage",
                    @"homepage 必须是以 http:// 或 https:// 开头、最长 256 字符的地址");
             return nil;
+        }
+    }
+
+    NSArray<NSString *> *networkDomains = @[];
+    if (dictionary[@"network"]) {
+        id networkValue = dictionary[@"network"];
+        if (!A2IsDictionary(networkValue)) {
+            A2Fail(error, A2PluginErrorField, @"network", @"network 必须是对象");
+            return nil;
+        }
+        NSDictionary *network = (NSDictionary *)networkValue;
+        NSString *badKey = nil;
+        if (!A2AllKeysAllowed(network, [NSSet setWithArray:@[@"domains"]], &badKey)) {
+            A2Fail(error, A2PluginErrorField, @"network",
+                   @"network 出现未知字段「%@」", badKey);
+            return nil;
+        }
+        id domainsValue = network[@"domains"];
+        if (domainsValue != nil) {
+            if (![domainsValue isKindOfClass:NSArray.class]) {
+                A2Fail(error, A2PluginErrorField, @"network.domains",
+                       @"network.domains 必须是字符串数组");
+                return nil;
+            }
+            NSArray *domains = (NSArray *)domainsValue;
+            if (domains.count > 16) {
+                A2Fail(error, A2PluginErrorField, @"network.domains",
+                       @"network.domains 最多 16 个域名");
+                return nil;
+            }
+            NSMutableArray<NSString *> *parsed = [NSMutableArray array];
+            for (id item in domains) {
+                if (!A2IsValidNetworkDomain(item)) {
+                    A2Fail(error, A2PluginErrorField, @"network.domains",
+                           @"network.domains 里「%@」不是合法的小写域名（不能带 scheme/端口/路径/IP/localhost）",
+                           item);
+                    return nil;
+                }
+                if (![parsed containsObject:item]) [parsed addObject:item];
+            }
+            networkDomains = parsed;
         }
     }
 
@@ -1346,6 +1430,7 @@ A2PluginLimits A2PluginDefaultLimits(void) {
     manifest.authorURL = authorURL;
     manifest.homepage = homepage;
     manifest.license = license;
+    manifest.networkDomains = networkDomains;
     manifest.apiVersion = apiVersion;
     manifest.minHostVersion = minHostVersion;
     manifest.maxHostVersion = maxHostVersion;

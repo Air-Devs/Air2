@@ -322,6 +322,10 @@ typedef NS_ENUM(NSInteger, A2PluginType) {
 /// SPDX 标识或 `FreeText:<文本>`。
 @property (nonatomic, copy, readonly, nullable) NSString *license;
 
+/// P4：`network.domains` 声明的出站域名（小写、无 scheme/端口/路径）。
+/// 为空 ⇒ `air2.net` 不注入（即使申请了 `network.http`）。
+@property (nonatomic, copy, readonly) NSArray<NSString *> *networkDomains;
+
 /// 插件使用的宿主 API 主版本，v1 只允许 1。
 @property (nonatomic, assign, readonly) NSInteger apiVersion;
 

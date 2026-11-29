@@ -255,6 +255,34 @@ static A2PluginJSRuntime *MakeRuntime(NSString *script,
     return runtime;
 }
 
+static A2PluginJSRuntime *MakeNetworkRuntime(NSString *script,
+                                            NSArray<NSString *> *permissions,
+                                            NSArray<NSString *> *domains,
+                                            NSSet<NSString *> *granted,
+                                            NSString **outRoot) {
+    NSString *root = TempDirectory();
+    [script writeToFile:[root stringByAppendingPathComponent:@"entry.js"]
+             atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    NSMutableDictionary *dictionary = BaseManifest();
+    dictionary[@"permissions"] = permissions ?: @[];
+    dictionary[@"network"] = @{ @"domains": domains ?: @[] };
+    A2PluginManifest *manifest = ParseManifest(dictionary, NULL);
+    A2PluginJSRuntime *runtime =
+        [[A2PluginJSRuntime alloc] initWithPluginId:@"top.example.runtime"
+                                      pluginVersion:@"1.0.0"
+                                      rootDirectory:root
+                                           manifest:manifest
+                                 grantedPermissions:granted ?: [NSSet set]
+                                           hostInfo:@{@"apiVersion": @1, @"hostVersion": @"0.1.0",
+                                                      @"platform": @"ios", @"osVersion": @"18.0",
+                                                      @"locale": @"zh-Hans-CN",
+                                                      @"nativePluginsSupported": @NO,
+                                                      @"uiCapabilities": @{}}
+                                       dataProvider:nil];
+    if (outRoot) *outRoot = root;
+    return runtime;
+}
+
 static BOOL LogContains(NSString *needle) {
     @synchronized(gRuntimeLogLines) {
         for (NSString *line in gRuntimeLogLines) {
@@ -1426,6 +1454,91 @@ static void testExportAndArchive(void) {
     eqStr(evilJSON[@"encrypted"], @"E_NOT_SUPPORTED", @"archive.list 拒绝加密 zip");
 }
 
+static void testNetworkSurface(void) {
+    printf("\n--- air2.net / network.http ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *script =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = { net: typeof air2.net, get: typeof air2.net.get, post: typeof air2.net.post };\n"
+        @"  var r = air2.net.get('https://api.example.com/v1/ping',\n"
+        @"      { headers: { 'X-Test': 'yes' } });\n"
+        @"  out.status = r.status; out.body = r.body; out.header = r.headers['X-Reply'];\n"
+        @"  var p = air2.net.post('https://api.example.com/v1/post', 'amFy',\n"
+        @"      { encoding: 'base64', responseEncoding: 'utf8' });\n"
+        @"  out.postBody = p.body;\n"
+        @"  try { air2.net.get('https://evil.example.net/x'); }\n"
+        @"  catch (e) { out.domain = e.code; }\n"
+        @"  try { air2.net.get('http://127.0.0.1/x'); }\n"
+        @"  catch (e) { out.private = e.code; }\n"
+        @"  try { air2.net.get('https://api.example.com/big'); }\n"
+        @"  catch (e) { out.big = e.code; }\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    __block NSURLRequest *lastRequest = nil;
+    __block NSURLRequest *lastPostRequest = nil;
+    __block NSData *lastBody = nil;
+    A2PluginJSRuntime *runtime = MakeNetworkRuntime(
+        script,
+        @[ @"network.http" ],
+        @[ @"api.example.com" ],
+        [NSSet setWithObject:@"network.http"],
+        NULL);
+    runtime.networkRequester = ^(NSURLRequest *request, NSArray<NSString *> *allowedDomains,
+                                 void (^completion)(NSData *, NSURLResponse *, NSError *)) {
+        (void)allowedDomains;
+        lastRequest = [request copy];
+        if ([request.HTTPMethod isEqualToString:@"POST"]) {
+            lastPostRequest = [request copy];
+            lastBody = [request.HTTPBody copy];
+        }
+        NSString *path = request.URL.path ?: @"";
+        NSInteger status = 200;
+        NSData *data = [@"pong" dataUsingEncoding:NSUTF8StringEncoding];
+        if ([path hasSuffix:@"/big"]) {
+            data = [NSMutableData dataWithLength:8 * 1024 * 1024 + 1];
+        }
+        NSHTTPURLResponse *response =
+            [[NSHTTPURLResponse alloc] initWithURL:request.URL
+                                       statusCode:status
+                                      HTTPVersion:@"HTTP/1.1"
+                                     headerFields:@{ @"X-Reply": @"hi" }];
+        completion(data, response, nil);
+    };
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"network 插件载入");
+    NSDictionary *json = RenderJSON(runtime, &error);
+    ok(json != nil, @"network 返回 JSON");
+    eqStr(json[@"net"], @"object", @"有 network.http + domains ⇒ air2.net 存在");
+    eqInt([json[@"status"] integerValue], 200, @"GET 返回状态码");
+    eqStr(json[@"body"], @"pong", @"GET 返回 body");
+    eqStr(json[@"header"], @"hi", @"GET 返回响应头");
+    eqStr(json[@"postBody"], @"pong", @"POST 返回 body");
+    ok([lastPostRequest.HTTPMethod isEqualToString:@"POST"], @"POST 方法落到请求");
+    ok([lastBody isEqualToData:[@"jar" dataUsingEncoding:NSUTF8StringEncoding]],
+       @"POST base64 body 解码正确");
+    eqStr(json[@"domain"], @"E_FORBIDDEN_ARG", @"未声明域名 ⇒ E_FORBIDDEN_ARG");
+    eqStr(json[@"private"], @"E_FORBIDDEN_ARG", @"IP/内网地址 ⇒ E_FORBIDDEN_ARG");
+    eqStr(json[@"big"], @"E_BUDGET", @"响应超过 8 MB ⇒ E_BUDGET");
+
+    NSString *shape =
+        @"definePlugin({ render: function () { return JSON.stringify({\n"
+        @"  net: typeof air2.net, domain: air2.host.platform }); } });\n";
+    A2PluginJSRuntime *noDomains = MakeNetworkRuntime(shape, @[ @"network.http" ], @[],
+                                                      [NSSet setWithObject:@"network.http"], NULL);
+    ok(LoadRuntime(noDomains, &error), @"无 domains 插件载入");
+    NSDictionary *shapeJSON = RenderJSON(noDomains, &error);
+    eqStr(shapeJSON[@"net"], @"undefined", @"申请了 network.http 但未声明域名 ⇒ air2.net 不存在");
+
+    A2PluginJSRuntime *noPermission = MakeNetworkRuntime(shape, @[], @[ @"api.example.com" ],
+                                                         [NSSet set], NULL);
+    ok(LoadRuntime(noPermission, &error), @"无 network.http 插件载入");
+    shapeJSON = RenderJSON(noPermission, &error);
+    eqStr(shapeJSON[@"net"], @"undefined", @"无 network.http ⇒ air2.net 不存在");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -1449,6 +1562,7 @@ int main(void) {
         testPathCapabilityInjection();
         testCrossPluginTokenAndWrite();
         testExportAndArchive();
+        testNetworkSurface();
         printf("\n结果：PASS=%d FAIL=%d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;
     }

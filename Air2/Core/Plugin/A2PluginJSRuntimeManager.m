@@ -141,6 +141,7 @@
         runtime.gameDirectory = self.gameDirectory;
         runtime.instanceDirectoryResolver = self.instanceDirectoryResolver;
         runtime.exportSink = self.exportSink;
+        runtime.networkRequester = self.networkRequester;
         @synchronized(self) {
             self.runtimeMap[descriptor.pluginId] = runtime;
         }
