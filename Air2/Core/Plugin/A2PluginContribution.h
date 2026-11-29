@@ -364,6 +364,16 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 @end
 
+#pragma mark - 贡献点变化通知
+
+/// 贡献点「活性」发生变化：接入 / 撤回 / 启用 / 停用 / 卸载 / 权限授予或撤销。
+/// `object` 是受影响的 pluginId（可能为 nil）。观察者只应重读当前状态，不要缓存通知里的旧值。
+FOUNDATION_EXPORT NSNotificationName const A2PluginContributionsDidChangeNotification;
+
+/// 在主线程投递 `A2PluginContributionsDidChangeNotification`。
+/// 安装器与权限存储共用这一处，避免两处各写一套线程规则。
+FOUNDATION_EXPORT void A2PluginPostContributionsDidChange(NSString * _Nullable pluginId);
+
 #pragma mark - 贡献点注册表（纯内存）
 
 /// 已装插件贡献的纯内存索引。Phase A 建、Phase B 读；**不碰磁盘、不碰 UI**。

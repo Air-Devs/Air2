@@ -23,6 +23,7 @@
 #import "A2PluginPermissionStore.h"
 
 #import "A2Log.h"
+#import "A2PluginContribution.h"
 #import "A2PluginRegistry.h"
 
 NSString *const A2PluginPermissionStoreErrorDomain = @"A2PluginPermissionStoreErrorDomain";
@@ -610,6 +611,13 @@ A2PluginPermissionInfo *_Nullable A2PluginPermissionInfoForId(NSString *permissi
     }
     [self logLine:@"%@ plugin=%@ perm=%@ rev=%ld",
            changed, entry.pluginId, permissionId, (long)entry.grantRevision];
+    // 授权状态是贡献点活性的一部分（version.filter / version.decorate / ui.*）。
+    // 只通知真实权限变更；note-hash 只记取证，不触发重刷。
+    if ([changed isEqualToString:@"grant"] ||
+        [changed isEqualToString:@"grant-critical"] ||
+        [changed isEqualToString:@"revoke"]) {
+        A2PluginPostContributionsDidChange(entry.pluginId);
+    }
     return YES;
 }
 

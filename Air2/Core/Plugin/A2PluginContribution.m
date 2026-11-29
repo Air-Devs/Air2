@@ -74,6 +74,21 @@ NSError *A2PluginContributionErrorMake(A2PluginContributionError code,
     return [NSError errorWithDomain:A2PluginErrorDomain code:code userInfo:userInfo];
 }
 
+NSNotificationName const A2PluginContributionsDidChangeNotification =
+    @"A2PluginContributionsDidChangeNotification";
+
+void A2PluginPostContributionsDidChange(NSString *pluginId) {
+    void (^post)(void) = ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:A2PluginContributionsDidChangeNotification
+                                                          object:pluginId];
+    };
+    if ([NSThread isMainThread]) {
+        post();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), post);
+    }
+}
+
 static BOOL A2CFail(NSError **error, A2PluginContributionError code, NSString *_Nullable field,
                     NSString *format, ...) NS_FORMAT_FUNCTION(4, 5);
 

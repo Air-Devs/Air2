@@ -1288,6 +1288,85 @@ static void testPermissionMilestoneCurrent(void) {
     }
 }
 
+/// 回归：version.filter 不能是「一次性置灰」。A2PluginContributionHost.versionFilters
+/// 最终调用 installer.activeVersionFilters；这里直接覆盖 enabled / 权限 / 通知三条线。
+static void testActiveVersionFiltersFollowPluginState(void) {
+    printf("\n--- version.filter 活性跟随 enabled / 权限 / 通知 ---\n");
+    NSString *plugins = TempDirectory();
+    A2PluginRegistry *registry = nil;
+    A2PluginInstaller *installer = MakeInstaller(plugins, &registry);
+    installer.contributionRegistry = [A2PluginContributionRegistry new];
+
+    NSMutableDictionary *manifest = PluginManifest(@"top.example.filter", @"1.0.0");
+    manifest[@"permissions"] = @[ @"version.filter" ];
+    manifest[@"contributes"] = @{ @"versionFilter": @{
+        @"hidePatterns": @[ @"1.16.5" ],
+        @"grayPatterns": @[ @"26.3" ],
+    } };
+    DeclareFiles(manifest, @{});
+    NSURL *url = WritePackage(Package(manifest, @{}), @"filter.air2plugin");
+
+    NSError *error = nil;
+    A2PluginInstallResult *installed =
+        [installer installPackageAtURL:url source:LocalSource() error:&error];
+    ok(installed != nil, [NSString stringWithFormat:@"version.filter 插件安装成功（%@）",
+                          error.localizedDescription ?: @"无"]);
+    if (!installed) return;
+    eqInt((NSInteger)installer.activeVersionFilters.count, 1,
+          @"启用 + 有 version.filter 权限 ⇒ filter 生效");
+
+    __block NSUInteger changes = 0;
+    id observer = [NSNotificationCenter.defaultCenter
+        addObserverForName:A2PluginContributionsDidChangeNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    changes++;
+                }];
+
+    changes = 0;
+    ok([installer applyEnabled:NO forPluginId:@"top.example.filter" error:&error],
+       @"停用返回成功");
+    eqInt((NSInteger)installer.activeVersionFilters.count, 0,
+          @"停用后 filter 立即为空（不等重启）");
+    eqInt((NSInteger)changes, 1, @"停用发一次贡献点变化通知");
+
+    changes = 0;
+    ok([installer applyEnabled:YES forPluginId:@"top.example.filter" error:&error],
+       @"重新启用返回成功");
+    eqInt((NSInteger)installer.activeVersionFilters.count, 1,
+          @"重新启用后 filter 立即回来");
+    eqInt((NSInteger)changes, 1, @"启用发一次贡献点变化通知");
+
+    A2PluginManifest *installedManifest =
+        [installer installedManifestForPluginId:@"top.example.filter" error:&error];
+    ok(installedManifest != nil, @"读得到已装 manifest");
+    A2PluginPermissionStore *store = [[A2PluginPermissionStore alloc] initWithRegistry:registry];
+
+    changes = 0;
+    ok([store revokePermission:@"version.filter" forPlugin:installedManifest error:&error],
+       @"撤销 version.filter 成功");
+    eqInt((NSInteger)installer.activeVersionFilters.count, 0,
+          @"撤权后 filter 立即为空（set 还在也不返回）");
+    eqInt((NSInteger)changes, 1, @"撤权发一次贡献点变化通知");
+
+    changes = 0;
+    ok([store grantPermission:@"version.filter" forPlugin:installedManifest error:&error],
+       @"恢复 version.filter 成功");
+    eqInt((NSInteger)installer.activeVersionFilters.count, 1,
+          @"恢复权限后 filter 立即回来");
+    eqInt((NSInteger)changes, 1, @"授权发一次贡献点变化通知");
+
+    changes = 0;
+    ok([installer uninstallPluginId:@"top.example.filter" error:&error],
+       @"卸载返回成功");
+    eqInt((NSInteger)installer.activeVersionFilters.count, 0, @"卸载后 filter 为空");
+    eqInt((NSInteger)changes, 1, @"卸载发一次贡献点变化通知");
+
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+}
+
 int main(void) {
     @autoreleasepool {
         testInstallSuccess();
@@ -1300,6 +1379,7 @@ int main(void) {
         testLaunchChainConfirmGate();
         testSourceValidation();
         testPermissionMilestoneCurrent();
+        testActiveVersionFiltersFollowPluginState();
         testHTMLPagePackage();
         testV3StaticPagePackage();
         testUpdateCatalogValidation();

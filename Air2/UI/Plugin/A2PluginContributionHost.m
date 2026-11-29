@@ -172,7 +172,8 @@ static NSSet<NSString *> *A2CUIRenderableComponents(NSString *slot) {
 
 + (NSArray<A2PluginVersionFilter *> *)versionFilters {
     [self assembleIfNeeded];
-    return [gA2PluginContributionRegistry versionFilters] ?: @[];
+    // 不只信启动时 attach 的 set：按当前 registry 再校验 enabled + version.filter 权限。
+    return [gA2PluginInstaller activeVersionFilters] ?: @[];
 }
 
 + (NSArray<A2PluginSlotContribution *> *)entriesForSlot:(NSString *)slot {

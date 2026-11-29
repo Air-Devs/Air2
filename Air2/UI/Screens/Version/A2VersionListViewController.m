@@ -177,6 +177,22 @@
                                            selector:@selector(refreshEmptyStateTheme)
                                                name:A2ThemeDidChangeNotification
                                              object:nil];
+    // 插件启停 / 卸载 / 权限变化后立即重算 hide/pin/gray，不等重启或下次 viewWillAppear。
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handlePluginContributionsDidChange:)
+                                               name:A2PluginContributionsDidChangeNotification
+                                             object:nil];
+}
+
+- (void)handlePluginContributionsDidChange:(NSNotification *)notification {
+    (void)notification;
+    // 即使通知来自主线程也延后一拍：避免在 installer 的 dispatch_once 装配中重入。
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self reloadVersionList];
+    });
 }
 
 /// 主题通知常驻，退出时摘掉（与行组件的 dealloc 摘除同理）。

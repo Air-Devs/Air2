@@ -304,6 +304,7 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
     for (A2PluginRegistryEntry *autoDisabled in self.autoDisabledEntries) {
         if ([contributions removeContributionsForPlugin:autoDisabled.pluginId]) {
             [A2Log criterion:@"[A2-PLUGIN-UI] 启动保护自动停用 %@ ⇒ 贡献点已摘除", autoDisabled.pluginId];
+            A2PluginPostContributionsDidChange(autoDisabled.pluginId);
         }
     }
 

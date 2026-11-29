@@ -135,6 +135,11 @@ typedef BOOL (^A2PluginLaunchChainGate)(A2PluginManifest *manifest,
 /// 磁盘上的唯一事实来源仍是 `A2PluginRegistry`）。
 @property (nonatomic, strong, nullable) A2PluginContributionRegistry *contributionRegistry;
 
+/// 当前**真正生效**的版本过滤。在 `contributionRegistry.versionFilters` 之上，
+/// 再按 package registry 实时校验：插件条目存在、`enabled == YES`、当前仍有
+/// `version.filter` 权限；否则跳过该条。UI 只读，停用 / 撤权后立即返回空。
+- (NSArray<A2PluginVersionFilter *> *)activeVersionFilters;
+
 /// 启动装配（Phase A）：把「已装且**已启用**」的插件的贡献接进 `contributionRegistry`。
 ///
 /// 为什么必须有这一条：注册表是**运行时缓存**，进程重启后是空的；没有它，

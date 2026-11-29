@@ -339,6 +339,21 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
     return self.allowsJSPlugins ? A2PluginHostMilestoneP3a : A2PluginHostMilestoneP2;
 }
 
+- (NSArray<A2PluginVersionFilter *> *)activeVersionFilters {
+    A2PluginContributionRegistry *contributions = self.contributionRegistry;
+    if (!contributions) return @[];
+
+    NSMutableArray<A2PluginVersionFilter *> *result = [NSMutableArray array];
+    for (A2PluginVersionFilter *filter in contributions.versionFilters) {
+        A2PluginRegistryEntry *entry = [self.registry entryForPluginId:filter.pluginId];
+        if (entry == nil || !entry.isEnabled) continue;      // 停用 / 卸载后立即失效
+        // version.filter 是低风险权限，授权状态就在 permissionsGranted（与权限存储同一份 registry）。
+        if (![entry.permissionsGranted containsObject:@"version.filter"]) continue;
+        [result addObject:filter];
+    }
+    return result;
+}
+
 - (BOOL)attachContributionSet:(A2PluginContributionSet *)set error:(NSError **)error {
     A2PluginContributionRegistry *contributions = self.contributionRegistry;
     if (!contributions) {
@@ -362,6 +377,7 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
      (unsigned long)set.slotContributions.count,
      (unsigned long)set.themeTokens.count,
      set.versionDecoration ? @"有" : @"无"];
+    A2PluginPostContributionsDidChange(set.pluginId);
     return YES;
 }
 
@@ -376,6 +392,7 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
         return;
     }
     [self logLine:@"贡献点已移出注册表：%@ 共 %lu 条", pluginId, (unsigned long)count];
+    A2PluginPostContributionsDidChange(pluginId);
 }
 
 - (nullable A2PluginContributionSet *)contributionSetForInstalledPluginId:(NSString *)pluginId
@@ -752,6 +769,8 @@ static BOOL A2RenamePath(NSString *from, NSString *to) {
 
     [fileManager removeItemAtPath:staging error:NULL];
     [self logLine:@"安装完成：%@ %@", manifest.pluginId, manifest.version];
+    // 接入贡献点时 registry 里还没有这一条；落盘后再发一次，版本列表才能立刻读到 filter。
+    A2PluginPostContributionsDidChange(manifest.pluginId);
 
     A2PluginInstallResult *result = [A2PluginInstallResult new];
     result.entry = entry;
