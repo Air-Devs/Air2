@@ -234,6 +234,7 @@ air2.settings.get("debug")   // => true / false / null（key 未保存过）
   `host.setSetting({ key, value })` 写本插件声明过的 `switch.toggle`，该动作受低风险
   `settings.write` 权限门约束（未授权时宿主 toast 拒绝，不改值）。
 - 静态页面也可通过 `binding: "air2.settings.get(<key>)"` 只读显示同一条值；
+  静态 `switch.toggle` 的 `setting` 直接读写该布尔值（需要 `settings.write`，未授权时禁用）；
   另有 `air2.plugin.version` / `air2.currentVersion.name` 两个只读绑定。
 
 ### 4.5 `air2.files` 的方法

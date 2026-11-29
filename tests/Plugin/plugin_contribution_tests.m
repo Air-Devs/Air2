@@ -1194,6 +1194,97 @@ static void testV3MigrationPolicy(void) {
        @"v3 dynamic 不能通过自动迁移获得（明确拒装）");
 }
 
+static NSMutableDictionary *StaticControlsManifest(void) {
+    NSMutableDictionary *manifest = BaseManifest();
+    manifest[@"formatVersion"] = @3;
+    manifest[@"permissions"] = @[ @"ui.contribute", @"settings.write" ];
+    NSMutableDictionary *setting = SlotItem(@"settings.section", @"switch.toggle",
+                                             @"demo.toggle", 0);
+    NSDictionary *root = @{
+        @"component": @"column",
+        @"children": @[
+            @{ @"component": @"grid", @"columns": @2, @"children": @[
+                @{ @"component": @"text.label", @"label": @{ @"text": @"A" } },
+                @{ @"component": @"text.label", @"label": @{ @"text": @"B" } },
+                @{ @"component": @"text.label", @"label": @{ @"text": @"C" } },
+            ] },
+            @{ @"component": @"progress.linear", @"value": @0.5,
+               @"label": @{ @"text": @"进度" } },
+            @{ @"component": @"switch.toggle", @"setting": @"demo.toggle",
+               @"label": @{ @"text": @"演示开关" } },
+        ],
+    };
+    manifest[@"ui"] = [@{
+        @"slots": @[ setting ],
+        @"pages": @[ @{ @"id": @"controls", @"slot": @"home.page",
+                        @"title": @{ @"text": @"控件" }, @"mode": @"static",
+                        @"root": root } ],
+    } mutableCopy];
+    return manifest;
+}
+
+static NSMutableDictionary *MutableStaticControlsManifest(void) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:StaticControlsManifest()
+                                                   options:0 error:nil];
+    return [NSJSONSerialization JSONObjectWithData:data
+                                           options:NSJSONReadingMutableContainers
+                                             error:nil];
+}
+
+static void testV3StaticControls(void) {
+    printf("\n--- v3.4：grid / progress / 静态 switch；text.field / select.menu 边界 ---\n");
+    NSError *error = nil;
+    A2PluginContributionSet *set = ParseWithHost(StaticControlsManifest(), @"0.1.0",
+                                                  A2PluginHostMilestoneP3b, &error);
+    ok(set != nil, [NSString stringWithFormat:@"grid/progress/switch manifest 通过（%@）",
+                    error.localizedDescription ?: @"无错误"]);
+    eqInt((NSInteger)set.pages.count, 1, @"静态控件页面进入贡献集");
+
+    NSMutableDictionary *badColumns = MutableStaticControlsManifest();
+    ((NSMutableDictionary *)((NSDictionary *)badColumns[@"ui"][@"pages"][0])[@"root"])[@"children"][0][@"columns"] = @5;
+    error = nil;
+    ok(ParseWithHost(badColumns, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"grid columns=5 拒装");
+
+    NSMutableDictionary *badProgress = MutableStaticControlsManifest();
+    ((NSMutableDictionary *)((NSDictionary *)badProgress[@"ui"][@"pages"][0])[@"root"])[@"children"][1][@"value"] = @1.5;
+    error = nil;
+    ok(ParseWithHost(badProgress, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"progress value>1 拒装");
+
+    NSMutableDictionary *badSwitchSetting = MutableStaticControlsManifest();
+    ((NSMutableDictionary *)((NSDictionary *)badSwitchSetting[@"ui"][@"pages"][0])[@"root"])[@"children"][2][@"setting"] = @"not.declared";
+    error = nil;
+    ok(ParseWithHost(badSwitchSetting, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"静态 switch 写未声明 setting 拒装");
+    expectError(@"E_FIELD", @"ui.pages[0].root.children[2].setting", error,
+                @"未声明 setting 的字段");
+
+    NSMutableDictionary *switchAction = MutableStaticControlsManifest();
+    ((NSMutableDictionary *)((NSDictionary *)switchAction[@"ui"][@"pages"][0])[@"root"])[@"children"][2][@"action"] = @"host.close";
+    error = nil;
+    ok(ParseWithHost(switchAction, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"静态 switch 不接受 action（不是假控件）");
+
+    NSMutableDictionary *textField = MutableStaticControlsManifest();
+    ((NSMutableDictionary *)((NSDictionary *)textField[@"ui"][@"pages"][0])[@"root"])[@"children"] =
+        @[ @{ @"component": @"text.field", @"label": @{ @"text": @"输入" },
+              @"binding": @"state.x" } ];
+    error = nil;
+    ok(ParseWithHost(textField, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"text.field 静态页明确拒装");
+    expectError(@"E_COMPONENT_UNKNOWN", @"ui.pages[0].root.children[0].component", error,
+                @"text.field 的拒装码");
+
+    NSMutableDictionary *selectMenu = MutableStaticControlsManifest();
+    ((NSMutableDictionary *)((NSDictionary *)selectMenu[@"ui"][@"pages"][0])[@"root"])[@"children"] =
+        @[ @{ @"component": @"select.menu", @"label": @{ @"text": @"选择" },
+              @"options": @[] } ];
+    error = nil;
+    ok(ParseWithHost(selectMenu, @"0.1.0", A2PluginHostMilestoneP3b, &error) == nil,
+       @"select.menu 静态页明确拒装");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -1214,6 +1305,7 @@ int main(void) {
         testV3NavigationActionsAndBinding();
         testV3ImagesAndStaticList();
         testV3MigrationPolicy();
+        testV3StaticControls();
         printf("\n--- 合计 ---\n");
         printf("PASS=%d FAIL=%d\n", gPass, gFail);
     }

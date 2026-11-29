@@ -16,16 +16,18 @@
 - **安全不冲突**：v3 页面是包内原生 JSON 组件树，由宿主用 UIKit 画；没有远程页面源、
   没有 HTML、没有脚本执行、没有网络。与「只允许内置页面」的边界一致。
 - 已实现：`formatVersion 3` 安装链、`ui.pages` 的 `mode: "static"` + 内联 `root`，
-  容器 `column` / `row` / `card` / `section` / `scroll` / `list.row`，叶子 `text.*` /
-  `button.*` / `badge.status` / `icon.glyph` / `divider` / `spacer` / `image.asset`；
-  静态 `list`（安装期写死的 `items` + `itemTemplate`）；按钮动作 `host.close` /
-  `host.openPage` / `host.toast` / `host.setSetting`。
+  容器 `column` / `row` / `card` / `section` / `scroll` / `grid` / `list.row`，叶子
+  `text.*` / `button.*` / `badge.status` / `icon.glyph` / `divider` / `spacer` /
+  `image.asset` / `progress.linear` / 静态 `switch.toggle`；静态 `list`（安装期写死的
+  `items` + `itemTemplate`）；按钮动作 `host.close` / `host.openPage` / `host.toast` /
+  `host.setSetting`。
 - 页面入口：插件详情页「插件页面（v3）」逐页打开；`home.page` 已接入主页顶栏入口
   （单页直接打开，多页先弹选择；同一个「插件页面」按钮聚合，不按页面数膨胀）。
 - v3.2 只读绑定：`text.*` 可用 `air2.settings.get(key)` / `air2.plugin.version` /
   `air2.currentVersion.name`；v3.3 模板内可用 `item.*`；不执行 JS，也不接受任意表达式。
 - 明确拒装：`mode: "dynamic"`（render 动态树）、`source` 外部页面文件、`ui.overrides`、
-  远程图片 / 任意 URL、动态生成组件树、输入组件。**不静默忽略**，错误信息会说明边界。
+  远程图片 / 任意 URL、动态生成组件树、`text.field` / `select.menu`（静态页没有可变 state，
+  不接假控件）。**不静默忽略**，错误信息会说明边界。
 - 组件树限制在安装期校验：单页 ≤500 节点、深度 ≤12、容器子节点 ≤64（row ≤16、
   list.row ≤8）、静态 list ≤64 项 / 16 KB、itemTemplate ≤50 节点 / 深度 ≤6。
   文本 ≤256 字符、页面 ≤32 个、单插件页面 id 去重。
@@ -177,6 +179,7 @@
 | `card` | 卡片容器 | 宿主画 MD3 surface / elevation；子节点 ≤32 |
 | `section` | 带标题分区 | 必须有 `label`；子节点 ≤32 |
 | `scroll` | 可滚动容器 | 只能有一个子节点；用于长页面 |
+| `grid` | 静态网格 | `columns` 1–4；子节点 ≤24；按行列排布 |
 | `list` | 静态数据列表 | `items` + `itemTemplate`；P3b 只接静态数组（≤64 项 / 16 KB），不接远程 source / 动态树 |
 | `list.row` | 列表行容器 | 子节点 ≤8；`itemTemplate` 内使用；动作仍只允许 `host.*` 白名单 |
 | `grid` | 网格 | `columns` 1–4；子节点等宽 |
@@ -193,39 +196,37 @@
 | `button.primary` | `label` | 主按钮；`action` 为空则禁用 |
 | `button.secondary` | `label` | 次按钮 |
 | `button.text` | `label` | 文字按钮，低优先级 |
-| `switch.toggle` | `label` + `binding` | 开关；切换时发 `onAction(actionId, { value }, state)` |
+| `switch.toggle` | `label` + `setting`（静态页） | 读写本插件 `settings.section` 的布尔开关；需要 `settings.write`；未授权时禁用 |
 | `list.row` | 子节点 | 一行容器；子节点 ≤8；用于 `itemTemplate` |
 | `badge.status` | `label` | 徽标；文字 ≤12 字符 |
 | `icon.glyph` | `icon` | 纯图标，无语义 |
 | `divider` | — | 分隔线 |
 | `spacer` | `value` | 间距；值只允许 8 / 16 / 24 |
-| `progress.linear` | `binding` | 进度 0–1；可选 `label` |
+| `progress.linear` | `value`（静态页） | 固定进度 0–1；可选 `label`；静态页不走 JS state |
 | `image.asset` | `asset` | 包内图片；只允许 `assets/**` 的 png / jpg / jpeg；加载失败显示「图片不可用」占位，不崩 |
-| `text.field` | `label` + `binding` | 单行文本输入；**不允许密码模式** |
-| `select.menu` | `label` + `options` | 下拉选择；当前值走 `binding` |
+| `text.field` | — | **当前静态宿主不接**：需要可变 state / onAction；不要做点了没反应的假输入框 |
+| `select.menu` | — | **当前静态宿主不接**：需要可变 state / onAction |
 
-#### `switch.toggle` / `text.field` / `select.menu` 的交互
+#### 静态 `switch.toggle` 的真实行为
 
-这些组件是**受控组件**：显示值来自 `binding`，用户操作只发动作，不直接改 state。
+静态页没有 JS `state`。本宿主只接**真实可持久化**的开关：`setting` 必须指向本插件
+`settings.section` 里已声明的 `switch.toggle` 键；控件直接读写宿主 `plugin-settings.json`。
 
 ```json
 {
   "component": "switch.toggle",
   "label": { "text": "启用加速" },
-  "binding": "state.accelerate",
-  "action": "toggle_accelerate"
+  "setting": "demo.toggle"
 }
 ```
 
-宿主行为：
+1. 初值来自 `air2.settings.get(setting)`（未保存过 = 关）；
+2. 用户切换 → 宿主写 `settings.section` 的布尔值（需要 `settings.write`）；
+3. 写失败 / 未授权 → 开关回滚并 toast，不做静默假成功；
+4. 开关本身不触发页面 `onAction`（静态页没有 onAction 运行时）。
 
-1. 用户切换 → 立即显示新值（本地乐观更新）；
-2. 调 `onAction(pageId, "toggle_accelerate", { value: true }, state)`；
-3. 插件返回新 state → 宿主重新渲染（dynamic 重新 `render`；static 重新绑定）；
-4. 若插件返回的 state 没变，宿主回滚到旧值并 toast「设置未保存」。
-
-`text.field` 的 `action` 在**提交**（回车 / 失焦）时触发，payload 为 `{ value: "..." }`；
-不做逐字符回调。`select.menu` 在选项变化时触发 `{ value: "..." }`。
+`text.field` / `select.menu` 当前**不接**：静态页没有可变 state，输入类组件需要 JS
+`onAction` 或字符串设置存储；本版不提供假输入框 / 假下拉框。安装期会明确拒装。
 
 ### 3.4 数量与深度
 
@@ -233,7 +234,7 @@
 |---|---|---|
 | 单页节点数 | 500 | 页面错误态（`E_PAGE_LIMIT`） |
 | 树深度 | 12 | 页面错误态 |
-| 单容器子节点 | 64（`row` 16、`list.row` 8） | 页面错误态 |
+| 单容器子节点 | 64（`row` 16、`list.row` 8、`grid` 24） | 页面错误态 |
 | 静态 `list` 项 | 64 项 / 16 KB | 安装期拒装 |
 | `itemTemplate` | 50 节点 / 深度 6 | 安装期拒装 |
 | 页面内节点 id | 同页唯一 | 安装期 `E_CONTRIB_DUPLICATE` |

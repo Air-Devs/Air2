@@ -339,6 +339,7 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 |---|---|---|
 | 静态展示：图标、标题、副标题、徽标、主题色、组件布局 | `ui.slots`（叶子组件）/ `ui.theme` / `pages/*.json` 的静态树 | P2（页面 P3b） |
 | 静态列表与包内图片 | `list`（`items` + `itemTemplate`，安装期写死）/ `image.asset`（`assets/` 内的 png/jpg，需在 `manifest.files`） | P3b / P3c |
+| 静态网格 / 固定进度 / 设置开关 | `grid` / `progress.linear`（固定 `value`）/ `switch.toggle`（`setting` 指向本插件 `settings.section`，需要 `settings.write`） | P3c / v3.4 |
 | 声明式动作：关页面、打开本插件另一个页面、轻提示、写本插件设置 | 页面节点上的 `action`，只能用 `host.*`（`host.close` / `host.openPage` / `host.toast` / `host.setSetting`） | P3b / P3c |
 | 只读数据绑定：本插件设置值、插件版本、当前版本名 | 静态页面 `text.*` 的 `binding`：`air2.settings.get(key)` / `air2.plugin.version` / `air2.currentVersion.name` | P3b / P3c |
 | 静态过滤：按**固定字符串规则**隐藏 / 置顶版本 | `contributes.versionFilter` 的 `hidePatterns` / `pinPatterns`（各 ≤ 32 条字符串模式） | P4 |
@@ -356,6 +357,7 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 | 异步（网络请求、等回调、定时器） | 没有执行环境，JSON 不能持有回调 | `type: js`（P3a） |
 | 状态机（多步流程、记住上次点击、撤销） | 变量在页面里，JSON 没有可变状态 | `type: js`（P3a） |
 | 按数据条件显隐 | `visibleWhen` 读的是 binding，纯 JSON 页面的 binding 恒为空值，条件永远按「不满足」处理 | `type: js`（P3a/P3b） |
+| 输入框 / 下拉选择 | 静态页没有可变 state / onAction；宿主不接 `text.field` / `select.menu`（拒绝假控件） | `type: js` |
 | 读取宿主/游戏数据并显示 | 纯 JSON 没有运行时；只有宿主提供的只读绑定（`air2.settings.get(key)` / 插件版本 / 当前版本名）可用，`state.*` / `item.*` 恒为空 | `type: js` |
 | 读写文件、改启动参数、注入 agent、发网络请求 | 这些是 API 调用，不是声明 | `type: js` + 对应权限（多为 critical） |
 | HTML / 内联脚本 / WebView / 远程图片 | 硬禁，不是权限问题 | 不存在（P5 的 `ui.web` 也只是宿主控制的 WebView） |

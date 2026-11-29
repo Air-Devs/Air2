@@ -190,6 +190,12 @@
         "icon": { "$ref": "#/definitions/iconId" },
         "value": { "type": ["string", "number", "boolean"] },
         "binding": { "$ref": "#/definitions/binding" },
+        "setting": {
+          "description": "仅静态 switch.toggle：本插件 settings.section 里已声明的 switch.toggle 键；控件直接读写该布尔值（需要 settings.write）。",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_.-]*$"
+        },
         "itemKey": {
           "description": "仅 list.itemTemplate 内的 action 使用：当前项的标量字段绑定（item.*）。宿主触发动作时把解析出的标量作为 payload.itemKey 传给 onAction。",
           "type": "string",

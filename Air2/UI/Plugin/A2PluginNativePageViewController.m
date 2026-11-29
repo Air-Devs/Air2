@@ -53,7 +53,7 @@
                   itemContext:(nullable NSDictionary<NSString *, id> *)itemContext;
 - (void)handleActionValue:(id)actionValue;
 - (void)openPageId:(NSString *)pageId;
-- (void)performSetSetting:(NSDictionary<NSString *, id> *)payload;
+- (BOOL)performSetSetting:(NSDictionary<NSString *, id> *)payload;
 - (void)showToast:(NSString *)message;
 - (void)closePage;
 @end
@@ -151,6 +151,90 @@
             if (childView != nil) [stack addArrangedSubview:childView];
         }
         return stack;
+    }
+
+    if ([component isEqualToString:@"grid"]) {
+        NSInteger columns = [node[@"columns"] integerValue];
+        if (columns < 1 || columns > 4) columns = 1;
+        UIStackView *grid = [[UIStackView alloc] initWithFrame:CGRectZero];
+        grid.axis = UILayoutConstraintAxisVertical;
+        grid.spacing = A2SpaceS;
+        NSArray *children = [node[@"children"] isKindOfClass:NSArray.class] ? node[@"children"] : @[];
+        NSMutableArray<UIView *> *views = [NSMutableArray array];
+        for (NSDictionary *child in children) {
+            UIView *childView = [self viewForNode:child itemContext:itemContext];
+            if (childView != nil) [views addObject:childView];
+        }
+        for (NSUInteger index = 0; index < views.count; index += (NSUInteger)columns) {
+            UIStackView *row = [[UIStackView alloc] initWithFrame:CGRectZero];
+            row.axis = UILayoutConstraintAxisHorizontal;
+            row.spacing = A2SpaceS;
+            row.distribution = UIStackViewDistributionFillEqually;
+            row.alignment = UIStackViewAlignmentFill;
+            NSUInteger end = MIN(index + (NSUInteger)columns, views.count);
+            for (NSUInteger i = index; i < end; i++) [row addArrangedSubview:views[i]];
+            [grid addArrangedSubview:row];
+        }
+        return grid;
+    }
+
+    if ([component isEqualToString:@"progress.linear"]) {
+        UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = A2SpaceXS;
+        if (node[@"label"] != nil) {
+            UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+            label.text = [self textForLabel:node[@"label"]];
+            label.font = [A2Typography caption];
+            label.textColor = theme.cOnSurfaceVariant;
+            [stack addArrangedSubview:label];
+        }
+        UIProgressView *progress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        progress.progress = [node[@"value"] floatValue];
+        progress.progressTintColor = theme.cPrimary;
+        [stack addArrangedSubview:progress];
+        return stack;
+    }
+
+    if ([component isEqualToString:@"switch.toggle"]) {
+        NSString *setting = node[@"setting"];
+        UIStackView *row = [[UIStackView alloc] initWithFrame:CGRectZero];
+        row.axis = UILayoutConstraintAxisHorizontal;
+        row.spacing = A2SpaceS;
+        row.alignment = UIStackViewAlignmentCenter;
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+        label.text = [self textForLabel:node[@"label"]];
+        label.font = [A2Typography body];
+        label.textColor = theme.cOnSurface;
+        label.numberOfLines = 0;
+        [row addArrangedSubview:label];
+        UISwitch *toggle = [[UISwitch alloc] initWithFrame:CGRectZero];
+        A2PluginSettingsStore *store = [A2PluginContributionHost settingsStore];
+        toggle.on = [store boolForPluginId:self.page.pluginId key:setting defaultValue:NO];
+        A2PluginRegistryEntry *entry =
+            [[A2PluginContributionHost packageRegistry] entryForPluginId:self.page.pluginId];
+        BOOL canWrite = entry != nil &&
+                        [entry.permissionsGranted containsObject:@"settings.write"];
+        for (A2PluginCriticalGrant *grant in entry.criticalGrants) {
+            if ([grant.permissionId isEqualToString:@"settings.write"]) canWrite = YES;
+        }
+        if (entry == nil || !entry.isEnabled || !canWrite) {
+            toggle.enabled = NO;
+            label.textColor = theme.cOnSurfaceVariant;
+            [A2Log log:@"[A2-PLUGIN-PAGE] 静态 switch 禁用 plugin=%@ setting=%@（需要 settings.write）",
+             self.page.pluginId, setting];
+        } else {
+            __weak typeof(self) weakSelf = self;
+            [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                (void)action;
+                __strong typeof(weakSelf) self = weakSelf;
+                BOOL ok = [self performSetSetting:@{ @"key": setting ?: @"",
+                                                     @"value": @(toggle.isOn) }];
+                if (!ok) toggle.on = !toggle.isOn;
+            }] forControlEvents:UIControlEventValueChanged];
+        }
+        [row addArrangedSubview:toggle];
+        return row;
     }
 
     if ([component isEqualToString:@"column"] ||
@@ -477,19 +561,19 @@
     }
 }
 
-- (void)performSetSetting:(NSDictionary<NSString *, id> *)payload {
+- (BOOL)performSetSetting:(NSDictionary<NSString *, id> *)payload {
     NSString *key = payload[@"key"];
     id value = payload[@"value"];
     if (key.length == 0 || ![value isKindOfClass:NSNumber.class]) {
         [self showToast:@"设置参数不合法"];
-        return;
+        return NO;
     }
 
     A2PluginRegistry *registry = [A2PluginContributionHost packageRegistry];
     A2PluginRegistryEntry *entry = [registry entryForPluginId:self.page.pluginId];
     if (entry == nil || !entry.isEnabled) {
         [self showToast:@"插件未启用，不能写设置"];
-        return;
+        return NO;
     }
     BOOL granted = [entry.permissionsGranted containsObject:@"settings.write"];
     for (A2PluginCriticalGrant *grant in entry.criticalGrants) {
@@ -499,7 +583,7 @@
         [A2Log log:@"[A2-PLUGIN-PAGE] host.setSetting 越权拒绝 plugin=%@ key=%@（需要 settings.write）",
          self.page.pluginId, key];
         [self showToast:@"插件没有写设置权限，已拒绝"];
-        return;
+        return NO;
     }
 
     BOOL declared = NO;
@@ -513,7 +597,7 @@
     }
     if (!declared) {
         [self showToast:@"这个设置项不属于该插件"];
-        return;
+        return NO;
     }
 
     NSError *error = nil;
@@ -525,11 +609,12 @@
         [A2Log log:@"[A2-PLUGIN-PAGE] host.setSetting 写入失败 plugin=%@ key=%@：%@",
          self.page.pluginId, key, error.localizedDescription ?: @"未知原因"];
         [self showToast:@"设置保存失败"];
-        return;
+        return NO;
     }
     [A2Log criterion:@"[A2-PLUGIN-PAGE] host.setSetting 已保存 plugin=%@ key=%@ value=%@",
      self.page.pluginId, key, [value boolValue] ? @"on" : @"off"];
     [self showToast:@"设置已更新"];
+    return YES;
 }
 
 - (void)showToast:(NSString *)message {

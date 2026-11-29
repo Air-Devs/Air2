@@ -461,14 +461,15 @@ static NSInteger A2CCompareDecorations(id a, id b, void *context) {
 @implementation A2PluginPageDescriptor
 @end
 
-/// P3b 最小静态页面允许的容器 / 叶子。与 `PLUGIN-PAGE.md` 3.2 / 3.3 的子集对齐：
-/// 先交付纯展示 + 关闭动作；list / grid / 输入 / 图片 / 绑定 / 动态 render 都未接。
+/// P3b/P3c 静态页面允许的容器 / 叶子。与 `PLUGIN-PAGE.md` 3.2 / 3.3 的子集对齐：
+/// 纯展示 + 静态 list / grid / image / progress / 宿主设置开关；text.field / select.menu /
+/// 动态 render 仍未接（静态页没有可变 state，不提供假控件）。
 static NSSet<NSString *> *A2CPageContainers(void) {
     static NSSet *set = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         set = [NSSet setWithArray:@[ @"column", @"row", @"card", @"section", @"scroll",
-                                     @"list.row" ]];
+                                     @"grid", @"list.row" ]];
     });
     return set;
 }
@@ -480,9 +481,57 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         set = [NSSet setWithArray:@[ @"text.label", @"text.caption", @"text.heading",
                                      @"button.primary", @"button.secondary", @"button.text",
                                      @"badge.status", @"icon.glyph", @"divider", @"spacer",
-                                     @"image.asset" ]];
+                                     @"image.asset", @"progress.linear", @"switch.toggle" ]];
     });
     return set;
+}
+
+/// 每个静态组件允许的字段（安装期严格校验；避免「认识这个键就到处都能写」）。
+static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
+    if ([component isEqualToString:@"column"] || [component isEqualToString:@"row"] ||
+        [component isEqualToString:@"card"] || [component isEqualToString:@"scroll"] ||
+        [component isEqualToString:@"list.row"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"children" ]];
+    }
+    if ([component isEqualToString:@"section"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"children", @"label" ]];
+    }
+    if ([component isEqualToString:@"grid"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"children", @"columns" ]];
+    }
+    if ([component isEqualToString:@"text.label"] ||
+        [component isEqualToString:@"text.caption"] ||
+        [component isEqualToString:@"text.heading"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"label", @"binding", @"maxLines" ]];
+    }
+    if ([component hasPrefix:@"button."]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"label", @"action" ]];
+    }
+    if ([component isEqualToString:@"badge.status"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"label" ]];
+    }
+    if ([component isEqualToString:@"icon.glyph"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"icon" ]];
+    }
+    if ([component isEqualToString:@"divider"]) {
+        return [NSSet setWithArray:@[ @"component", @"id" ]];
+    }
+    if ([component isEqualToString:@"spacer"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"value" ]];
+    }
+    if ([component isEqualToString:@"image.asset"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"asset" ]];
+    }
+    if ([component isEqualToString:@"progress.linear"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"value", @"label" ]];
+    }
+    if ([component isEqualToString:@"switch.toggle"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"label", @"setting" ]];
+    }
+    if ([component isEqualToString:@"list"]) {
+        return [NSSet setWithArray:@[ @"component", @"id", @"items", @"itemTemplate" ]];
+    }
+    return nil;
 }
 
 #pragma mark - 贡献集
@@ -1484,7 +1533,7 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
     NSDictionary *node = (NSDictionary *)rawNode;
     NSSet *allowedKeys = [NSSet setWithArray:@[
         @"component", @"id", @"label", @"icon", @"action", @"children", @"value", @"maxLines",
-        @"binding", @"asset", @"items", @"itemTemplate",
+        @"binding", @"asset", @"items", @"itemTemplate", @"columns", @"setting",
     ]];
     for (id key in node) {
         if (![key isKindOfClass:NSString.class] || ![allowedKeys containsObject:key]) {
@@ -1502,6 +1551,13 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         return NO;
     }
     NSString *component = (NSString *)componentValue;
+    if ([component isEqualToString:@"text.field"] ||
+        [component isEqualToString:@"select.menu"]) {
+        A2CFail(error, A2PluginContributionErrorComponentUnknown,
+                [field stringByAppendingString:@".component"],
+                @"%@ 需要可变 state / onAction；静态页没有 JS state，本宿主不接假控件", component);
+        return NO;
+    }
     BOOL container = [A2CPageContainers() containsObject:component];
     BOOL leaf = [A2CPageLeaves() containsObject:component];
     BOOL listComponent = [component isEqualToString:@"list"];
@@ -1510,6 +1566,16 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                 [field stringByAppendingString:@".component"],
                 @"%@.component「%@」不在 P3b 静态页词表内", field, component);
         return NO;
+    }
+    NSSet<NSString *> *componentFields = A2CPageAllowedFields(component);
+    for (id key in node) {
+        if (componentFields == nil || ![componentFields containsObject:key]) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingFormat:@".%@", key],
+                    @"%@ 的字段「%@」不属于该组件（静态页严格按组件字段表校验）",
+                    component, key);
+            return NO;
+        }
     }
 
     id identifierValue = node[@"id"];
@@ -1590,6 +1656,58 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
         return YES;
     }
 
+    // v3.4：静态 progress 只接受安装期固定 value（0–1），不接受 JS 绑定。
+    if ([component isEqualToString:@"progress.linear"]) {
+        id value = node[@"value"];
+        if (![value isKindOfClass:NSNumber.class] ||
+            [value doubleValue] < 0.0 || [value doubleValue] > 1.0) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".value"],
+                    @"progress.linear 的 value 必须是 0～1 的数字");
+            return NO;
+        }
+        if (node[@"label"] != nil) {
+            NSError *labelError = nil;
+            NSString *i18n = nil;
+            NSString *text = nil;
+            if (![self parseLocalizedText:node[@"label"]
+                                    field:[field stringByAppendingString:@".label"]
+                                  outI18n:&i18n outText:&text error:&labelError]) {
+                if (error) *error = labelError;
+                return NO;
+            }
+        }
+        return YES;
+    }
+
+    // v3.4：静态 switch 用 setting 直接读写宿主 settings.section 布尔值；
+    // 不伪造 state.binding/action（那是动态页面契约，本宿主未接）。
+    if ([component isEqualToString:@"switch.toggle"]) {
+        id settingValue = node[@"setting"];
+        if (!A2CIsString(settingValue) || !A2CIsEntryIdentifier((NSString *)settingValue)) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".setting"],
+                    @"静态 switch.toggle 必须提供合法的 setting 键");
+            return NO;
+        }
+        NSError *labelError = nil;
+        NSString *i18n = nil;
+        NSString *text = nil;
+        if (![self parseLocalizedText:node[@"label"]
+                                field:[field stringByAppendingString:@".label"]
+                              outI18n:&i18n outText:&text error:&labelError]) {
+            if (error) *error = labelError;
+            return NO;
+        }
+        if (i18n.length == 0 && text.length == 0) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".label"],
+                    @"静态 switch.toggle 必须有 label");
+            return NO;
+        }
+        return YES;
+    }
+
     // v3.3：包内静态图片。路径形状在这里校验；manifest.files 的存在性/大小在
     // setWithManifestDictionary 的后置扫描里核对（两份清单必须同时成立）。
     if ([component isEqualToString:@"image.asset"]) {
@@ -1628,8 +1746,19 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
             return NO;
         }
         NSArray *children = (NSArray *)childrenValue;
+        if ([component isEqualToString:@"grid"]) {
+            id columnsValue = node[@"columns"] ?: @1;
+            if (!A2CIsInteger(columnsValue) ||
+                [columnsValue integerValue] < 1 || [columnsValue integerValue] > 4) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        [field stringByAppendingString:@".columns"],
+                        @"grid.columns 只允许 1～4");
+                return NO;
+            }
+        }
         NSUInteger limit = [component isEqualToString:@"row"] ? 16 :
-                           ([component isEqualToString:@"list.row"] ? 8 : 64);
+                           ([component isEqualToString:@"list.row"] ? 8 :
+                            ([component isEqualToString:@"grid"] ? 24 : 64));
         if (children.count > limit) {
             A2CFail(error, A2PluginContributionErrorField,
                     [field stringByAppendingString:@".children"],
@@ -1816,6 +1945,15 @@ static NSSet<NSString *> *A2CPageLeaves(void) {
                             error:(NSError **)error {
     if (!A2CIsDictionary(rawNode)) return YES;   // 形状错误已在 validatePageNode 拦过
     NSDictionary *node = (NSDictionary *)rawNode;
+    if ([node[@"component"] isEqualToString:@"switch.toggle"]) {
+        NSString *setting = A2CIsString(node[@"setting"]) ? node[@"setting"] : @"";
+        if (![settingsKeys containsObject:setting]) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    [field stringByAppendingString:@".setting"],
+                    @"静态 switch.toggle 的 setting「%@」不是本插件 settings.section 的 switch.toggle 设置项", setting);
+            return NO;
+        }
+    }
     id actionValue = node[@"action"];
     if (actionValue != nil) {
         NSString *actionId = nil;

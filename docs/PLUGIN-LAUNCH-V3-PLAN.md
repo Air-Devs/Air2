@@ -8,8 +8,10 @@
 > `host.setSetting`（`settings.write`）；v3.3 包内 `image.asset` + 静态 `list`；
 > v3.4 严格安装期校验 + v2→v3「不静默改写」迁移规则。
 > 仍未做：动态页面 / 远程 source / `ui.overrides`。
-> 起点：P3b 已经提供 `air2.launch.setProperty / addArg / addGameArg`，但只做「权限校验 + 暂存 + 通知」；
-> `A2LaunchSession` 还没有消费 `pendingLaunchState`，所以插件目前**不能**真正改变启动命令。
+> v3.4 静态补齐（2026-11-29）：`grid` / `progress.linear` / 真实静态 `switch.toggle`
+> （`host.setSetting` + `air2.settings.get`，需 `settings.write`）已接；`text.field` /
+> `select.menu` 因静态页没有可变 state 明确不接并拒装。P3c-3 agent/classpath 真机包见
+> `Air2-plugin-p3c-agent-v1.2.0.air2plugin`（验证日志待真机回填）。
 
 ---
 
