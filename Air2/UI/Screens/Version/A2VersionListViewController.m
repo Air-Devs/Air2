@@ -205,9 +205,11 @@
     for (A2Version *v in mgr.versions) {
         BOOL hidden = NO;
         BOOL pluginPinned = NO;
+        BOOL grayed = NO;
         for (A2PluginVersionFilter *filter in filters) {
             if ([filter hidesVersionName:v.name]) hidden = YES;
             if ([filter pinsVersionName:v.name]) pluginPinned = YES;
+            if ([filter graysVersionName:v.name]) grayed = YES;
         }
         if (hidden) {
             [A2Log log:@"[A2-PLUGIN-JS] version.filter hide=%@", v.name];
@@ -240,7 +242,8 @@
             @"meta": [parts componentsJoinedByString:@" · "],
             @"current": @(mgr.currentVersion == v),
             @"pinned": @(v.isolation.isPinned || pluginPinned),
-            @"valid": @(v.isValid),
+            @"valid": @(v.isValid && !grayed),
+            @"grayed": @(grayed),
             @"model": v,
         }];
     }
@@ -666,6 +669,10 @@
     NSArray<NSDictionary<NSString *, id> *> *visible = [self filteredVersions];
     NSInteger index = [_rowViews indexOfObject:selected];
     if (index == NSNotFound || index >= (NSInteger)visible.count) return;
+    if ([visible[index][@"grayed"] boolValue]) {
+        [A2Toast show:@"该版本已被插件过滤为不可启动" inView:self.view];
+        return;
+    }
 
     A2Version *model = visible[index][@"model"];
     if (!model.isValid) {

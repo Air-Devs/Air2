@@ -659,6 +659,11 @@
               "type": "array",
               "maxItems": 32,
               "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+            },
+            "grayPatterns": {
+              "type": "array",
+              "maxItems": 32,
+              "items": { "type": "string", "minLength": 1, "maxLength": 64 }
             }
           }
         }

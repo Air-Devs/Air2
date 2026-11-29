@@ -267,9 +267,12 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 @property (nonatomic, copy, readonly) NSString *pluginId;
 @property (nonatomic, copy, readonly) NSArray<NSString *> *hidePatterns;
 @property (nonatomic, copy, readonly) NSArray<NSString *> *pinPatterns;
+/// 置灰但仍显示（不可启动）；与 hide 分离。
+@property (nonatomic, copy, readonly) NSArray<NSString *> *grayPatterns;
 /// 大小写不敏感子串匹配；只用于显示层。
 - (BOOL)hidesVersionName:(NSString *)name;
 - (BOOL)pinsVersionName:(NSString *)name;
+- (BOOL)graysVersionName:(NSString *)name;
 @end
 
 #pragma mark - v3 静态页面（P3b 最小版）

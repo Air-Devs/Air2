@@ -1161,8 +1161,11 @@ static void testPathCapabilityInjection(void) {
         return;
     }
     NSString *game = A2TestMakeGameDirectory();
-    NSMutableData *big = [NSMutableData dataWithLength:8 * 1024 * 1024 + 1];
-    [big writeToFile:[game stringByAppendingPathComponent:@"config/big.bin"] atomically:YES];
+    NSString *bigPath = [game stringByAppendingPathComponent:@"config/big.bin"];
+    [[NSFileManager defaultManager] createFileAtPath:bigPath contents:[NSData data] attributes:nil];
+    NSFileHandle *bigHandle = [NSFileHandle fileHandleForWritingAtPath:bigPath];
+    [bigHandle truncateFileAtOffset:8 * 1024 * 1024 + 1];
+    [bigHandle closeFile];
     NSString *instance = TempDirectory();
     [@"instance" writeToFile:[instance stringByAppendingPathComponent:@"instance.marker"]
                  atomically:YES encoding:NSUTF8StringEncoding error:NULL];

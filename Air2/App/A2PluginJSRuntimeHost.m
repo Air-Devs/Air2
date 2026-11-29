@@ -322,7 +322,7 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
         manager.settingsValueProvider = ^id(NSString *pluginId, NSString *key) {
             return [[A2PluginContributionHost settingsStore] valueForPluginId:pluginId key:key];
         };
-        manager.gameDirectory = A2VersionManager.shared.gameDirectory;
+        manager.gameDirectory = A2VersionManager.shared.currentVersion.gameDirectory;
         A2GamePath *gamePath = [A2GamePath pathWithGameHome:A2GamePath.defaultGameHome];
         manager.instanceDirectoryResolver = ^NSString *(NSString *instanceId) {
             if (instanceId.length == 0) return nil;
@@ -354,7 +354,8 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
                 }];
             [task resume];
         };
-        manager.downloadScheduler = ^(NSURL *url, NSArray<NSString *> *allowedDomains,
+        A2PluginJSDownloadScheduler scheduler =
+            ^A2PluginJSDownloadCancel (NSURL *url, NSArray<NSString *> *allowedDomains,
                                       NSString *destinationPath, NSString *expectedSHA256,
                                       unsigned long long maxBytes,
                                       A2PluginJSDownloadProgress progress,
@@ -377,11 +378,13 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
                     completion:^(BOOL success, NSError *error) {
                         completion(success, error);
                     }];
-            if (operation == nil) return nil;
-            return (A2PluginJSDownloadCancel)^{
+            if (operation == nil) return (A2PluginJSDownloadCancel)nil;
+            A2PluginJSDownloadCancel cancelBlock = ^{
                 [[A2DownloadEngine sharedClient] cancelOperation:operation];
             };
+            return cancelBlock;
         };
+        manager.downloadScheduler = scheduler;
     });
     return manager;
 }

@@ -308,7 +308,9 @@ static void testUnknownContributionPoints(void) {
         @"downloadSources": @[ @{ @"name": @"Mirror",
                                   @"urlTemplate": @"https://cdn.example.com/{path}",
                                   @"priority": @10 } ],
-        @"versionFilter": @{ @"hidePatterns": @[@"1.16.5"], @"pinPatterns": @[@"26.3"] },
+        @"versionFilter": @{ @"hidePatterns": @[@"1.16.5"],
+                             @"pinPatterns": @[@"1.21.11"],
+                             @"grayPatterns": @[@"26.3"] },
     };
     error = nil;
     A2PluginContributionSet *p4Set = Parse(p4, &error);
@@ -317,10 +319,11 @@ static void testUnknownContributionPoints(void) {
     eqStr(p4Set.downloadSources.firstObject.urlTemplate, @"https://cdn.example.com/{path}",
           @"downloadSources 保留模板");
     eqInt((NSInteger)p4Set.versionFilter.hidePatterns.count, 1, @"versionFilter.hidePatterns");
-    eqStr(p4Set.versionFilter.pinPatterns.firstObject, @"26.3", @"versionFilter.pinPatterns");
+    eqStr(p4Set.versionFilter.pinPatterns.firstObject, @"1.21.11", @"versionFilter.pinPatterns");
     ok([p4Set.versionFilter hidesVersionName:@"1.16.5"], @"hidePatterns 子串匹配");
     ok(![p4Set.versionFilter hidesVersionName:@"1.20.1"], @"hidePatterns 不误伤");
-    ok([p4Set.versionFilter pinsVersionName:@"26.3"], @"pinPatterns 子串匹配");
+    ok([p4Set.versionFilter pinsVersionName:@"1.21.11"], @"pinPatterns 子串匹配");
+    ok([p4Set.versionFilter graysVersionName:@"26.3"], @"grayPatterns 子串匹配");
 
     NSMutableDictionary *p4NoPermission = BaseManifest();
     p4NoPermission[@"contributes"] = @{

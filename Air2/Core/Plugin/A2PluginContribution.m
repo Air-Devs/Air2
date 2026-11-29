@@ -426,21 +426,22 @@ static NSString *A2CNilableString(NSString *_Nullable value) {
 @property (nonatomic, copy) NSString *pluginId;
 @property (nonatomic, copy) NSArray<NSString *> *hidePatterns;
 @property (nonatomic, copy) NSArray<NSString *> *pinPatterns;
+@property (nonatomic, copy) NSArray<NSString *> *grayPatterns;
+- (BOOL)matches:(NSString *)name patterns:(NSArray<NSString *> *)patterns;
 @end
 @implementation A2PluginVersionFilter
 - (BOOL)hidesVersionName:(NSString *)name {
-    if (name.length == 0) return NO;
-    for (NSString *pattern in self.hidePatterns) {
-        if (pattern.length > 0 &&
-            [name rangeOfString:pattern options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            return YES;
-        }
-    }
-    return NO;
+    return [self matches:name patterns:self.hidePatterns];
 }
 - (BOOL)pinsVersionName:(NSString *)name {
+    return [self matches:name patterns:self.pinPatterns];
+}
+- (BOOL)graysVersionName:(NSString *)name {
+    return [self matches:name patterns:self.grayPatterns];
+}
+- (BOOL)matches:(NSString *)name patterns:(NSArray<NSString *> *)patterns {
     if (name.length == 0) return NO;
-    for (NSString *pattern in self.pinPatterns) {
+    for (NSString *pattern in patterns) {
         if (pattern.length > 0 &&
             [name rangeOfString:pattern options:NSCaseInsensitiveSearch].location != NSNotFound) {
             return YES;
@@ -2505,7 +2506,7 @@ static BOOL A2CIsActionIdentifier(NSString *value) {
     NSDictionary *dict = (NSDictionary *)value;
     for (id key in dict) {
         if (![key isKindOfClass:NSString.class] ||
-            ![@[@"hidePatterns", @"pinPatterns"] containsObject:key]) {
+            ![@[@"hidePatterns", @"pinPatterns", @"grayPatterns"] containsObject:key]) {
             A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
                     @"versionFilter 出现未知字段「%@」", key);
             return NO;
@@ -2529,20 +2530,22 @@ static BOOL A2CIsActionIdentifier(NSString *value) {
     };
     NSArray<NSString *> *hide = patterns(@"hidePatterns");
     NSArray<NSString *> *pin = patterns(@"pinPatterns");
-    if (hide == nil || pin == nil) {
+    NSArray<NSString *> *gray = patterns(@"grayPatterns");
+    if (hide == nil || pin == nil || gray == nil) {
         A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
-                @"hidePatterns / pinPatterns 必须是 ≤32 条、每条 1～64 字符的字符串数组");
+                @"hidePatterns / pinPatterns / grayPatterns 必须是 ≤32 条、每条 1～64 字符的字符串数组");
         return NO;
     }
-    if (hide.count == 0 && pin.count == 0) {
+    if (hide.count == 0 && pin.count == 0 && gray.count == 0) {
         A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
-                @"versionFilter 至少要给 hidePatterns 或 pinPatterns");
+                @"versionFilter 至少要给 hidePatterns / pinPatterns / grayPatterns");
         return NO;
     }
     A2PluginVersionFilter *filter = [[A2PluginVersionFilter alloc] init];
     filter.pluginId = pluginId;
     filter.hidePatterns = hide;
     filter.pinPatterns = pin;
+    filter.grayPatterns = gray;
     if (outFilter) *outFilter = filter;
     return YES;
 }
