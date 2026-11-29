@@ -250,7 +250,7 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
 - (void)finishImportWithResult:(nullable A2PluginInstallResult *)result
                          error:(nullable NSError *)error;
 
-/// P3c-2 总开关（默认 OFF）。真实写入 A2PluginLaunchArgsEnabled，下次启动生效。
+/// P3c-4 总开关（默认 ON，可显式关闭）。真实写入 A2PluginLaunchArgsEnabled，下次启动生效。
 - (A2SettingsSection *)launchArgumentsToggleSection;
 
 @end
@@ -363,12 +363,12 @@ static void A2PluginConfirmUninstall(UIViewController *presenter,
     [self addSection:[self importSection]];
 }
 
-/// P3c-2 总开关：默认 OFF。关闭时启动 argv 与改造前逐字一致；打开后只合并
+/// P3c-4 总开关：默认 ON，可显式关闭。关闭时启动 argv 与改造前逐字一致；打开后只合并
 /// 「已启用且仍有对应权限」的插件，并在下次启动生效（当前进程不改已建好的命令）。
 - (A2SettingsSection *)launchArgumentsToggleSection {
     A2SettingsSection *section =
         [[A2SettingsSection alloc] initWithTitle:@"插件启动参数（实验）"];
-    section.footerText = @"默认关闭。打开后，已启用且仍有权限的插件可在下次启动时追加属性、"
+    section.footerText = @"默认开启，可在这里关闭。开启后，已启用且仍有权限的插件可在下次启动时追加属性、"
                          @"JVM 参数与游戏参数；禁用 / 卸载 / 撤权的插件立即排除，非法参数只丢弃不阻断启动。";
     A2SettingsRow *row = [[A2SettingsRow alloc] init];
     row.symbolName = @"slider.horizontal.3";

@@ -1,13 +1,13 @@
 # 插件启动参数与 v3 页面规划（P3c）
 
-> 状态：**已实现，默认关闭**（2026-11-29）。
+> 状态：**已实现，默认开启**（2026-11-29，真机验证通过）。
 > 已落地：P3c-1 合并器 / 快照 / 详情只读预览；P3c-2 启动链消费；P3c-3 高级 JVM 参数
 > （独立 `launch.args.advanced`）+ agent / classpath critical 结构化 API；P3c-4 默认值
-> 收敛到单一常量 `A2PluginLaunchArgsDefaultEnabled`（当前 **OFF**，真机验证 + 26.2
-> 基线回归通过后才切换）；v3.1 `home.page` + 多页导航 + `host.openPage`；v3.2 只读绑定 +
-> `host.toast` / `host.setSetting`（`settings.write`）；v3.3 包内 `image.asset` + 静态
-> `list`；v3.4 严格安装期校验 + v2→v3「不静默改写」迁移规则。
-> 仍未做：把默认值切成 ON（需真机验证）、动态页面 / 远程 source / `ui.overrides`。
+> 收敛到单一常量 `A2PluginLaunchArgsDefaultEnabled`（**ON**；用户可显式关闭）；v3.1
+> `home.page` + 多页导航 + `host.openPage`；v3.2 只读绑定 + `host.toast` /
+> `host.setSetting`（`settings.write`）；v3.3 包内 `image.asset` + 静态 `list`；
+> v3.4 严格安装期校验 + v2→v3「不静默改写」迁移规则。
+> 仍未做：动态页面 / 远程 source / `ui.overrides`。
 > 起点：P3b 已经提供 `air2.launch.setProperty / addArg / addGameArg`，但只做「权限校验 + 暂存 + 通知」；
 > `A2LaunchSession` 还没有消费 `pendingLaunchState`，所以插件目前**不能**真正改变启动命令。
 
@@ -64,7 +64,7 @@
    - jvmArgs → 追加到 `jvmOptions` 末尾（主类之前）。
    - gameArgs → 追加到 `programArgs` 末尾（host 参数之后）。
    - 打一行 `[A2-PLUGIN-JS] 启动参数已注入：properties=N jvm=N game=N rejected=N`，并逐条打来源 pluginId（debug 日志）。
-4. 回退：新增偏好 `A2PluginLaunchArgsEnabled`（默认 OFF）。先只开诊断日志，真机验证通过后再默认 ON；关闭时行为与现在完全一致。
+4. 回退：偏好 `A2PluginLaunchArgsEnabled` 默认 **ON**（P3c-4 真机验证通过）；用户可在设置里显式关闭，关闭时行为与改造前完全一致。
 
 ### 1.5 权限与 UI
 
@@ -85,9 +85,9 @@
 ### 1.7 分阶段
 
 - P3c-1：合并器 + 快照 + 只读预览 + 单测（不注入）。
-- P3c-2：注入 `-D` 属性 + game args（默认关闭）。
-- P3c-3：JVM args 高级权限 + agent/classpath critical 流程。
-- P3c-4：真机验证后默认开启。
+- P3c-2：注入 `-D` 属性 + game args（已完成；总开关默认 ON，可关闭）。
+- P3c-3：JVM args 高级权限 + agent/classpath critical 流程（已完成，真机验证 `-ea`）。
+- P3c-4：真机验证后默认开启（已完成；`A2PluginLaunchArgsDefaultEnabled = YES`）。
 
 ---
 

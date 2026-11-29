@@ -9,7 +9,7 @@
 #import "A2PluginLaunchMerge.h"
 
 NSString *const A2PluginLaunchArgsEnabledDefaultsKey = @"A2PluginLaunchArgsEnabled";
-BOOL const A2PluginLaunchArgsDefaultEnabled = NO;
+BOOL const A2PluginLaunchArgsDefaultEnabled = YES;
 
 BOOL A2PluginLaunchArgsFeatureEnabled(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;

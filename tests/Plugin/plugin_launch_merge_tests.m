@@ -231,11 +231,11 @@ static void testInjectionOrderAndFeatureFlag(void) {
     eqStr(onProgram[2], @"--server", @"第一条游戏参数在 --plan 之后");
     eqStr(onProgram[3], @"localhost", @"第二条游戏参数保持顺序");
 
-    // Feature flag：唯一默认值 OFF；显式 YES / NO 才覆盖。
-    ok(!A2PluginLaunchArgsDefaultEnabled, @"P3c-4：默认值常量必须是 OFF");
+    // Feature flag：P3c-4 真机验证通过后默认 ON；显式 YES / NO 才覆盖。
+    ok(A2PluginLaunchArgsDefaultEnabled, @"P3c-4：默认值常量必须是 ON");
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults removeObjectForKey:A2PluginLaunchArgsEnabledDefaultsKey];
-    ok(!A2PluginLaunchArgsFeatureEnabled(), @"A2PluginLaunchArgsEnabled 未设置 = OFF");
+    ok(A2PluginLaunchArgsFeatureEnabled(), @"A2PluginLaunchArgsEnabled 未设置 = ON");
     [defaults setBool:YES forKey:A2PluginLaunchArgsEnabledDefaultsKey];
     ok(A2PluginLaunchArgsFeatureEnabled(), @"显式 YES = ON");
     [defaults setBool:NO forKey:A2PluginLaunchArgsEnabledDefaultsKey];

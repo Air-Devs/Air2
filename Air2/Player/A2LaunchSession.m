@@ -43,7 +43,7 @@
 #import "A2ModScanner.h"            // Core/Addons —— ★[A2-SFPEW] 兼容层的 FPE 模组检测（读 mods 目录的 mod id）★
 #import "A2LocalMod.h"              // Core/Addons —— 同上（modID / isEnabled）
 #import "A2PluginBootGuard.h"       // ★插件 P1 第⑤块★ 启动看门狗（marker 写在建 VM 之前、首帧到了才清）
-#import "A2PluginLaunchMerge.h"     // ★P3c-2★ 插件启动参数合并结果 / 注入开关（默认 OFF）
+#import "A2PluginLaunchMerge.h"     // ★P3c-2★ 插件启动参数合并结果 / 注入开关（默认 ON）
 #import "A2PluginLaunchStateStore.h" // ★P3c-1★ launchStateSink 快照 + 启用/权限资格过滤
 #import "A2PluginInstaller.h"       // P3c-3 agent / classpath 文件按已装 manifest 复核
 #import "A2PluginRegistry.h"        // 启动时重新读一次启用集（禁用/卸载/撤权立即排除）
@@ -1453,7 +1453,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     }
 
     // ========================================================================
-    // ★[A2-PLUGIN-JS] P3c-2：插件启动参数注入（默认 OFF）★
+    // ★[A2-PLUGIN-JS] P3c-2：插件启动参数注入（默认 ON，可在设置里关闭）★
     // ------------------------------------------------------------------------
     // 时机：jvmOptions / plan.arguments 都已组好、交给 Bridge 之前取一次快照。
     // 关闭（默认）⇒ 不读快照、不改任何数组，argv 与改造前逐字一致。

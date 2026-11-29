@@ -32,8 +32,8 @@
 //  ## 与 P3c-2 的关系
 //
 //  本文件只负责「可不可以进、进了之后是什么字符串」。是否真的注入 argv 由
-//  `A2LaunchSession` 读 `A2PluginLaunchArgsEnabled`（默认 OFF）决定；关闭时不碰
-//  任何已有参数。`jvmArgumentsByInjecting:intoHost:enabled:` /
+//  `A2LaunchSession` 读 `A2PluginLaunchArgsEnabled`（默认 ON，可在设置里显式关闭）决定；
+//  关闭时不碰任何已有参数。`jvmArgumentsByInjecting:intoHost:enabled:` /
 //  `programArgumentsByInjecting:intoHost:enabled:` 把这条「关闭 = 原样返回」写成
 //  可单测的一处实现。
 //
@@ -43,14 +43,14 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// 启动参数注入总开关（NSUserDefaults）。
-/// P3c-2 默认 **OFF**：关闭时 `A2LaunchSession` 生成的 argv 与改造前逐字一致。
+/// P3c-4 默认 **ON**：用户可在设置里显式关闭；关闭时 argv 与改造前逐字一致。
 extern NSString *const A2PluginLaunchArgsEnabledDefaultsKey;
 
-/// P3c-4：总开关的**唯一默认值**。当前固定 OFF；P3c-3 真机验证 + 26.2 基线回归通过后，
-/// 只改这一处即可切换默认值（不要在各调用点各写一份）。
+/// P3c-4：总开关的**唯一默认值**。P3c-3 真机验证 + 26.2 基线回归已通过，
+/// 当前默认 ON；用户显式写入 NO 可关闭（不要在各调用点各写一份）。
 FOUNDATION_EXPORT BOOL const A2PluginLaunchArgsDefaultEnabled;
 
-/// 读总开关；未设置时使用 `A2PluginLaunchArgsDefaultEnabled`（当前 OFF）。
+/// 读总开关；未设置时使用 `A2PluginLaunchArgsDefaultEnabled`（当前 ON）。
 FOUNDATION_EXPORT BOOL A2PluginLaunchArgsFeatureEnabled(void);
 
 typedef NS_ENUM(NSInteger, A2PluginLaunchArgumentKind) {

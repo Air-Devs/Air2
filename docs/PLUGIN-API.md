@@ -340,16 +340,16 @@ onDownloadComplete(jobId, result) {
 > `plugin:` 文件必须在 `manifest.files` 内并通过大小 + SHA-256 复核；`game:` 文件在
 > 启动时复核必须落在游戏目录内。任何一条非法只丢该条；关闭总开关时 argv 逐字不变。
 >
-> **P3c-2 实现状态（2026-11-29）**：`launch.setProperty` / `addArg` / `addGameArg`
-> 已由 `A2LaunchSession` 消费快照。总开关 `A2PluginLaunchArgsEnabled` **默认 OFF**：
+> **P3c-4 实现状态（2026-11-29）**：`launch.setProperty` / `addArg` / `addGameArg`
+> / `addAdvancedArg` / `addAgent` / `addClassPathEntry` 已由 `A2LaunchSession` 消费快照。
+> 总开关 `A2PluginLaunchArgsEnabled` **默认 ON**（P3c-3 真机验证 + 26.2 基线回归已通过）：
 > 关闭时 argv 与改造前逐字一致；打开时只合并「仍启用且仍有对应权限」的插件，
 > host 属性 / `-D` 键优先。入口：设置 → 插件 →「插件启动参数（实验）」开关；
 > 自动化 / 命令行调试可直接写 `NSUserDefaults` 键 `A2PluginLaunchArgsEnabled`（布尔，
-> 默认值由单一常量 `A2PluginLaunchArgsDefaultEnabled` 决定，当前 NO）。
+> 默认值由单一常量 `A2PluginLaunchArgsDefaultEnabled` 决定，当前 YES；显式 NO 可关闭）。
 > 属性单条 2 KB、插件级 16 KB；game 参数单条 1 KB、单插件 32 条、合并 8 KB；
 > 合并后总量 32 KB / 128 条。任意一条非法只丢该条；超过合并上限则整批拒绝，
-> 均不阻断启动。**默认 OFF 的收口点**：P3c-3 真机验证 + 26.2 基线回归通过后，
-> 只改 `A2PluginLaunchArgsDefaultEnabled` 一处再切默认值。
+> 均不阻断启动。
 
 ### 5.2 无论什么权限都禁止的
 
