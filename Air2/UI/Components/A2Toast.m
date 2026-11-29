@@ -26,7 +26,6 @@
 #import "A2Typography.h"
 
 static const NSTimeInterval kToastVisibleDuration = 1.4;
-static const NSTimeInterval kToastFadeDuration = 0.22;
 
 @implementation A2Toast
 
@@ -46,6 +45,9 @@ static const NSTimeInterval kToastFadeDuration = 0.22;
     bubble.layer.cornerCurve = kCACornerCurveContinuous;
     bubble.clipsToBounds = YES;
     bubble.alpha = 0;
+    // 从下方 10pt 弹上来；「减弱动态效果」下只淡入。
+    const BOOL reduceMotion = A2ReduceMotionEnabled();
+    if (!reduceMotion) bubble.transform = CGAffineTransformMakeTranslation(0, 10);
 
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
     label.translatesAutoresizingMaskIntoConstraints = NO;
@@ -75,17 +77,24 @@ static const NSTimeInterval kToastFadeDuration = 0.22;
         [label.trailingAnchor constraintEqualToAnchor:bubble.trailingAnchor constant:-A2SpaceL],
     ]];
 
-    [UIView animateWithDuration:kToastFadeDuration animations:^{
+    UIViewPropertyAnimator *enterAnimator = A2SpringAnimator(A2AnimDurationFast);
+    [enterAnimator addAnimations:^{
         bubble.alpha = 1;
+        if (!reduceMotion) bubble.transform = CGAffineTransformIdentity;
     }];
+    [enterAnimator startAnimation];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kToastVisibleDuration * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:kToastFadeDuration animations:^{
+        UIViewPropertyAnimator *exitAnimator = A2SpringAnimator(A2AnimDurationFast);
+        [exitAnimator addAnimations:^{
             bubble.alpha = 0;
-        } completion:^(BOOL finished) {
+            if (!reduceMotion) bubble.transform = CGAffineTransformMakeTranslation(0, 6);
+        }];
+        [exitAnimator addCompletion:^(UIViewAnimatingPosition pos) {
             [bubble removeFromSuperview];
         }];
+        [exitAnimator startAnimation];
     });
 }
 

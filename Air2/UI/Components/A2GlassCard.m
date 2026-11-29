@@ -209,16 +209,23 @@
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_tappable) { [super touchesBegan:touches withEvent:event]; return; }
+    [_impact prepare];
+    // 减弱动态效果：只保留点击语义，不做卡片缩放。
+    if (A2ReduceMotionEnabled()) return;
     UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDurationFast);
     [a addAnimations:^{
-        self.transform = CGAffineTransformMakeScale(0.975, 0.975);
+        self.transform = CGAffineTransformMakeScale(0.97, 0.97);
     }];
     [a startAnimation];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (!_tappable) { [super touchesEnded:touches withEvent:event]; return; }
-    [_impact impactOccurred];
+
+    // 只有手指仍在卡片内才算一次点击；滑出取消不触发触觉。
+    CGPoint p = [touches.anyObject locationInView:self];
+    if (CGRectContainsPoint(self.bounds, p)) [_impact impactOccurred];
+
     UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDurationFast);
     [a addAnimations:^{
         self.transform = CGAffineTransformIdentity;

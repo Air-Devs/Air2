@@ -175,6 +175,8 @@ Air2 是 **iOS 横屏**的 Minecraft Java 版启动器。
 **统一原则**：
 - 所有位移用 `UIViewPropertyAnimator` + `UISpringTimingParameters`
 - 不用 `ease-in-out`（iOS 上手感发木）
+- 系统「减弱动态效果」开启时，弹簧退化为瞬时、卡片入场只保留淡入、
+  按压不再缩放（`A2ReduceMotionEnabled()`）
 - 触觉反馈分级：轻（选择）→ `UISelectionFeedbackGenerator`，
   中（按钮）→ `UIImpactFeedbackGenerator(Medium)`，
   成功/失败 → `UINotificationFeedbackGenerator`
