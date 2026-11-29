@@ -124,6 +124,20 @@ typedef void (^A2PluginJSNetworkRequester)(NSURLRequest *request,
                                                               NSURLResponse * _Nullable response,
                                                               NSError * _Nullable error));
 
+/// P4：download.fetch 的宿主调度器。运行时校验 URL/权限/dest token，宿主负责真正下载。
+/// 返回的 block 用于取消；返回 nil ⇒ 当前宿主不支持。
+typedef void (^A2PluginJSDownloadProgress)(int64_t receivedBytes, int64_t totalBytes);
+typedef void (^A2PluginJSDownloadCompletion)(BOOL success, NSError * _Nullable error);
+typedef void (^A2PluginJSDownloadCancel)(void);
+typedef A2PluginJSDownloadCancel _Nullable (^A2PluginJSDownloadScheduler)(
+    NSURL *url,
+    NSArray<NSString *> *allowedDomains,
+    NSString *destinationPath,
+    NSString * _Nullable expectedSHA256,
+    unsigned long long maxBytes,
+    A2PluginJSDownloadProgress progress,
+    A2PluginJSDownloadCompletion completion);
+
 /// 轻提示出口。在插件队列上同步调用；实现方需要自己切到主线程再碰 UIKit。
 typedef void (^A2PluginJSToastSink)(NSString *message);
 
@@ -199,6 +213,12 @@ typedef id _Nullable (^A2PluginJSSettingsValueProvider)(NSString *pluginId, NSSt
 /// P4：`air2.net` 的宿主传输实现；nil 时网络调用报 E_NOT_SUPPORTED。
 @property (nonatomic, copy, nullable) A2PluginJSNetworkRequester networkRequester;
 
+/// P4：`air2.download.fetchToFile` 的宿主调度器；nil 时方法存在但调用报 E_NOT_SUPPORTED。
+@property (nonatomic, copy, nullable) A2PluginJSDownloadScheduler downloadScheduler;
+
+/// P4：`download.addSource` 已追加的候选源（只读快照；仅本插件实例）。
+@property (nonatomic, copy, readonly) NSArray<NSDictionary<NSString *, id> *> *pendingDownloadSources;
+
 /// 建 JSContext、注入 air2.*、执行 entry.js 并校验 definePlugin。
 /// **只能在该实例的 queue 上调用**。失败时上下文被丢弃，不会留下半初始化实例。
 - (BOOL)loadWithError:(NSError **)error;
@@ -229,6 +249,15 @@ typedef id _Nullable (^A2PluginJSSettingsValueProvider)(NSString *pluginId, NSSt
                   arguments:(NSArray *)arguments
                      result:(id _Nullable * _Nullable)result
                       error:(NSError **)error;
+
+/// P4：实例守卫。只能返回 allow/deny + message，不能改实例数据。
+/// **必须在 runtime.queue 上调用**；未授权 `instance.guard` / 未定义回调 ⇒ allow。
+- (BOOL)evaluateInstanceGuardEvent:(NSString *)event
+                          instance:(NSDictionary<NSString *, id> *)instance
+                           changes:(nullable NSDictionary<NSString *, id> *)changes
+                             allow:(BOOL *)allow
+                           message:(NSString *_Nullable *_Nullable)message
+                             error:(NSError **)error;
 
 /// 调 `onUnload` 并释放上下文。可以重复调用。
 - (void)unload;

@@ -88,6 +88,7 @@ static const unsigned long long kA2PluginJSExportMaxBytes = 512ULL * 1024ULL * 1
 static const unsigned long long kA2PluginJSArchiveEntryMaxBytes = 32ULL * 1024ULL * 1024ULL;
 static const unsigned long long kA2PluginJSArchiveTotalMaxBytes = 512ULL * 1024ULL * 1024ULL;
 static const NSUInteger kA2PluginJSArchiveMaxEntries = 4096;
+static NSUInteger gA2PluginJSActiveDownloads = 0;
 
 /// P4：宿主生成的文件 token（随机句柄）。插件拿不到 root/relative 之外的路径信息。
 @interface A2PluginPathToken : NSObject
@@ -458,8 +459,7 @@ static NSString *const kA2PluginJSBootstrap =
     "    create: function (options) { return invoke('archive.create', options || {}); }\n"
     "  });\n"
     "  if (caps.network) {\n"
-    "    air2.net = Object.freeze({\n"
-    "      get: function (url, options) {\n"
+    "    air2.net = Object.freeze({\n"    "      get: function (url, options) {\n"
     "        return invoke('net.request', { method: 'GET', url: String(url),\n"
     "          headers: (options && options.headers) ? JSON.stringify(options.headers) : '',\n"
     "          timeoutMs: (options && options.timeoutMs) || 0,\n"
@@ -476,6 +476,24 @@ static NSString *const kA2PluginJSBootstrap =
     "          encoding: (options && options.responseEncoding) || 'utf8' });\n"
     "      }\n"
     "    });\n"
+    "  }\n"
+    "  if (caps.download) {\n"
+    "    var download = {};\n"
+    "    if (caps.downloadSource) {\n"
+    "      download.addSource = function (descriptor) {\n"
+    "        return invoke('download.addSource', descriptor || {});\n"
+    "      };\n"
+    "    }\n"
+    "    if (caps.downloadFetch) {\n"
+    "      download.fetchToFile = function (options) {\n"
+    "        return invoke('download.fetchToFile', options || {});\n"
+    "      };\n"
+    "      download.cancel = function (jobId) {\n"
+    "        invoke('download.cancel', { jobId: String(jobId) });\n"
+    "      };\n"
+    "      download.listJobs = function () { return invoke('download.listJobs', null); };\n"
+    "    }\n"
+    "    air2.download = Object.freeze(download);\n"
     "  }\n"
     "  air2.instance = Object.freeze({\n"
     "    list: function () { return invoke('instance.list', null); },\n"
@@ -623,6 +641,9 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
 /// P4：文件 token 注册表（只在当前插件实例内有效；卸载即失效）。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, A2PluginPathToken *> *fileTokens;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *basePathTokens;
+@property (nonatomic, strong) NSMutableArray<NSDictionary<NSString *, id> *> *downloadSources;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, id> *> *downloadJobs;
+@property (nonatomic, assign) NSUInteger activeDownloadCount;
 
 /// 启动参数暂存：全部在插件队列上写，读取走 pendingLaunchState 的同步快照。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *pendingProperties;
@@ -729,6 +750,12 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
                                             error:(NSError **)error;
 - (nullable NSDictionary *)networkRequestWithArguments:(NSDictionary *)arguments
                                                  error:(NSError **)error;
+- (nullable NSDictionary *)addDownloadSourceWithArguments:(NSDictionary *)arguments
+                                                    error:(NSError **)error;
+- (nullable NSString *)fetchToFileWithArguments:(NSDictionary *)arguments
+                                          error:(NSError **)error;
+- (BOOL)cancelDownloadJob:(NSString *)jobId error:(NSError **)error;
+- (NSArray<NSDictionary<NSString *, id> *> *)downloadJobList;
 @end
 
 @implementation A2PluginJSRuntime
@@ -761,6 +788,8 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
         _pendingClassPathEntries = [NSMutableArray array];
         _fileTokens = [NSMutableDictionary dictionary];
         _basePathTokens = [NSMutableDictionary dictionary];
+        _downloadSources = [NSMutableArray array];
+        _downloadJobs = [NSMutableDictionary dictionary];
 #if A2_PLUGIN_HAS_JSCORE
         _executionLimitState = [A2JSExecutionLimitState new];
 #endif
@@ -1084,6 +1113,20 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
     BOOL networkAllowed = [self.grantedPermissions containsObject:@"network.http"] &&
                           self.manifest.networkDomains.count > 0;
     caps[@"network"] = @(networkAllowed);
+    BOOL downloadSource = [self.grantedPermissions containsObject:@"download.source"];
+    BOOL downloadFetch = [self.grantedPermissions containsObject:@"download.fetch"] && networkAllowed;
+    caps[@"downloadSource"] = @(downloadSource);
+    caps[@"downloadFetch"] = @(downloadFetch);
+    caps[@"download"] = @(downloadSource || downloadFetch);
+
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] caps: filesGameRead=%d filesGameWriteConfig=%d "
+                   @"filesGameWriteContent=%d filesExport=%d network=%d downloadSource=%d "
+                   @"downloadFetch=%d instanceGuard=%d",
+                   gameRead ? 1 : 0, gameWriteConfig ? 1 : 0, gameWriteContent ? 1 : 0,
+                   filesExport ? 1 : 0, networkAllowed ? 1 : 0, downloadSource ? 1 : 0,
+                   downloadFetch ? 1 : 0,
+                   [self.grantedPermissions containsObject:@"instance.guard"] ? 1 : 0]];
 
     context[@"__air2Caps"] = caps;
     context[@"__air2Host"] = self.hostInfo;
@@ -1389,6 +1432,54 @@ static bool A2JSExecutionLimitCallback(JSContextGroupRef group, void *context) {
     if (result != NULL) *result = resultValue;
     return YES;
 #endif
+}
+
+- (BOOL)evaluateInstanceGuardEvent:(NSString *)event
+                          instance:(NSDictionary<NSString *, id> *)instance
+                           changes:(NSDictionary<NSString *, id> *)changes
+                             allow:(BOOL *)allow
+                           message:(NSString * _Nullable * _Nullable)message
+                             error:(NSError **)error {
+    if (allow) *allow = YES;
+    if (message) *message = nil;
+    if (![self.grantedPermissions containsObject:@"instance.guard"]) return YES;
+    if (![self.pluginDefinition isKindOfClass:JSValue.class]) return YES;
+    JSValue *callback = self.pluginDefinition[event];
+    if (callback == nil || callback.isUndefined || callback.isNull) return YES;
+
+    NSArray *arguments = changes != nil ? @[ instance, changes ] : @[ instance ];
+    id result = nil;
+    NSError *callbackError = nil;
+    BOOL ok = [self invokeCallbackNamed:event
+                               arguments:arguments
+                                  result:&result
+                                   error:&callbackError];
+    if (!ok) {
+        // 超时 / 异常一律按允许（PLUGIN-SECURITY：guard 不能把启动锁死）。
+        [self logLine:[NSString stringWithFormat:
+                       @"[A2-PLUGIN-JS] instance.guard %@ error=%@ %@ ⇒ allow（按允许）",
+                       event,
+                       callbackError.userInfo[A2PluginErrorCodeKey] ?: @"E_UNKNOWN",
+                       callbackError.localizedDescription ?: @"未知原因"]];
+        return YES;
+    }
+    BOOL allowed = YES;
+    NSString *reason = nil;
+    if ([result isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = (NSDictionary *)result;
+        id allowValue = dict[@"allow"];
+        if ([allowValue isKindOfClass:NSNumber.class]) allowed = [allowValue boolValue];
+        id messageValue = dict[@"message"];
+        if ([messageValue isKindOfClass:NSString.class]) reason = messageValue;
+    } else if ([result isKindOfClass:NSNumber.class]) {
+        allowed = [result boolValue];
+    }
+    if (allow) *allow = allowed;
+    if (message) *message = reason;
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] instance.guard %@ id=%@ allow=%d reason=%@",
+                   event, instance[@"id"] ?: @"?", allowed ? 1 : 0, reason ?: @"-"]];
+    return YES;
 }
 
 - (NSUInteger)noteFailureForCallback:(NSString *)callback {
@@ -2071,6 +2162,19 @@ static BOOL A2JSContainsDangerousProperty(NSString *argument) {
     }
     if ([operation isEqualToString:@"net.request"]) {
         return [self networkRequestWithArguments:arguments error:error];
+    }
+    if ([operation isEqualToString:@"download.addSource"]) {
+        return [self addDownloadSourceWithArguments:arguments error:error];
+    }
+    if ([operation isEqualToString:@"download.fetchToFile"]) {
+        return [self fetchToFileWithArguments:arguments error:error];
+    }
+    if ([operation isEqualToString:@"download.cancel"]) {
+        return [self cancelDownloadJob:A2JSSafeString(arguments[@"jobId"])
+                                 error:error] ? NSNull.null : nil;
+    }
+    if ([operation isEqualToString:@"download.listJobs"]) {
+        return [self downloadJobList];
     }
     if ([operation isEqualToString:@"instance.list"]) {
         return [self.dataProvider a2_instanceList] ?: @[];
@@ -2779,6 +2883,9 @@ static NSString *A2PluginArchiveEntryPath(NSString *destRoot, NSString *entryNam
                                       writeError.localizedDescription ?: @"未知原因");
         return NO;
     }
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] files.writeGame kind=%@ bytes=%lu",
+                   entry.writeCategory, (unsigned long)bytes.length]];
     return YES;
 }
 
@@ -2910,6 +3017,10 @@ static NSString *A2PluginArchiveEntryPath(NSString *destRoot, NSString *entryNam
         return nil;
     }
     if ([encoding isEqualToString:@"base64"]) {
+        A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+        [self logLine:[NSString stringWithFormat:
+                       @"[A2-PLUGIN-JS] files.read kind=%@ bytes=%lu encoding=base64",
+                       entry.kind ?: @"?", (unsigned long)data.length]];
         return [data base64EncodedStringWithOptions:0];
     }
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -2920,6 +3031,10 @@ static NSString *A2PluginArchiveEntryPath(NSString *destRoot, NSString *entryNam
         }
         return nil;
     }
+    A2PluginPathToken *entry = [self tokenEntryForHandle:token];
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] files.read kind=%@ bytes=%lu encoding=utf8",
+                   entry.kind ?: @"?", (unsigned long)data.length]];
     return text;
 }
 
@@ -3262,9 +3377,11 @@ static NSData *A2PluginBuildStoredZip(NSArray<NSDictionary *> *entries,
                                       writeError.localizedDescription ?: @"未知原因");
         return nil;
     }
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] archive.create format=%@ entries=%lu bytes=%lu",
+                   format, (unsigned long)zipEntries.count, (unsigned long)zip.length]];
     return [self registerTokenWithRoot:archiveRoot relative:filename kind:@"archive"
-                            canWriteIt:NO writeCategory:nil exportable:YES];
-}
+                            canWriteIt:NO writeCategory:nil exportable:YES];}
 
 #pragma mark - P4 network
 
@@ -3333,6 +3450,8 @@ static BOOL A2PluginHostLooksPrivate(NSString *host) {
         return nil;
     }
     if (![self networkHostAllowed:url.host]) {
+        [self logLine:[NSString stringWithFormat:
+                       @"[A2-PLUGIN-JS] net deny host=%@ reason=not-declared", url.host]];
         if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
                                       @"域名不在 manifest.network.domains：%@", url.host);
         return nil;
@@ -3480,6 +3599,10 @@ static BOOL A2PluginHostLooksPrivate(NSString *host) {
                                       @"responseEncoding 只支持 utf8 / base64");
         return nil;
     }
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] net %@ host=%@ status=%@ bytes=%lu",
+                   method, url.host, http ? @(http.statusCode) : @0,
+                   (unsigned long)data.length]];
     return @{
         @"status": @(http ? http.statusCode : 0),
         @"url": response.URL.absoluteString ?: url.absoluteString,
@@ -3487,6 +3610,242 @@ static BOOL A2PluginHostLooksPrivate(NSString *host) {
         @"body": body ?: @"",
         @"encoding": encoding,
     };
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)pendingDownloadSources {
+    @synchronized(self) {
+        return [self.downloadSources copy];
+    }
+}
+
+- (nullable NSDictionary *)addDownloadSourceWithArguments:(NSDictionary *)arguments
+                                                    error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"download.source"]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"缺少 download.source");
+        return nil;
+    }
+    NSString *name = [arguments[@"name"] isKindOfClass:NSString.class] ? arguments[@"name"] : @"";
+    NSString *urlTemplate = [arguments[@"urlTemplate"] isKindOfClass:NSString.class]
+        ? arguments[@"urlTemplate"] : @"";
+    NSInteger priority = [arguments[@"priority"] respondsToSelector:@selector(integerValue)]
+        ? [arguments[@"priority"] integerValue] : 50;
+    NSURL *url = [NSURL URLWithString:urlTemplate];
+    if (name.length == 0 || name.length > 64 ||
+        urlTemplate.length < 8 || urlTemplate.length > 512 ||
+        url == nil || ![url.scheme.lowercaseString isEqualToString:@"https"] ||
+        url.host.length == 0 ||
+        priority < 0 || priority > 100) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"download.addSource 需要 { name, urlTemplate(https), priority 0..100 }");
+        return nil;
+    }
+    NSDictionary *source = @{ @"name": name, @"urlTemplate": urlTemplate,
+                              @"priority": @(priority) };
+    @synchronized(self) {
+        [self.downloadSources addObject:source];
+    }
+    return source;
+}
+
+- (nullable NSString *)fetchToFileWithArguments:(NSDictionary *)arguments
+                                          error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"download.fetch"] ||
+        ![self.grantedPermissions containsObject:@"network.http"] ||
+        self.manifest.networkDomains.count == 0) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"download.fetchToFile 需要 download.fetch + network.http + domains");
+        return nil;
+    }
+    NSString *urlString = [arguments[@"url"] isKindOfClass:NSString.class]
+        ? arguments[@"url"] : @"";
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url == nil || url.host.length == 0 ||
+        !(([url.scheme.lowercaseString isEqualToString:@"https"]) ||
+          ([url.scheme.lowercaseString isEqualToString:@"http"]))) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"下载 url 必须是 http(s) 绝对地址");
+        return nil;
+    }
+    if (![self networkHostAllowed:url.host]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"下载域名不在 manifest.network.domains：%@", url.host);
+        return nil;
+    }
+    NSString *destToken = [arguments[@"destToken"] isKindOfClass:NSString.class]
+        ? arguments[@"destToken"] : @"";
+    A2PluginPathToken *destEntry = [self tokenEntryForHandle:destToken];
+    if (destEntry == nil || !destEntry.canWrite ||
+        (![destEntry.kind isEqualToString:@"pluginCache"] &&
+         ![destEntry.kind isEqualToString:@"tmp"])) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"destToken 必须是可写的 pluginCache / tmp token");
+        return nil;
+    }
+    NSString *destPath = [self pathForToken:destToken requireRead:NO requireWrite:YES error:error];
+    if (destPath == nil) return nil;
+    NSString *sha256 = [arguments[@"sha256"] isKindOfClass:NSString.class]
+        ? [(NSString *)arguments[@"sha256"] lowercaseString] : nil;
+    if (sha256.length > 0) {
+        NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:
+                               @"0123456789abcdef"];
+        if (sha256.length != 64 ||
+            [sha256 rangeOfCharacterFromSet:hex.invertedSet].location != NSNotFound) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                          @"sha256 必须是 64 位 hex");
+            return nil;
+        }
+    }
+    unsigned long long maxBytes =
+        [arguments[@"maxBytes"] respondsToSelector:@selector(unsignedLongLongValue)]
+        ? [arguments[@"maxBytes"] unsignedLongLongValue] : 512ULL * 1024ULL * 1024ULL;
+    if (maxBytes == 0) maxBytes = 512ULL * 1024ULL * 1024ULL;
+    maxBytes = MIN(maxBytes, 512ULL * 1024ULL * 1024ULL);
+
+    A2PluginJSDownloadScheduler scheduler = self.downloadScheduler;
+    if (scheduler == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                      @"当前宿主没有提供下载调度器");
+        return nil;
+    }
+    @synchronized(self) {
+        if (self.activeDownloadCount >= 3) {
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                          @"单插件并发下载最多 3 个");
+            return nil;
+        }
+        self.activeDownloadCount++;
+    }
+    @synchronized([A2PluginJSRuntime class]) {
+        if (gA2PluginJSActiveDownloads >= 8) {
+            @synchronized(self) {
+                if (self.activeDownloadCount > 0) self.activeDownloadCount--;
+            }
+            if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_BUDGET",
+                                          @"全局并发下载最多 8 个");
+            return nil;
+        }
+        gA2PluginJSActiveDownloads++;
+    }
+    NSString *jobId = NSUUID.UUID.UUIDString.lowercaseString;
+    NSMutableDictionary *job = [@{
+        @"jobId": jobId,
+        @"url": urlString,
+        @"destToken": destToken,
+        @"received": @0,
+        @"total": @-1,
+        @"state": @"running",
+    } mutableCopy];
+    @synchronized(self) {
+        self.downloadJobs[jobId] = job;
+    }
+
+    __weak A2PluginJSRuntime *weakSelf = self;
+    A2PluginJSDownloadCancel cancel =
+        scheduler(url, self.manifest.networkDomains, destPath, sha256.length ? sha256 : nil,
+                  maxBytes,
+                  ^(int64_t receivedBytes, int64_t totalBytes) {
+        A2PluginJSRuntime *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        @synchronized(strongSelf) {
+            NSMutableDictionary *current = strongSelf.downloadJobs[jobId];
+            if (current == nil) return;
+            current[@"received"] = @(MAX((int64_t)0, receivedBytes));
+            current[@"total"] = @(totalBytes);
+        }
+        dispatch_async(strongSelf.queue, ^{
+            [strongSelf invokeCallbackNamed:@"onDownloadProgress"
+                                  arguments:@[ jobId, @(MAX((int64_t)0, receivedBytes)),
+                                                @(totalBytes) ]
+                                     result:NULL
+                                      error:NULL];
+        });
+    },
+                  ^(BOOL success, NSError *transportError) {
+        A2PluginJSRuntime *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        @synchronized(strongSelf) {
+            [strongSelf.downloadJobs removeObjectForKey:jobId];
+            if (strongSelf.activeDownloadCount > 0) strongSelf.activeDownloadCount--;
+        }
+        @synchronized([A2PluginJSRuntime class]) {
+            if (gA2PluginJSActiveDownloads > 0) gA2PluginJSActiveDownloads--;
+        }
+        NSDictionary<NSFileAttributeKey, id> *attrs =
+            [NSFileManager.defaultManager attributesOfItemAtPath:destPath error:NULL];
+        unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+        NSMutableDictionary *result = [@{
+            @"ok": @(success),
+            @"token": destToken,
+            @"size": @(size),
+        } mutableCopy];
+        if (sha256.length) result[@"sha256"] = sha256;
+        if (!success) result[@"error"] = transportError.localizedDescription ?: @"下载失败";
+        [strongSelf logLine:[NSString stringWithFormat:
+                             @"[A2-PLUGIN-JS] download job=%@ state=%@ size=%llu%@",
+                             jobId, success ? @"completed" : @"failed", size,
+                             success ? @"" : [NSString stringWithFormat:@" error=%@",
+                                              result[@"error"] ?: @"?"]]];
+        dispatch_async(strongSelf.queue, ^{
+            [strongSelf invokeCallbackNamed:@"onDownloadComplete"
+                                  arguments:@[ jobId, result ]
+                                     result:NULL
+                                      error:NULL];
+        });
+    });
+    if (cancel == nil) {
+        @synchronized(self) {
+            [self.downloadJobs removeObjectForKey:jobId];
+            if (self.activeDownloadCount > 0) self.activeDownloadCount--;
+        }
+        @synchronized([A2PluginJSRuntime class]) {
+            if (gA2PluginJSActiveDownloads > 0) gA2PluginJSActiveDownloads--;
+        }
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_NOT_SUPPORTED",
+                                      @"下载调度器未返回可取消任务");
+        return nil;
+    }
+    @synchronized(self) {
+        self.downloadJobs[jobId][@"cancel"] = [cancel copy];
+    }
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] download job=%@ state=running host=%@ maxBytes=%llu",
+                   jobId, url.host, maxBytes]];
+    return jobId;
+}
+
+- (BOOL)cancelDownloadJob:(NSString *)jobId error:(NSError **)error {
+    if (![self.grantedPermissions containsObject:@"download.fetch"]) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_FORBIDDEN_ARG",
+                                      @"缺少 download.fetch");
+        return NO;
+    }
+    A2PluginJSDownloadCancel cancel = nil;
+    @synchronized(self) {
+        cancel = self.downloadJobs[jobId][@"cancel"];
+        if (cancel != nil) self.downloadJobs[jobId][@"state"] = @"cancelled";
+    }
+    if (cancel == nil) {
+        if (error) *error = A2JSError(A2PluginJSRuntimeErrorResult, @"E_INVALID_ARG",
+                                      @"未知 jobId");
+        return NO;
+    }
+    cancel();
+    [self logLine:[NSString stringWithFormat:
+                   @"[A2-PLUGIN-JS] download job=%@ state=cancelled cleanup=engine", jobId]];
+    return YES;
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)downloadJobList {
+    NSMutableArray *out = [NSMutableArray array];
+    @synchronized(self) {
+        for (NSString *jobId in self.downloadJobs) {
+            NSMutableDictionary *copy = [self.downloadJobs[jobId] mutableCopy];
+            [copy removeObjectForKey:@"cancel"];
+            [out addObject:copy];
+        }
+    }
+    return out;
 }
 
 #pragma mark - 卸载
@@ -3510,6 +3869,15 @@ static BOOL A2PluginHostLooksPrivate(NSString *host) {
     self.context = nil;
     [self.fileTokens removeAllObjects];
     [self.basePathTokens removeAllObjects];
+    @synchronized(self) {
+        for (NSMutableDictionary *job in self.downloadJobs.allValues) {
+            A2PluginJSDownloadCancel cancel = job[@"cancel"];
+            if (cancel != nil) cancel();
+        }
+        [self.downloadJobs removeAllObjects];
+        [self.downloadSources removeAllObjects];
+        self.activeDownloadCount = 0;
+    }
     [self logLine:[NSString stringWithFormat:@"已卸载 %@", self.pluginId]];
 }
 

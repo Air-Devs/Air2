@@ -411,6 +411,45 @@ static NSString *A2CNilableString(NSString *_Nullable value) {
 
 @end
 
+#pragma mark - P4 下载源 / 版本过滤
+
+@interface A2PluginDownloadSource ()
+@property (nonatomic, copy) NSString *pluginId;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *urlTemplate;
+@property (nonatomic, assign) NSInteger priority;
+@end
+@implementation A2PluginDownloadSource
+@end
+
+@interface A2PluginVersionFilter ()
+@property (nonatomic, copy) NSString *pluginId;
+@property (nonatomic, copy) NSArray<NSString *> *hidePatterns;
+@property (nonatomic, copy) NSArray<NSString *> *pinPatterns;
+@end
+@implementation A2PluginVersionFilter
+- (BOOL)hidesVersionName:(NSString *)name {
+    if (name.length == 0) return NO;
+    for (NSString *pattern in self.hidePatterns) {
+        if (pattern.length > 0 &&
+            [name rangeOfString:pattern options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
+- (BOOL)pinsVersionName:(NSString *)name {
+    if (name.length == 0) return NO;
+    for (NSString *pattern in self.pinPatterns) {
+        if (pattern.length > 0 &&
+            [name rangeOfString:pattern options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
+@end
+
 #pragma mark - 排序键
 
 /// 全升序：插件级 priority → 层 → pluginId → 条目 priority → 声明下标。
@@ -544,6 +583,8 @@ static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
 @property (nonatomic, copy) NSArray<A2PluginSlotContribution *> *slotContributions;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *themeTokens;
 @property (nonatomic, strong, nullable) A2PluginVersionDecoration *versionDecoration;
+@property (nonatomic, copy) NSArray<A2PluginDownloadSource *> *downloadSources;
+@property (nonatomic, strong, nullable) A2PluginVersionFilter *versionFilter;
 @property (nonatomic, copy) NSArray<A2PluginPageDescriptor *> *pages;
 @property (nonatomic, copy) NSArray<NSString *> *diagnostics;
 
@@ -574,6 +615,14 @@ static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
                     priority:(NSInteger)priority
                       outDec:(A2PluginVersionDecoration **)outDecoration
                        error:(NSError **)error;
++ (BOOL)parseDownloadSources:(id)value
+                    pluginId:(NSString *)pluginId
+                  outSources:(NSArray<A2PluginDownloadSource *> **)outSources
+                       error:(NSError **)error;
++ (BOOL)parseVersionFilter:(id)value
+                  pluginId:(NSString *)pluginId
+                 outFilter:(A2PluginVersionFilter **)outFilter
+                     error:(NSError **)error;
 + (BOOL)parsePageItem:(id)rawItem
                 field:(NSString *)field
              pluginId:(NSString *)pluginId
@@ -1095,8 +1144,10 @@ static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
         }
     }
 
-    // ⑦ contributes：数据层贡献。P2 只认 versionDecorate；downloadSources / versionFilter 属 P4。
+    // ⑦ contributes：数据层贡献（versionDecorate / downloadSources / versionFilter）
     A2PluginVersionDecoration *decoration = nil;
+    NSArray<A2PluginDownloadSource *> *downloadSources = @[];
+    A2PluginVersionFilter *versionFilter = nil;
     id contributesValue = [dictionary objectForKey:@"contributes"];
     if (contributesValue != nil) {
         if (!A2CIsDictionary(contributesValue)) {
@@ -1107,15 +1158,28 @@ static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
         NSDictionary *contributes = (NSDictionary *)contributesValue;
         for (id key in contributes) {
             if ([key isEqual:@"versionDecorate"]) continue;
-            if ([key isEqual:@"downloadSources"] || [key isEqual:@"versionFilter"]) {
-                A2CFail(error, A2PluginContributionErrorContribUnknown,
-                        [NSString stringWithFormat:@"contributes.%@", key],
-                        @"contributes.%@ 属 P4 的数据层贡献点，本宿主阶段（P2）不支持", key);
-                return nil;
+            if ([key isEqual:@"downloadSources"]) {
+                if (![self parseDownloadSources:contributes[key]
+                                        pluginId:pluginId
+                                      outSources:&downloadSources
+                                           error:error]) {
+                    return nil;
+                }
+                continue;
+            }
+            if ([key isEqual:@"versionFilter"]) {
+                if (![self parseVersionFilter:contributes[key]
+                                     pluginId:pluginId
+                                    outFilter:&versionFilter
+                                        error:error]) {
+                    return nil;
+                }
+                continue;
             }
             A2CFail(error, A2PluginContributionErrorContribUnknown,
                     [NSString stringWithFormat:@"contributes.%@", key],
-                    @"未知数据层贡献点「contributes.%@」：本阶段只允许 versionDecorate", key);
+                    @"未知数据层贡献点「contributes.%@」：只允许 versionDecorate / "
+                    @"downloadSources / versionFilter", key);
             return nil;
         }
         id decorateValue = [contributes objectForKey:@"versionDecorate"];
@@ -1165,6 +1229,16 @@ static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
                 @"contributes.versionDecorate 声明了版本行装饰，但没有申请 version.decorate 权限");
         return nil;
     }
+    if (downloadSources.count > 0 && ![permissions containsObject:@"download.source"]) {
+        A2CFail(error, A2PluginContributionErrorContribPermission, @"permissions",
+                @"contributes.downloadSources 需要 download.source 权限");
+        return nil;
+    }
+    if (versionFilter != nil && ![permissions containsObject:@"version.filter"]) {
+        A2CFail(error, A2PluginContributionErrorContribPermission, @"permissions",
+                @"contributes.versionFilter 需要 version.filter 权限");
+        return nil;
+    }
 
     A2PluginContributionSet *set = [[A2PluginContributionSet alloc] init];
     set.pluginId = pluginId;
@@ -1174,6 +1248,8 @@ static NSSet<NSString *> *A2CPageAllowedFields(NSString *component) {
     set.slotContributions = [NSArray arrayWithArray:slots];
     set.themeTokens = [NSDictionary dictionaryWithDictionary:themeTokens];
     set.versionDecoration = decoration;
+    set.downloadSources = downloadSources;
+    set.versionFilter = versionFilter;
     set.pages = [NSArray arrayWithArray:pages];
     set.diagnostics = [NSArray arrayWithArray:diagnostics];
     return set;
@@ -2340,6 +2416,137 @@ static BOOL A2CIsActionIdentifier(NSString *value) {
     return YES;
 }
 
+#pragma mark - P4 数据层贡献解析
+
++ (BOOL)parseDownloadSources:(id)value
+                    pluginId:(NSString *)pluginId
+                  outSources:(NSArray<A2PluginDownloadSource *> **)outSources
+                       error:(NSError **)error {
+    if (![value isKindOfClass:NSArray.class]) {
+        A2CFail(error, A2PluginContributionErrorField, @"contributes.downloadSources",
+                @"contributes.downloadSources 必须是数组");
+        return NO;
+    }
+    NSArray *items = (NSArray *)value;
+    if (items.count > 8) {
+        A2CFail(error, A2PluginContributionErrorField, @"contributes.downloadSources",
+                @"contributes.downloadSources 最多 8 条");
+        return NO;
+    }
+    NSMutableArray<A2PluginDownloadSource *> *result = [NSMutableArray array];
+    for (id raw in items) {
+        if (!A2CIsDictionary(raw)) {
+            A2CFail(error, A2PluginContributionErrorField, @"contributes.downloadSources",
+                    @"downloadSources 条目必须是对象");
+            return NO;
+        }
+        NSDictionary *item = (NSDictionary *)raw;
+        for (id key in item) {
+            if (![key isKindOfClass:NSString.class] ||
+                ![@[@"name", @"urlTemplate", @"priority"] containsObject:key]) {
+                A2CFail(error, A2PluginContributionErrorField, @"contributes.downloadSources",
+                        @"downloadSources 条目出现未知字段「%@」", key);
+                return NO;
+            }
+        }
+        id nameValue = item[@"name"];
+        id urlValue = item[@"urlTemplate"];
+        if (!A2CIsString(nameValue) || [(NSString *)nameValue length] == 0 ||
+            [(NSString *)nameValue length] > 64) {
+            A2CFail(error, A2PluginContributionErrorField, @"contributes.downloadSources.name",
+                    @"name 必须是 1～64 字符");
+            return NO;
+        }
+        if (!A2CIsString(urlValue) || [(NSString *)urlValue length] < 8 ||
+            [(NSString *)urlValue length] > 512 ||
+            ![((NSString *)urlValue) hasPrefix:@"https://"]) {
+            A2CFail(error, A2PluginContributionErrorField,
+                    @"contributes.downloadSources.urlTemplate",
+                    @"urlTemplate 必须是 https:// 开头、8～512 字符");
+            return NO;
+        }
+        NSInteger priority = 50;
+        id priorityValue = item[@"priority"];
+        if (priorityValue != nil) {
+            if (![priorityValue isKindOfClass:NSNumber.class]) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        @"contributes.downloadSources.priority",
+                        @"priority 必须是 0～100 的整数");
+                return NO;
+            }
+            priority = [priorityValue integerValue];
+            if (priority < 0 || priority > 100) {
+                A2CFail(error, A2PluginContributionErrorField,
+                        @"contributes.downloadSources.priority",
+                        @"priority 必须是 0～100 的整数");
+                return NO;
+            }
+        }
+        A2PluginDownloadSource *source = [[A2PluginDownloadSource alloc] init];
+        source.pluginId = pluginId;
+        source.name = (NSString *)nameValue;
+        source.urlTemplate = (NSString *)urlValue;
+        source.priority = priority;
+        [result addObject:source];
+    }
+    if (outSources) *outSources = result;
+    return YES;
+}
+
++ (BOOL)parseVersionFilter:(id)value
+                  pluginId:(NSString *)pluginId
+                 outFilter:(A2PluginVersionFilter **)outFilter
+                     error:(NSError **)error {
+    if (!A2CIsDictionary(value)) {
+        A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
+                @"contributes.versionFilter 必须是对象");
+        return NO;
+    }
+    NSDictionary *dict = (NSDictionary *)value;
+    for (id key in dict) {
+        if (![key isKindOfClass:NSString.class] ||
+            ![@[@"hidePatterns", @"pinPatterns"] containsObject:key]) {
+            A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
+                    @"versionFilter 出现未知字段「%@」", key);
+            return NO;
+        }
+    }
+    NSArray<NSString *> *(^patterns)(NSString *) = ^NSArray<NSString *> *(NSString *key) {
+        id raw = dict[key];
+        if (raw == nil) return @[];
+        if (![raw isKindOfClass:NSArray.class] || [(NSArray *)raw count] > 32) return nil;
+        NSMutableArray<NSString *> *out = [NSMutableArray array];
+        for (id pattern in (NSArray *)raw) {
+            if (!A2CIsString(pattern) || [(NSString *)pattern length] == 0 ||
+                [(NSString *)pattern length] > 64 ||
+                [((NSString *)pattern) rangeOfCharacterFromSet:
+                 NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+                return nil;
+            }
+            [out addObject:(NSString *)pattern];
+        }
+        return out;
+    };
+    NSArray<NSString *> *hide = patterns(@"hidePatterns");
+    NSArray<NSString *> *pin = patterns(@"pinPatterns");
+    if (hide == nil || pin == nil) {
+        A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
+                @"hidePatterns / pinPatterns 必须是 ≤32 条、每条 1～64 字符的字符串数组");
+        return NO;
+    }
+    if (hide.count == 0 && pin.count == 0) {
+        A2CFail(error, A2PluginContributionErrorField, @"contributes.versionFilter",
+                @"versionFilter 至少要给 hidePatterns 或 pinPatterns");
+        return NO;
+    }
+    A2PluginVersionFilter *filter = [[A2PluginVersionFilter alloc] init];
+    filter.pluginId = pluginId;
+    filter.hidePatterns = hide;
+    filter.pinPatterns = pin;
+    if (outFilter) *outFilter = filter;
+    return YES;
+}
+
 #pragma mark 查询
 
 - (NSArray<A2PluginSlotContribution *> *)contributionsForSlot:(NSString *)slot {
@@ -2638,6 +2845,14 @@ static const void *kA2ContributionQueueKey = &kA2ContributionQueueKey;
         if (set.versionDecoration != nil) [result addObject:set.versionDecoration];
     }
     return [result sortedArrayUsingFunction:A2CCompareDecorations context:NULL];
+}
+
+- (NSArray<A2PluginVersionFilter *> *)versionFilters {
+    NSMutableArray<A2PluginVersionFilter *> *result = [NSMutableArray array];
+    for (A2PluginContributionSet *set in [self a2_sortedSetsIn:[self a2_setsSnapshot]]) {
+        if (set.versionFilter != nil) [result addObject:set.versionFilter];
+    }
+    return result;
 }
 
 - (NSArray<NSString *> *)diagnostics {

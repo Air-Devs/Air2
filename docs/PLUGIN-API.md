@@ -319,12 +319,16 @@ zip；zip64 / 加密 / 多卷 / 其它压缩算法 ⇒ `E_NOT_SUPPORTED`。
 
 ### 4.8 `air2.download` 的方法
 
+`air2.download` 只在申请了 `download.source` 或 `download.fetch` 时存在；方法按权限注入：
+没有 `download.source` 时 `addSource` 不存在；没有 `download.fetch`（或缺少
+`network.http` / `network.domains`）时 `fetchToFile` / `cancel` / `listJobs` 不存在。
+
 | 方法 | 权限 | 说明 |
 |---|---|---|
-| `download.addSource(descriptor)` | `download.source` | 追加候选源；与 manifest `contributes.downloadSources` 同构 |
-| `download.fetchToFile({ url, destToken, sha256?, maxBytes? })` | `download.fetch` + `network.http` | **异步任务**：立即返回 `jobId`，完成后回调 `onDownloadComplete` |
-| `download.cancel(jobId)` | `download.fetch` | 取消任务；已写入的部分文件删除 |
-| `download.listJobs()` | `download.fetch` | 当前插件的任务列表 |
+| `download.addSource({ name, urlTemplate, priority? })` | `download.source` | 追加候选源；`urlTemplate` 必须 `https://`，priority 0～100。**只追加**，不改官方候选顺序/校验 |
+| `download.fetchToFile({ url, destToken, sha256?, maxBytes? })` | `download.fetch` + `network.http` | **异步任务**：立即返回 `jobId`；`destToken` 必须是可写的 `pluginCache` / `tmp` token；单文件 ≤ 512 MB |
+| `download.cancel(jobId)` | `download.fetch` | 取消任务；宿主删除 `.part` / 未完成文件 |
+| `download.listJobs()` | `download.fetch` | 当前插件的任务列表（不含可调用对象） |
 
 下载事件：
 
@@ -335,8 +339,14 @@ onDownloadComplete(jobId, result) {
 }
 ```
 
-`fetchToFile` 不阻塞插件队列：宿主在独立下载队列执行，事件回到插件串行队列。
-单插件并发 ≤ 3，全局 ≤ 8；单文件 ≤ 512 MB；`sha256` 不匹配 → 删除临时文件并 `ok:false`。
+边界：
+
+- `fetchToFile` 不阻塞插件队列：宿主在独立下载队列执行，事件回到插件串行队列。
+- 单插件并发 ≤ 3，全局 ≤ 8；超过报 `E_BUDGET`。
+- `sha256` 必须是 64 位小写/大写 hex；不匹配 → 删除临时文件并 `ok:false`。
+- `maxBytes` 默认且上限 512 MB；下载中超过立即取消并清理。
+- 域名仍受 `manifest.network.domains` 约束；重定向同样只能落在已声明域名。
+- `download.source` 只把候选源追加到运行时列表，不改变官方源的顺序与校验。
 
 ### 4.9 `air2.instance` 的方法
 
@@ -351,7 +361,10 @@ onDownloadComplete(jobId, result) {
 | `onBeforeEdit(instance, changes)` | `instance.guard` | 同上；`changes` 是拟修改的字段摘要，不含账号 |
 
 `instance.guard` 只能否决，不能改实例数据。宿主在用户点击「打开 / 编辑」后、真正执行前调用；
-超时 60 秒视为允许并记诊断。
+超时 60 秒视为允许并记诊断。未授权 / 未定义回调 / 回调异常 / 返回格式不合法都按允许。
+
+本批实现只接受 `{ allow: boolean, message?: string }`；`ui.confirm` / `promptSecret`
+交互面不在本批范围内，插件不要在 guard 里依赖它们。
 
 ---
 

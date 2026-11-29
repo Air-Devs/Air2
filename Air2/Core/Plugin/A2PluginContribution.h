@@ -252,6 +252,26 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 @end
 
+#pragma mark - P4 数据层贡献
+
+/// `contributes.downloadSources[]`：只追加候选源，不改变官方候选顺序/校验。
+@interface A2PluginDownloadSource : NSObject
+@property (nonatomic, copy, readonly) NSString *pluginId;
+@property (nonatomic, copy, readonly) NSString *name;
+@property (nonatomic, copy, readonly) NSString *urlTemplate;
+@property (nonatomic, assign, readonly) NSInteger priority;
+@end
+
+/// `contributes.versionFilter`：固定字符串模式（大小写不敏感子串），只影响显示。
+@interface A2PluginVersionFilter : NSObject
+@property (nonatomic, copy, readonly) NSString *pluginId;
+@property (nonatomic, copy, readonly) NSArray<NSString *> *hidePatterns;
+@property (nonatomic, copy, readonly) NSArray<NSString *> *pinPatterns;
+/// 大小写不敏感子串匹配；只用于显示层。
+- (BOOL)hidesVersionName:(NSString *)name;
+- (BOOL)pinsVersionName:(NSString *)name;
+@end
+
 #pragma mark - v3 静态页面（P3b 最小版）
 
 /// `ui.pages[]` 的一条。当前只接受 `mode: static` + 内联 `root`：
@@ -302,6 +322,12 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 /// 版本行装饰；没声明时为 nil。
 @property (nonatomic, strong, readonly, nullable) A2PluginVersionDecoration *versionDecoration;
+
+/// P4：下载候选源（`contributes.downloadSources`；只追加）。
+@property (nonatomic, copy, readonly) NSArray<A2PluginDownloadSource *> *downloadSources;
+
+/// P4：版本过滤（`contributes.versionFilter`；只影响显示）。
+@property (nonatomic, strong, readonly, nullable) A2PluginVersionFilter *versionFilter;
 
 /// v3 静态页面（`ui.pages`，按声明顺序）；没声明为空数组。
 @property (nonatomic, copy, readonly) NSArray<A2PluginPageDescriptor *> *pages;
@@ -408,6 +434,9 @@ FOUNDATION_EXPORT NSString *_Nullable A2PluginThemeTokenRole(NSString *_Nullable
 
 /// 全部版本行装饰，按排序键升序（多个插件同时装饰时宿主按此顺序叠加）。
 @property (nonatomic, copy, readonly) NSArray<A2PluginVersionDecoration *> *versionDecorations;
+
+/// P4：所有插件的版本过滤（按注册顺序；UI 只读）。
+@property (nonatomic, copy, readonly) NSArray<A2PluginVersionFilter *> *versionFilters;
 
 /// 全部降级诊断（带插件前缀），按 pluginId 字典序。
 @property (nonatomic, copy, readonly) NSArray<NSString *> *diagnostics;

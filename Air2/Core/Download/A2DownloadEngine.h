@@ -82,6 +82,12 @@ typedef void (^A2DownloadCompletion)(BOOL success, NSError * _Nullable error);
 @property (nonatomic, copy) NSArray<NSURL *> *candidateURLs;
 /// 期望的 SHA1（十六进制，比较忽略大小写）；nil 则跳过
 @property (nonatomic, copy, nullable) NSString *expectedSHA1;
+/// P4：期望的 SHA256（十六进制）；与 expectedSHA1 同时存在时优先 SHA256
+@property (nonatomic, copy, nullable) NSString *expectedSHA256;
+/// P4：单文件上限（0 = 不限制）；超过时取消并清理 .part
+@property (nonatomic, assign) unsigned long long maxBytes;
+/// P4：允许的重定向目标 host（空 = 不额外限制，保持旧行为）
+@property (nonatomic, copy, nullable) NSArray<NSString *> *allowedRedirectHosts;
 /// 目标文件绝对路径（校验通过后原子替换）
 @property (nonatomic, copy) NSString *destinationPath;
 /// 断点续传的存取键；nil 时按 destinationPath + 首个 URL 稳定派生

@@ -80,6 +80,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) NSString *(^instanceDirectoryResolver)(NSString *instanceId);
 @property (nonatomic, copy, nullable) A2PluginJSExportSink exportSink;
 @property (nonatomic, copy, nullable) A2PluginJSNetworkRequester networkRequester;
+@property (nonatomic, copy, nullable) A2PluginJSDownloadScheduler downloadScheduler;
 
 /// 首帧之后调用一次：建上下文、按权限注入 air2.*、投递 onLoad/onBoot。
 /// **不阻塞主线程**：真正的载入在每个插件自己的串行队列上执行。
@@ -93,6 +94,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// 按 id 取实例；没有则 nil。
 - (nullable A2PluginJSRuntime *)runtimeForPluginId:(NSString *)pluginId;
+
+/// P4：在「打开 / 编辑实例」前依次询问所有启用的 `instance.guard` 插件。
+/// **允许为默认**：没有权限 / 未定义回调 / 超时 / 回调异常都按 allow（并记诊断）。
+/// 只能得到 allow/deny + message，不能修改 instance/changes。
+/// 调用方可在主线程调用；内部为每个插件队列等待并泵主 RunLoop（单次上限 60s + 2s 余量）。
+- (BOOL)evaluateInstanceGuardEvent:(NSString *)event
+                          instance:(NSDictionary<NSString *, id> *)instance
+                           changes:(nullable NSDictionary<NSString *, id> *)changes
+                             allow:(BOOL *)allow
+                           message:(NSString *_Nullable *_Nullable)message;
 
 @end
 

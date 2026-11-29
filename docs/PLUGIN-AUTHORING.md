@@ -233,8 +233,8 @@ v3（页面 / 覆盖）见 `PLUGIN-PAGE.md`：
 | 字段 | 需要权限 | 说明 |
 |---|---|---|
 | `versionDecorate` | `version.decorate` | `titleTemplate` / `subtitleTemplate` / `badge` / `icon`；只影响展示，宿主仍保存「真实名」 |
-| `downloadSources` | `download.source`（P4） | `[{ name, urlTemplate, priority? }]`，**只能追加候选**，不能改引擎顺序 |
-| `versionFilter` | `version.filter`（P4） | `hidePatterns` / `pinPatterns`，只影响展示与选择，不删文件 |
+| `downloadSources` | `download.source`（P4） | `[{ name, urlTemplate, priority? }]`，`urlTemplate` 必须 `https://`；**只能追加候选**，不能改引擎顺序/校验 |
+| `versionFilter` | `version.filter`（P4） | `hidePatterns` 隐藏、`pinPatterns` 置顶；大小写不敏感**子串**匹配，各 ≤32 条；只影响显示，不删/改文件 |
 
 ### 3.6 `files`
 

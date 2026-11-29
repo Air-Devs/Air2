@@ -1539,6 +1539,215 @@ static void testNetworkSurface(void) {
     eqStr(shapeJSON[@"net"], @"undefined", @"无 network.http ⇒ air2.net 不存在");
 }
 
+static void testDownloadSurface(void) {
+    printf("\n--- air2.download / download.source / fetch ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+
+    NSString *sourceScript =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = { source: typeof air2.download, add: typeof air2.download.addSource,\n"
+        @"              fetch: typeof air2.download.fetchToFile };\n"
+        @"  try { out.added = air2.download.addSource({ name: 'Mirror',\n"
+        @"      urlTemplate: 'https://cdn.example.com/{path}', priority: 10 }); }\n"
+        @"  catch (e) { out.error = e.code; }\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    A2PluginJSRuntime *sourceRuntime = MakeNetworkRuntime(
+        sourceScript, @[ @"download.source" ], @[], [NSSet setWithObject:@"download.source"], NULL);
+    NSError *error = nil;
+    ok(LoadRuntime(sourceRuntime, &error), @"download.source 插件载入");
+    NSDictionary *sourceJSON = RenderJSON(sourceRuntime, &error);
+    eqStr(sourceJSON[@"source"], @"object", @"download.source ⇒ air2.download 存在");
+    eqStr(sourceJSON[@"add"], @"function", @"download.source ⇒ addSource 存在");
+    eqStr(sourceJSON[@"fetch"], @"undefined", @"无 download.fetch ⇒ fetchToFile 不存在");
+    ok([sourceJSON[@"added"][@"name"] isEqualToString:@"Mirror"], @"addSource 返回描述符");
+    eqInt((NSInteger)sourceRuntime.pendingDownloadSources.count, 1, @"候选源已追加");
+
+    NSString *fetchScript =
+        @"var events = [];\n"
+        @"definePlugin({\n"
+        @"  onDownloadProgress: function (id, received, total) {\n"
+        @"    events.push({ kind: 'progress', id: id, received: received, total: total });\n"
+        @"  },\n"
+        @"  onDownloadComplete: function (id, result) {\n"
+        @"    events.push({ kind: 'complete', id: id, ok: result.ok, size: result.size });\n"
+        @"  },\n"
+        @"  render: function () {\n"
+        @"    var out = { fetch: typeof air2.download.fetchToFile,\n"
+        @"                source: typeof air2.download.addSource,\n"
+        @"                jobs0: air2.download.listJobs().length };\n"
+        @"    try { air2.download.fetchToFile({ url: 'https://evil.example.net/x',\n"
+        @"        destToken: air2.paths.pluginCache('bad.bin') }); }\n"
+        @"    catch (e) { out.domain = e.code; }\n"
+        @"    try { air2.download.fetchToFile({ url: 'https://api.example.com/x',\n"
+        @"        destToken: air2.paths.pluginCache('bad.bin'), sha256: 'xyz' }); }\n"
+        @"    catch (e) { out.sha = e.code; }\n"
+        @"    out.job = air2.download.fetchToFile({ url: 'https://api.example.com/file.bin',\n"
+        @"        destToken: air2.paths.pluginCache('file.bin'),\n"
+        @"        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',\n"
+        @"        maxBytes: 12345 });\n"
+        @"    out.events = events;\n"
+        @"    return JSON.stringify(out);\n"
+        @"  }\n"
+        @"});\n";
+    A2PluginJSRuntime *fetchRuntime = MakeNetworkRuntime(
+        fetchScript,
+        @[ @"download.fetch", @"network.http" ],
+        @[ @"api.example.com" ],
+        [NSSet setWithArray:@[ @"download.fetch", @"network.http" ]],
+        NULL);
+    __block NSString *lastDest = nil;
+    __block NSString *lastSHA = nil;
+    __block unsigned long long lastMax = 0;
+    __block NSUInteger progressCalls = 0;
+    __block BOOL cancelled = NO;
+    __block BOOL fetchCompleted = NO;
+    fetchRuntime.downloadScheduler = ^A2PluginJSDownloadCancel(
+        NSURL *url, NSArray<NSString *> *domains, NSString *destinationPath,
+        NSString *sha256, unsigned long long maxBytes,
+        A2PluginJSDownloadProgress progress, A2PluginJSDownloadCompletion completion) {
+        (void)url;
+        (void)domains;
+        lastDest = [destinationPath copy];
+        lastSHA = [sha256 copy];
+        lastMax = maxBytes;
+        progress(5, 10);
+        progress(5, 10);
+        [@"download" writeToFile:destinationPath atomically:YES
+                        encoding:NSUTF8StringEncoding error:NULL];
+        fetchCompleted = YES;
+        completion(YES, nil);
+        return (A2PluginJSDownloadCancel)^{ cancelled = YES; };
+    };
+    error = nil;
+    ok(LoadRuntime(fetchRuntime, &error), @"download.fetch 插件载入");
+    NSDictionary *fetchJSON = RenderJSON(fetchRuntime, &error);
+    eqStr(fetchJSON[@"fetch"], @"function", @"download.fetch ⇒ fetchToFile 存在");
+    eqStr(fetchJSON[@"source"], @"undefined", @"无 download.source ⇒ addSource 不存在");
+    eqStr(fetchJSON[@"domain"], @"E_FORBIDDEN_ARG", @"下载域名未声明 ⇒ E_FORBIDDEN_ARG");
+    eqStr(fetchJSON[@"sha"], @"E_INVALID_ARG", @"非法 sha256 ⇒ E_INVALID_ARG");
+    ok([fetchJSON[@"job"] length] > 0, @"fetchToFile 立即返回 jobId");
+    ok(lastDest.length > 0 && [lastDest hasSuffix:@"file.bin"], @"destToken 解析为缓存文件");
+    eqStr(lastSHA, @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          @"sha256 传给调度器");
+    eqInt((NSInteger)lastMax, 12345, @"maxBytes 传给调度器");
+    ok(WaitUntil(^BOOL { return fetchCompleted; }, 2.0), @"下载调度器已完成");
+    NSDictionary *events = RenderJSON(fetchRuntime, &error);
+    ok([events[@"events"] isKindOfClass:NSArray.class], @"事件数组存在");
+    NSUInteger complete = 0, progress = 0;
+    for (NSDictionary *event in events[@"events"] ?: @[]) {
+        if ([event[@"kind"] isEqualToString:@"complete"]) complete++;
+        if ([event[@"kind"] isEqualToString:@"progress"]) progress++;
+    }
+    ok(progress >= 1, @"onDownloadProgress 被调用");
+    eqInt((NSInteger)complete, 1, @"onDownloadComplete 被调用一次");
+    (void)progressCalls;
+    (void)cancelled;
+
+    // cancel：调度器保持未完成，返回的 cancel block 必须被调用。
+    __block A2PluginJSDownloadCompletion heldCompletion = nil;
+    fetchRuntime.downloadScheduler = ^A2PluginJSDownloadCancel(
+        NSURL *url, NSArray<NSString *> *domains, NSString *destinationPath,
+        NSString *sha256, unsigned long long maxBytes,
+        A2PluginJSDownloadProgress progress, A2PluginJSDownloadCompletion completion) {
+        (void)url; (void)domains; (void)destinationPath; (void)sha256; (void)maxBytes;
+        (void)progress;
+        heldCompletion = [completion copy];
+        return (A2PluginJSDownloadCancel)^{ cancelled = YES; };
+    };
+    NSString *cancelScript =
+        @"definePlugin({ render: function () {\n"
+        @"  var out = {};\n"
+        @"  var id = air2.download.fetchToFile({ url: 'https://api.example.com/slow.bin',\n"
+        @"      destToken: air2.paths.pluginCache('slow.bin') });\n"
+        @"  air2.download.cancel(id);\n"
+        @"  out.jobs = air2.download.listJobs().length;\n"
+        @"  return JSON.stringify(out);\n"
+        @"}});\n";
+    A2PluginJSRuntime *cancelRuntime = MakeNetworkRuntime(
+        cancelScript,
+        @[ @"download.fetch", @"network.http" ],
+        @[ @"api.example.com" ],
+        [NSSet setWithArray:@[ @"download.fetch", @"network.http" ]],
+        NULL);
+    cancelRuntime.downloadScheduler = fetchRuntime.downloadScheduler;
+    ok(LoadRuntime(cancelRuntime, &error), @"cancel 插件载入");
+    NSDictionary *cancelJSON = RenderJSON(cancelRuntime, &error);
+    eqInt([cancelJSON[@"jobs"] integerValue], 1, @"cancel 后任务保留到完成回调（状态 cancelled）");
+    ok(cancelled, @"cancel 调用了调度器返回的取消 block");
+    (void)heldCompletion;
+}
+
+static void testInstanceGuard(void) {
+    printf("\n--- instance.guard onBeforeOpen / onBeforeEdit ---\n");
+    if (!A2PluginJSCoreAvailable()) {
+        printf("[skip] 没有 JavaScriptCore\n");
+        return;
+    }
+    NSString *script =
+        @"definePlugin({\n"
+        @"  onBeforeOpen: function (instance) {\n"
+        @"    return { allow: instance.id !== 'blocked', message: 'blocked by test' };\n"
+        @"  },\n"
+        @"  onBeforeEdit: function (instance, changes) {\n"
+        @"    return { allow: changes.safe === true };\n"
+        @"  },\n"
+        @"  render: function () { return 'ok'; }\n"
+        @"});\n";
+    A2PluginJSRuntime *runtime = MakeRuntime(script, @[ @"instance.guard" ],
+                                             [NSSet setWithObject:@"instance.guard"], nil, NULL);
+    NSError *error = nil;
+    ok(LoadRuntime(runtime, &error), @"instance.guard 插件载入");
+    __block BOOL allow = YES;
+    __block NSString *message = nil;
+    RunOnRuntimeQueue(runtime.queue, ^{
+        [runtime evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                   instance:@{ @"id": @"blocked" }
+                                    changes:nil
+                                      allow:&allow
+                                    message:&message
+                                      error:NULL];
+    });
+    ok(!allow, @"onBeforeOpen 可以 deny");
+    eqStr(message, @"blocked by test", @"deny 原因回传");
+    allow = NO;
+    RunOnRuntimeQueue(runtime.queue, ^{
+        [runtime evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                   instance:@{ @"id": @"ok" }
+                                    changes:nil
+                                      allow:&allow
+                                    message:&message
+                                      error:NULL];
+    });
+    ok(allow, @"onBeforeOpen 可以 allow");
+    allow = NO;
+    RunOnRuntimeQueue(runtime.queue, ^{
+        [runtime evaluateInstanceGuardEvent:@"onBeforeEdit"
+                                   instance:@{ @"id": @"ok" }
+                                    changes:@{ @"safe": @YES }
+                                      allow:&allow
+                                    message:&message
+                                      error:NULL];
+    });
+    ok(allow, @"onBeforeEdit 收到 changes 并可 allow");
+
+    A2PluginJSRuntime *noPermission = MakeRuntime(script, @[], [NSSet set], nil, NULL);
+    ok(LoadRuntime(noPermission, &error), @"无 instance.guard 插件载入");
+    allow = NO;
+    RunOnRuntimeQueue(noPermission.queue, ^{
+        [noPermission evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                         instance:@{ @"id": @"blocked" }
+                                          changes:nil
+                                            allow:&allow
+                                          message:&message
+                                            error:NULL];
+    });
+    ok(allow, @"未授权 instance.guard ⇒ 默认 allow");
+}
+
 #pragma mark - main
 
 int main(void) {
@@ -1563,6 +1772,8 @@ int main(void) {
         testCrossPluginTokenAndWrite();
         testExportAndArchive();
         testNetworkSurface();
+        testDownloadSurface();
+        testInstanceGuard();
         printf("\n结果：PASS=%d FAIL=%d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;
     }

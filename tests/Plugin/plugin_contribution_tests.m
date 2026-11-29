@@ -301,13 +301,35 @@ static void testUnknownContributionPoints(void) {
     expectError(@"E_CONTRIB_UNKNOWN", @"contributes.badge", error,
                 @"未知数据层贡献点报 E_CONTRIB_UNKNOWN");
 
-    // P4 的贡献点：是「认识的、但本阶段不支持」—— 报的码相同，原因要说得更具体。
+    // P4 的贡献点：本批起是「认识的、可生效」。
     NSMutableDictionary *p4 = BaseManifest();
-    [p4 setObject:@{ @"downloadSources": @[] } forKey:@"contributes"];
+    p4[@"permissions"] = @[ @"download.source", @"version.filter" ];
+    p4[@"contributes"] = @{
+        @"downloadSources": @[ @{ @"name": @"Mirror",
+                                  @"urlTemplate": @"https://cdn.example.com/{path}",
+                                  @"priority": @10 } ],
+        @"versionFilter": @{ @"hidePatterns": @[@"1.16.5"], @"pinPatterns": @[@"26.3"] },
+    };
     error = nil;
-    ok(Parse(p4, &error) == nil, @"contributes.downloadSources 在 P2 应被拒");
-    expectError(@"E_CONTRIB_UNKNOWN", @"contributes.downloadSources", error,
-                @"P4 贡献点报 E_CONTRIB_UNKNOWN 并说明阶段");
+    A2PluginContributionSet *p4Set = Parse(p4, &error);
+    ok(p4Set != nil, @"contributes.downloadSources / versionFilter 在 P4 可解析");
+    eqInt((NSInteger)p4Set.downloadSources.count, 1, @"downloadSources 解析");
+    eqStr(p4Set.downloadSources.firstObject.urlTemplate, @"https://cdn.example.com/{path}",
+          @"downloadSources 保留模板");
+    eqInt((NSInteger)p4Set.versionFilter.hidePatterns.count, 1, @"versionFilter.hidePatterns");
+    eqStr(p4Set.versionFilter.pinPatterns.firstObject, @"26.3", @"versionFilter.pinPatterns");
+    ok([p4Set.versionFilter hidesVersionName:@"1.16.5"], @"hidePatterns 子串匹配");
+    ok(![p4Set.versionFilter hidesVersionName:@"1.20.1"], @"hidePatterns 不误伤");
+    ok([p4Set.versionFilter pinsVersionName:@"26.3"], @"pinPatterns 子串匹配");
+
+    NSMutableDictionary *p4NoPermission = BaseManifest();
+    p4NoPermission[@"contributes"] = @{
+        @"downloadSources": @[ @{ @"name": @"Mirror",
+                                  @"urlTemplate": @"https://cdn.example.com/{path}" } ],
+    };
+    error = nil;
+    ok(Parse(p4NoPermission, &error) == nil, @"downloadSources 未申请权限被拒");
+    expectError(@"E_CONTRIB_PERM", @"permissions", error, @"downloadSources 权限检查");
 
     // v3 字段：P1 也会拦，但本层不能靠 P1 —— 这里再拦一次。
     NSMutableDictionary *v3Field = BaseManifest();

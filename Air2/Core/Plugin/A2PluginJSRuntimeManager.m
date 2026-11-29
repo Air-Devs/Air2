@@ -142,6 +142,7 @@
         runtime.instanceDirectoryResolver = self.instanceDirectoryResolver;
         runtime.exportSink = self.exportSink;
         runtime.networkRequester = self.networkRequester;
+        runtime.downloadScheduler = self.downloadScheduler;
         @synchronized(self) {
             self.runtimeMap[descriptor.pluginId] = runtime;
         }
@@ -224,6 +225,62 @@
     @synchronized(self) {
         return self.runtimeMap[pluginId];
     }
+}
+
+- (BOOL)evaluateInstanceGuardEvent:(NSString *)event
+                          instance:(NSDictionary<NSString *, id> *)instance
+                           changes:(NSDictionary<NSString *, id> *)changes
+                             allow:(BOOL *)allow
+                           message:(NSString * _Nullable * _Nullable)message {
+    if (allow) *allow = YES;
+    if (message) *message = nil;
+    for (A2PluginJSRuntime *runtime in [self runtimes]) {
+        if (!runtime.isBooted) continue;
+        __block BOOL childAllow = YES;
+        __block NSString *childMessage = nil;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_async(runtime.queue, ^{
+            @try {
+                [runtime evaluateInstanceGuardEvent:event
+                                           instance:instance
+                                            changes:changes
+                                              allow:&childAllow
+                                            message:&childMessage
+                                              error:NULL];
+            } @catch (NSException *exception) {
+                childAllow = YES;
+                [self logLine:[NSString stringWithFormat:
+                               @"instance.guard %@ 插件 %@ 异常（按允许）：%@",
+                               event, runtime.pluginId,
+                               exception.reason ?: exception.name]];
+            } @finally {
+                dispatch_semaphore_signal(done);
+            }
+        });
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:62.0];
+        BOOL finished = NO;
+        while (deadline.timeIntervalSinceNow > 0) {
+            if (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) == 0) {
+                finished = YES;
+                break;
+            }
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                                   beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+        if (!finished) {
+            [self logLine:[NSString stringWithFormat:
+                           @"instance.guard %@ 插件 %@ 超过 62s 未返回 ⇒ 按允许",
+                           event, runtime.pluginId]];
+            continue;
+        }
+        if (!childAllow) {
+            if (allow) *allow = NO;
+            if (message) *message = childMessage ?: @"实例守卫拒绝了本次操作";
+            return NO;
+        }
+        if (childMessage.length > 0 && message && *message == nil) *message = childMessage;
+    }
+    return YES;
 }
 
 @end

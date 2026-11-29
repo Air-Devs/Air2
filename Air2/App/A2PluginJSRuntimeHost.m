@@ -28,6 +28,7 @@
 #import <UIKit/UIKit.h>
 
 #import "A2Log.h"
+#import "A2DownloadEngine.h"
 #import "A2PluginContributionHost.h"
 #import "A2PluginInstaller.h"
 #import "A2PluginLaunchMerge.h"
@@ -352,6 +353,34 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
                     [session finishTasksAndInvalidate];
                 }];
             [task resume];
+        };
+        manager.downloadScheduler = ^(NSURL *url, NSArray<NSString *> *allowedDomains,
+                                      NSString *destinationPath, NSString *expectedSHA256,
+                                      unsigned long long maxBytes,
+                                      A2PluginJSDownloadProgress progress,
+                                      A2PluginJSDownloadCompletion completion) {
+            A2DownloadRequest *request = [A2DownloadRequest new];
+            request.candidateURLs = @[url];
+            request.destinationPath = destinationPath;
+            request.expectedSHA256 = expectedSHA256;
+            request.maxBytes = maxBytes;
+            request.allowedRedirectHosts = allowedDomains;
+            request.allowZipFallbackCheck = NO;
+            __block int64_t received = 0;
+            A2DownloadOperation *operation =
+                [[A2DownloadEngine sharedClient] startRequest:request
+                    progress:^(int64_t deltaBytes, int64_t totalExpectedBytes) {
+                        received = MAX((int64_t)0, received + deltaBytes);
+                        progress(received, totalExpectedBytes);
+                    }
+                    speed:nil
+                    completion:^(BOOL success, NSError *error) {
+                        completion(success, error);
+                    }];
+            if (operation == nil) return nil;
+            return (A2PluginJSDownloadCancel)^{
+                [[A2DownloadEngine sharedClient] cancelOperation:operation];
+            };
         };
     });
     return manager;

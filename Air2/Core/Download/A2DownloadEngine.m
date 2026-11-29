@@ -305,6 +305,9 @@ static NSInteger A2DownloadBaseLimit(void) {
     // 有期望大小且不一致，直接判无效
     if (self.request.expectedSize > 0 && (int64_t)size != self.request.expectedSize) return NO;
 
+    if (self.request.expectedSHA256.length > 0) {
+        return [[self sha256OfFile:path] caseInsensitiveCompare:self.request.expectedSHA256] == NSOrderedSame;
+    }
     if (self.request.expectedSHA1.length > 0) {
         return [[self sha1OfFile:path] caseInsensitiveCompare:self.request.expectedSHA1] == NSOrderedSame;
     }
@@ -588,6 +591,16 @@ static NSInteger A2DownloadBaseLimit(void) {
         // 迟到的旧 task 数据不写盘（换源/重试后 currentTask 已经换了）
         if (self.finished || (dataTask != self.currentTask)) return;
 
+        if (self.request.maxBytes > 0 &&
+            (unsigned long long)(self.receivedBytes + (int64_t)data.length) > self.request.maxBytes) {
+            [self closeFileHandle];
+            [self discardPartialDownload];
+            NSError *err = [self errorWithCode:A2DownloadErrorChecksumMismatch
+                                       message:@"超过 maxBytes 上限"];
+            [self handleCandidateFailure:err];
+            return;
+        }
+
         [self ensureFileHandleOpen];
 
         [self.writeBuffer appendData:data];
@@ -658,8 +671,17 @@ static NSInteger A2DownloadBaseLimit(void) {
     NSString *partPath = [self partFilePath];
     NSString *destPath = self.request.destinationPath;
 
-    // SHA1 校验
-    if (self.request.expectedSHA1.length > 0) {
+    // SHA256 / SHA1 校验（有 SHA256 时优先）
+    if (self.request.expectedSHA256.length > 0) {
+        NSString *actual = [self sha256OfFile:partPath];
+        if (!actual || [actual caseInsensitiveCompare:self.request.expectedSHA256] != NSOrderedSame) {
+            [[NSFileManager defaultManager] removeItemAtPath:partPath error:nil];
+            NSError *err = [self errorWithCode:A2DownloadErrorChecksumMismatch
+                                       message:@"SHA256 校验失败"];
+            [self handleCandidateFailure:err];
+            return;
+        }
+    } else if (self.request.expectedSHA1.length > 0) {
         NSString *actual = [self sha1OfFile:partPath];
         if (!actual || [actual caseInsensitiveCompare:self.request.expectedSHA1] != NSOrderedSame) {
             [[NSFileManager defaultManager] removeItemAtPath:partPath error:nil];
@@ -671,7 +693,8 @@ static NSInteger A2DownloadBaseLimit(void) {
     }
 
     // zip 兜底校验
-    if (self.request.expectedSHA1.length == 0 && self.request.allowZipFallbackCheck) {
+    if (self.request.expectedSHA1.length == 0 && self.request.expectedSHA256.length == 0 &&
+        self.request.allowZipFallbackCheck) {
         NSString *ext = destPath.pathExtension.lowercaseString;
         if (([ext isEqualToString:@"zip"] || [ext isEqualToString:@"jar"])
             && ![self hasValidZipEOCD:partPath]) {
@@ -925,6 +948,28 @@ static NSInteger A2DownloadBaseLimit(void) {
     return hex;
 }
 
+/// P4：流式 SHA256（插件 download.fetch 的 sha256 校验）
+- (nullable NSString *)sha256OfFile:(NSString *)path {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!fh) return nil;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    while (YES) {
+        @autoreleasepool {
+            NSData *chunk = nil;
+            @try { chunk = [fh readDataOfLength:256 * 1024]; } @catch (NSException *e) { break; }
+            if (chunk.length == 0) break;
+            CC_SHA256_Update(&ctx, chunk.bytes, (CC_LONG)chunk.length);
+        }
+    }
+    [fh closeFile];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
 /// 从文件尾扫 EOCD 签名（PK\x05\x06）做 zip 完整性兜底
 - (BOOL)hasValidZipEOCD:(NSString *)path {
     NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
@@ -1138,6 +1183,26 @@ didReceiveResponse:(NSURLResponse *)response
     A2FileFetcher *fetcher = [self fetcherForTask:dataTask];
     if (!fetcher) { completionHandler(NSURLSessionResponseCancel); return; }
     [fetcher handleResponse:response forTask:dataTask completionHandler:completionHandler];
+}
+
+- (void)URLSession:(NSURLSession *)session
+                          task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+                    newRequest:(NSURLRequest *)request
+             completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    (void)session;
+    (void)response;
+    A2FileFetcher *fetcher = [self fetcherForTask:task];
+    NSArray<NSString *> *allowed = fetcher.request.allowedRedirectHosts;
+    if (allowed.count == 0) {
+        completionHandler(request);
+        return;
+    }
+    NSString *host = request.URL.host.lowercaseString;
+    BOOL hostOK = host.length > 0 && [allowed containsObject:host];
+    BOOL downgrade = [task.originalRequest.URL.scheme.lowercaseString isEqualToString:@"https"] &&
+                     [request.URL.scheme.lowercaseString isEqualToString:@"http"];
+    completionHandler(hostOK && !downgrade ? request : nil);
 }
 
 - (void)URLSession:(NSURLSession *)session
