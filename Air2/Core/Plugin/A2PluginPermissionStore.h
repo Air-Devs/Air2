@@ -131,6 +131,11 @@ typedef NS_ENUM(NSInteger, A2PluginMilestone) {
 /// 里程碑的展示名（`P3a` / `P4` …）。
 FOUNDATION_EXPORT NSString *A2PluginMilestoneName(A2PluginMilestone milestone);
 
+/// ★当前宿主实际支持的权限里程碑（唯一真相源）★。
+/// 权限页 / 详情页 / 安装确认都用它比较 `info.milestone`，不要在各处写死。
+/// P5 的 `ui.web` / `native.module` 仍高于本值 ⇒ 继续显示「当前版本不可用」。
+FOUNDATION_EXPORT A2PluginMilestone A2PluginHostMilestoneCurrent(void);
+
 #pragma mark - 目录条目
 
 /// 权限目录的一条。只读：构造完不再改，UI 可以随意传递。

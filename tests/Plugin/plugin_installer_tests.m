@@ -25,6 +25,7 @@
 #import "A2PluginInstaller.h"
 #import "A2PluginLaunchChainRisk.h"
 #import "A2PluginManifest.h"
+#import "A2PluginPermissionStore.h"
 #import "A2PluginRegistry.h"
 #import "A2PluginUpdateService.h"
 
@@ -1262,6 +1263,31 @@ static void testUpdateInstallAndFailureKeepsOld(void) {
 
 #pragma mark - main
 
+static void testPermissionMilestoneCurrent(void) {
+    printf("\n--- P4 权限里程碑唯一真相源 ---\n");
+    A2PluginMilestone host = A2PluginHostMilestoneCurrent();
+    ok(host >= A2PluginMilestoneP4, @"当前宿主里程碑 ≥ P4");
+    eqInt((NSInteger)host, (NSInteger)A2PluginMilestoneP4, @"当前宿主里程碑 = P4");
+
+    NSArray<NSString *> *p4 = @[
+        @"network.http", @"download.source", @"download.fetch",
+        @"files.game.read", @"files.export", @"version.filter", @"instance.guard",
+    ];
+    for (NSString *permissionId in p4) {
+        A2PluginPermissionInfo *info = A2PluginPermissionInfoForId(permissionId);
+        ok(info != nil, [NSString stringWithFormat:@"P4 权限存在：%@", permissionId]);
+        ok(info != nil && info.milestone <= host,
+           [NSString stringWithFormat:@"P4 权限可授权：%@", permissionId]);
+    }
+    NSArray<NSString *> *p5 = @[ @"ui.web", @"native.module" ];
+    for (NSString *permissionId in p5) {
+        A2PluginPermissionInfo *info = A2PluginPermissionInfoForId(permissionId);
+        ok(info != nil, [NSString stringWithFormat:@"P5 权限存在：%@", permissionId]);
+        ok(info != nil && info.milestone > host,
+           [NSString stringWithFormat:@"P5 权限仍不可用：%@", permissionId]);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         testInstallSuccess();
@@ -1273,6 +1299,7 @@ int main(void) {
         testIntegrityTwoWayStrictness();
         testLaunchChainConfirmGate();
         testSourceValidation();
+        testPermissionMilestoneCurrent();
         testHTMLPagePackage();
         testV3StaticPagePackage();
         testUpdateCatalogValidation();

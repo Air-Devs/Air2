@@ -53,6 +53,11 @@
 
 > 当前宿主版本是 **0.1.0**。示例里写 `minHostVersion: "2.0.0"` 会被直接拒装；
 > 只有在确实用到新能力时才填下限，否则建议不填。
+>
+> 当前宿主**权限里程碑 = P4**（唯一来源：
+> `A2PluginHostMilestoneCurrent()`）。P4 的 `network.http` / `download.*` /
+> `files.game.read` / `files.export` / `instance.guard` / `version.filter` 可授权；
+> P5 的 `ui.web` / `native.module` 仍显示「当前版本不可用」。
 
 `apiVersion` 是**主版本号**，不是「API 1.3」这种小版本；小版本内的新增以
 「新字段 / 新命名空间」形式出现，旧插件不感知、不报错（见第九节）。

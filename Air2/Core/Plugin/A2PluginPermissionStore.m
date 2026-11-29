@@ -152,6 +152,12 @@ NSString *A2PluginMilestoneName(A2PluginMilestone milestone) {
     return @"";
 }
 
+A2PluginMilestone A2PluginHostMilestoneCurrent(void) {
+    // P4 文件 / 网络 / 下载 / 实例守卫 / 版本过滤已落地；
+    // P5（ui.web / native.module）仍不可用。
+    return A2PluginMilestoneP4;
+}
+
 #pragma mark - 目录内容（PLUGIN-SECURITY §2 / §3.2.1 / §9）
 
 /// ★插件文件能力的黑名单（决策 2026-11-21，`docs/PLUGIN-HOME-STATUS.md` 末尾第 3 条）★
