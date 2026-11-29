@@ -86,6 +86,8 @@ UPDATE_SERVICE_SRC = os.path.join(PLUGIN_DIR, "A2PluginUpdateService.m")
 LAUNCH_MERGE_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchMerge.m")
 LAUNCH_STATE_STORE_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchStateStore.m")
 LAUNCH_FILE_RESOLVER_SRC = os.path.join(PLUGIN_DIR, "A2PluginLaunchFileResolver.m")
+# P4：启动 tap 串行化（guard 评估期间 / 启动链进行中忽略重复点击）
+LAUNCH_TAP_GATE_SRC = os.path.join(UTILS_DIR, "A2LaunchTapGate.m")
 
 # 每个目标 = 一个可执行文件（用例各自用独立临时目录，互不污染）
 TARGETS = [
@@ -130,7 +132,7 @@ TARGETS = [
         "name": "plugin_launch_merge_tests",
         "test": os.path.join(HERE, "plugin_launch_merge_tests.m"),
         "sources": [LAUNCH_MERGE_SRC, LAUNCH_STATE_STORE_SRC, LAUNCH_FILE_RESOLVER_SRC,
-                    REGISTRY_SRC, MANIFEST_SRC],
+                    LAUNCH_TAP_GATE_SRC, REGISTRY_SRC, MANIFEST_SRC],
         "libraries": [],
     },
     {

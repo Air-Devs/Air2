@@ -29,6 +29,7 @@
 #import "A2LauncherViewController.h"
 #import "A2SlidePresentationAnimator.h"
 #import "A2LaunchSession.h"
+#import "A2LaunchTapGate.h"      // P4：守卫/启动 tap 串行化，避免 RunLoop 重入
 #import "A2LauncherRelaunch.h"   // 进程内 JVM 只能建一次：再启动前自动重启
 #import "A2ThemeManager.h"
 #import "A2Metrics.h"
@@ -101,6 +102,8 @@
 @property (nonatomic, strong) UILabel *versionNameLabel;
 @property (nonatomic, strong) UILabel *versionMetaLabel;
 @property (nonatomic, strong) A2PrimaryButton *launchButton;
+/// P4：启动 tap 的串行状态（guard 评估期间 / 启动链进行中忽略重复点击）。
+@property (nonatomic, strong) A2LaunchTapGate *launchTapGate;
 
 /// 最近游玩
 
@@ -220,6 +223,7 @@
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.clearColor;
     _pluginInsertedViews = [NSMutableArray array];
+    _launchTapGate = [A2LaunchTapGate new];
 
     // ★2026-11-07 iOS 放大转场★ 记录"被点的是哪块卡片"：
     //   转场要以它的位置/大小作为起始态（从图标长出来），而不是从屏幕中心放大。
@@ -2181,13 +2185,28 @@
                  chainOn ? @"开" : @"关", cur.name ?: @"(未选版本)",
                  guardApproved ? @"是" : @"否"];
 
+    // 插件 guard 是同步等待（内部会泵主 RunLoop），用户连点会重入 launchGame。
+    // 守卫期间 / 已进入启动链后都直接忽略后续 tap，避免多份拒绝提示和 UIKit 重入。
+    if (self.launchTapGate.guardInFlight || self.launchTapGate.launchInFlight) {
+        [A2Log criterion:@"[A2-LAUNCH] 已在守卫/启动中，忽略重复点击"];
+        return;
+    }
+
     // P4：主页「启动游戏」就是真正的“打开实例”。必须在任何启动/重启动作之前
     // 问完 instance.guard；拒绝就停在这里，不建 VM、也不重启启动器。
     if (cur != nil && !guardApproved) {
-        if (![A2PluginJSRuntimeHost evaluateInstanceGuardEvent:@"onBeforeOpen"
-                                                       version:cur
-                                                       changes:@{}
-                                                          from:self]) {
+        if (![self.launchTapGate beginGuard]) {
+            [A2Log criterion:@"[A2-LAUNCH] 守卫已在评估中，忽略重复点击"];
+            return;
+        }
+        self.launchButton.loading = YES;
+        BOOL allowed = [A2PluginJSRuntimeHost evaluateInstanceGuardEvent:@"onBeforeOpen"
+                                                                 version:cur
+                                                                 changes:@{}
+                                                                    from:self];
+        [self.launchTapGate finishGuard];
+        if (!allowed) {
+            self.launchButton.loading = NO;
             [A2Log criterion:@"[A2-LAUNCH] 实例守卫拒绝 ⇒ 停止启动 %@",
              cur.name ?: @"(未选版本)"];
             return;
@@ -2196,9 +2215,15 @@
         [A2Log criterion:@"[A2-LAUNCH] 重启后继续启动：onBeforeOpen 已在重启前通过"];
     }
 
+    if (![self.launchTapGate beginLaunch]) {
+        [A2Log criterion:@"[A2-LAUNCH] 已有启动在飞，忽略重复点击"];
+        return;
+    }
+
     // ★[A2-RELAUNCH]★ 进程内 JVM 只能建一次。游戏退出后 JVM 还在，
     //   再走 JNI_CreateJavaVM 必然失败 ⇒ 自动重启启动器，重启后接着启动。
     if ([A2LauncherRelaunch requiresRestartBeforeGameLaunch]) {
+        self.launchButton.loading = YES;
         [A2Log criterion:@"[A2-LAUNCH] JVM 已存在 ⇒ 自动重启启动器（重启后自动启动游戏）"];
         [A2Toast show:@"正在重启启动器以再次进入游戏…" inView:self.view];
         [A2LauncherRelaunch restartAndLaunchGameAfterRelaunch];
@@ -2222,6 +2247,7 @@
     // 自研启动链默认关 ⇒ 结果恒为「未启用」，下面仍弹原来那句提示，**开箱行为不变**。
     [A2LaunchSession startCurrentVersionWithCompletion:^(A2LaunchSessionResult *result) {
         finished = YES;
+        [self.launchTapGate finishLaunch];
         self.launchButton.loading = NO;
         if (result.started) {
             // ★2026-10-18★ 启动成功 ⇒ 不再弹提示（游戏视图会整屏盖上来）；

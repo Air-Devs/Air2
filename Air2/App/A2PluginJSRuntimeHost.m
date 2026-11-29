@@ -57,6 +57,10 @@ static UIViewController *A2PluginJSTopViewController(void) {
     return controller;
 }
 
+/// P4：实例守卫拒绝提示同一时间只允许一个。插件 guard 可能同步等待数秒，
+/// 期间用户连点会让多个拒绝回调排队；这里在主线程去重，避免连续 present 闪退。
+static UIAlertController *gA2InstanceGuardAlert = nil;
+
 /// P4：`files.export` 的 UI 出口。插件只能交 token；这里把 token 解析后的文件
 /// 复制到宿主临时目录（用 suggestedName 命名），再交给系统分享面板。
 /// 插件无法指定任何落盘路径。
@@ -393,6 +397,17 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
                            version:(A2Version *)version
                            changes:(NSDictionary<NSString *, id> *)changes
                               from:(UIViewController *)presenter {
+    // 本方法同步返回守卫结论，且会弹 UIKit 提示：统一在主线程执行。
+    if (![NSThread isMainThread]) {
+        __block BOOL result = YES;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            result = [self evaluateInstanceGuardEvent:event
+                                              version:version
+                                              changes:changes
+                                                 from:nil];
+        });
+        return result;
+    }
     if (![version isKindOfClass:A2Version.class]) return YES;
     A2PluginJSRuntimeManager *manager = [self sharedManager];
     if (manager == nil) return YES;
@@ -417,18 +432,38 @@ static void A2PluginJSPresentExport(NSString *filePath, NSString *suggestedName,
 
     NSString *reason = message.length ? message : @"插件拒绝了本次操作";
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (gA2InstanceGuardAlert != nil) {
+            [A2Log log:@"[A2-PLUGIN-GUARD] 拒绝提示已在显示，忽略重复弹窗"];
+            return;
+        }
         UIViewController *top = presenter;
         if (top == nil || top.view.window == nil) top = A2PluginJSTopViewController();
-        while (top.presentedViewController != nil) top = top.presentedViewController;
         if (top == nil) return;
+        // 已有别的弹窗（例如重命名输入框）就不叠加；调用方自己负责行内错误文案。
+        if (top.presentedViewController != nil) {
+            [A2Log log:@"[A2-PLUGIN-GUARD] 已有 presentedViewController，忽略叠加提示"];
+            return;
+        }
+
         UIAlertController *alert =
             [UIAlertController alertControllerWithTitle:@"实例守卫拒绝"
                                                 message:reason
                                          preferredStyle:UIAlertControllerStyleAlert];
+        gA2InstanceGuardAlert = alert;
+        __weak UIAlertController *weakAlert = alert;
         [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
                                                  style:UIAlertActionStyleDefault
-                                               handler:nil]];
-        [top presentViewController:alert animated:YES completion:nil];
+                                               handler:^(UIAlertAction *action) {
+            (void)action;
+            if (gA2InstanceGuardAlert == weakAlert) gA2InstanceGuardAlert = nil;
+        }]];
+        [top presentViewController:alert animated:YES completion:^{
+            // present 失败（例如当前控制器正在转场）时不能把去重标记永久占住。
+            if (weakAlert.presentingViewController == nil && weakAlert.view.window == nil &&
+                gA2InstanceGuardAlert == weakAlert) {
+                gA2InstanceGuardAlert = nil;
+            }
+        }];
     });
     return NO;
 }

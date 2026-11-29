@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonDigest.h>
 
+#import "A2LaunchTapGate.h"
 #import "A2PluginLaunchMerge.h"
 #import "A2PluginLaunchStateStore.h"
 #import "A2PluginLaunchFileResolver.h"
@@ -538,6 +539,36 @@ static void testAdvancedPermissionEligibility(void) {
 
 #pragma mark - main
 
+/// 回归：guard 回调同步等待时会泵主 RunLoop，用户连点必须只触发一次评估。
+/// 放行后到启动链返回前也只允许一次启动。这里只测状态机，不碰 UIKit / VM。
+static void testLaunchTapGate(void) {
+    printf("\n--- 启动 tap 串行化：3 连点只评估一次 / 放行后只启动一次 ---\n");
+    A2LaunchTapGate *gate = [A2LaunchTapGate new];
+
+    NSInteger guardEvaluations = 0;
+    for (NSInteger i = 0; i < 3; i++) {
+        if ([gate beginGuard]) guardEvaluations++;
+    }
+    eqInt(guardEvaluations, 1, @"连续 3 次 tap 只产生一次 guard 评估");
+    ok(gate.guardInFlight, @"guard 评估期间 guardInFlight=YES");
+    ok(![gate beginLaunch], @"guard 评估期间不能开始启动");
+
+    [gate finishGuard];
+    ok(!gate.guardInFlight, @"guard 返回后清除 guardInFlight");
+    ok([gate beginLaunch], @"allow 后第一次启动被放行");
+    ok(gate.launchInFlight, @"启动期间 launchInFlight=YES");
+    ok(![gate beginLaunch], @"启动期间第二次启动被忽略");
+    ok(![gate beginGuard], @"启动期间 guard 也被忽略");
+
+    [gate finishLaunch];
+    ok(!gate.launchInFlight, @"启动链返回后清除 launchInFlight");
+
+    ok([gate beginGuard], @"deny 路径：开始一次 guard");
+    [gate finishGuard];
+    ok(!gate.guardInFlight && !gate.launchInFlight,
+       @"deny 后回到空闲，不会进入启动状态");
+}
+
 int main(void) {
     @autoreleasepool {
         printf("=== P3c 插件启动参数：合并 / 快照 / 注入顺序 ===\n");
@@ -549,6 +580,7 @@ int main(void) {
         testLaunchFileResolver();
         testAdvancedAndFileMerge();
         testAdvancedPermissionEligibility();
+        testLaunchTapGate();
         printf("\n[plugin_launch_merge_tests] PASS=%d FAIL=%d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;
     }
