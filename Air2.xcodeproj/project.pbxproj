@@ -21,6 +21,7 @@
 		AB17E2917848DAC7334D207F /* A2JITEnvironmentProbe.m in Sources */ = {isa = PBXBuildFile; fileRef = DF50AF123A46B36A8F8C89D7 /* A2JITEnvironmentProbe.m */; };
 		231795BB8F5583D92489308A /* A2JITHelperBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 39CE315055F96BC27A20A6DE /* A2JITHelperBridge.m */; };
 		768731EB7CD0D70B5FA03F9E /* A2JITScriptDelivery.m in Sources */ = {isa = PBXBuildFile; fileRef = 42A3BF0AB426C24441E0475E /* A2JITScriptDelivery.m */; };
+		E8105ACA78F0B32252979C82 /* A2JvmHostNative.m in Sources */ = {isa = PBXBuildFile; fileRef = DEC75883EB0EF6DE126ED957 /* A2JvmHostNative.m */; };
 		77C1F515D878100839384AB7 /* A2LaunchRunner.m in Sources */ = {isa = PBXBuildFile; fileRef = A2DF857328899585D7893258 /* A2LaunchRunner.m */; };
 		27A0BDD495A6A52A16C46362 /* A2TLSPskTunnelBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 99538E7FC86025ACCA3E8577 /* A2TLSPskTunnelBridge.m */; };
 		434831579F14E55A1DF7A0D1 /* A2Account.m in Sources */ = {isa = PBXBuildFile; fileRef = 88C69537AF21F68A7B1456D3 /* A2Account.m */; };
@@ -127,6 +128,8 @@
 		6BC6B9771F474583BC578317 /* A2PairingFile.m in Sources */ = {isa = PBXBuildFile; fileRef = 60C0C052E83B35A8E83733BC /* A2PairingFile.m */; };
 		083F3649145DEAD267D9EB65 /* A2RuntimeStrings.m in Sources */ = {isa = PBXBuildFile; fileRef = 9ADD80CBDF6B4C0174001B90 /* A2RuntimeStrings.m */; };
 		4900FEDF237CA36497EDADA1 /* A2StikJITProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = B4F6AA3207C7A422E6499A69 /* A2StikJITProvider.m */; };
+		B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */; };
+		04E96787D4BF888A17978F58 /* A2JvmHost.m in Sources */ = {isa = PBXBuildFile; fileRef = 1D8EA94B2AC3F380644307BC /* A2JvmHost.m */; };
 		B50DEE3582EF279C1AE932E9 /* A2BackgroundView.m in Sources */ = {isa = PBXBuildFile; fileRef = 872075DCD0F565557A6554D2 /* A2BackgroundView.m */; };
 		BAF1CF7998AAC1E178EC66D0 /* A2CardPosition.m in Sources */ = {isa = PBXBuildFile; fileRef = C733462374B52500F6D83649 /* A2CardPosition.m */; };
 		D8738DB00BCEFE6D7E404547 /* A2CardTitleBar.m in Sources */ = {isa = PBXBuildFile; fileRef = CA1D52969E0783051081B038 /* A2CardTitleBar.m */; };
@@ -309,6 +312,7 @@
 		DF50AF123A46B36A8F8C89D7 /* A2JITEnvironmentProbe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JITEnvironmentProbe.m"; sourceTree = "<group>"; };
 		39CE315055F96BC27A20A6DE /* A2JITHelperBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JITHelperBridge.m"; sourceTree = "<group>"; };
 		42A3BF0AB426C24441E0475E /* A2JITScriptDelivery.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JITScriptDelivery.m"; sourceTree = "<group>"; };
+		DEC75883EB0EF6DE126ED957 /* A2JvmHostNative.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JvmHostNative.m"; sourceTree = "<group>"; };
 		A2DF857328899585D7893258 /* A2LaunchRunner.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2LaunchRunner.m"; sourceTree = "<group>"; };
 		99538E7FC86025ACCA3E8577 /* A2TLSPskTunnelBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2TLSPskTunnelBridge.m"; sourceTree = "<group>"; };
 		88C69537AF21F68A7B1456D3 /* A2Account.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2Account.m"; sourceTree = "<group>"; };
@@ -415,6 +419,8 @@
 		60C0C052E83B35A8E83733BC /* A2PairingFile.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PairingFile.m"; sourceTree = "<group>"; };
 		9ADD80CBDF6B4C0174001B90 /* A2RuntimeStrings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2RuntimeStrings.m"; sourceTree = "<group>"; };
 		B4F6AA3207C7A422E6499A69 /* A2StikJITProvider.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2StikJITProvider.m"; sourceTree = "<group>"; };
+		2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackendRequestBuilder.m"; sourceTree = "<group>"; };
+		1D8EA94B2AC3F380644307BC /* A2JvmHost.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JvmHost.m"; sourceTree = "<group>"; };
 		872075DCD0F565557A6554D2 /* A2BackgroundView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackgroundView.m"; sourceTree = "<group>"; };
 		C733462374B52500F6D83649 /* A2CardPosition.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2CardPosition.m"; sourceTree = "<group>"; };
 		CA1D52969E0783051081B038 /* A2CardTitleBar.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2CardTitleBar.m"; sourceTree = "<group>"; };
@@ -588,6 +594,7 @@
 		67DCD48F239FE7B9F8C521E0 /* A2JITEnvironmentProbe.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JITEnvironmentProbe.h"; sourceTree = "<group>"; };
 		DD9ABD7566C47D9553CE0A50 /* A2JITHelperBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JITHelperBridge.h"; sourceTree = "<group>"; };
 		373F200AB94E8626303F806D /* A2JITScriptDelivery.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JITScriptDelivery.h"; sourceTree = "<group>"; };
+		ED985AE2C503876E62F30B7E /* A2JvmHostNative.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JvmHostNative.h"; sourceTree = "<group>"; };
 		7CE9A75DE3ED2F95404A57BC /* A2LaunchRunner.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2LaunchRunner.h"; sourceTree = "<group>"; };
 		75FA9594A65F6E4B5D16FD11 /* A2TLSPskTunnelBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2TLSPskTunnelBridge.h"; sourceTree = "<group>"; };
 		748747C748D79B3DAEEDB5CF /* A2Account.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2Account.h"; sourceTree = "<group>"; };
@@ -696,6 +703,8 @@
 		E08C19BD77D58E3C7586B07B /* A2PairingFile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PairingFile.h"; sourceTree = "<group>"; };
 		F8715CF9554C5536C19D08F5 /* A2RuntimeStrings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RuntimeStrings.h"; sourceTree = "<group>"; };
 		E0D64207CDFD6951B32C8AC5 /* A2StikJITProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2StikJITProvider.h"; sourceTree = "<group>"; };
+		F2A67987D69908ACFBDE91C4 /* A2BackendRequestBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackendRequestBuilder.h"; sourceTree = "<group>"; };
+		A34E1B66C6BBB1340BDB50F7 /* A2JvmHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JvmHost.h"; sourceTree = "<group>"; };
 		930418C55810BF7B65B85AE9 /* A2BackgroundView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackgroundView.h"; sourceTree = "<group>"; };
 		EB440E13AD4A8BB54186F381 /* A2CardPosition.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2CardPosition.h"; sourceTree = "<group>"; };
 		1F985FAD5DEB8D4699A8B5AE /* A2CardTitleBar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2CardTitleBar.h"; sourceTree = "<group>"; };
@@ -952,12 +961,14 @@
 				DF50AF123A46B36A8F8C89D7 /* A2JITEnvironmentProbe.m */,
 				39CE315055F96BC27A20A6DE /* A2JITHelperBridge.m */,
 				42A3BF0AB426C24441E0475E /* A2JITScriptDelivery.m */,
+				DEC75883EB0EF6DE126ED957 /* A2JvmHostNative.m */,
 				A2DF857328899585D7893258 /* A2LaunchRunner.m */,
 				99538E7FC86025ACCA3E8577 /* A2TLSPskTunnelBridge.m */,
 				3946F6140208D57A0D52A27A /* A2JITDDIDeviceBridge.h */,
 				67DCD48F239FE7B9F8C521E0 /* A2JITEnvironmentProbe.h */,
 				DD9ABD7566C47D9553CE0A50 /* A2JITHelperBridge.h */,
 				373F200AB94E8626303F806D /* A2JITScriptDelivery.h */,
+				ED985AE2C503876E62F30B7E /* A2JvmHostNative.h */,
 				7CE9A75DE3ED2F95404A57BC /* A2LaunchRunner.h */,
 				75FA9594A65F6E4B5D16FD11 /* A2TLSPskTunnelBridge.h */,
 			);
@@ -1022,6 +1033,7 @@
 				E08C19BD77D58E3C7586B07B /* A2PairingFile.h */,
 				F8715CF9554C5536C19D08F5 /* A2RuntimeStrings.h */,
 				E0D64207CDFD6951B32C8AC5 /* A2StikJITProvider.h */,
+				C637854D7B7855D066FA4830 /* Jvm */,
 			);
 			path = Player;
 			sourceTree = "<group>";
@@ -1498,6 +1510,18 @@
 			sourceTree = "<group>";
 		};
 
+		C637854D7B7855D066FA4830 /* Jvm */ = {
+			isa = PBXGroup;
+			children = (
+				2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */,
+				1D8EA94B2AC3F380644307BC /* A2JvmHost.m */,
+				F2A67987D69908ACFBDE91C4 /* A2BackendRequestBuilder.h */,
+				A34E1B66C6BBB1340BDB50F7 /* A2JvmHost.h */,
+			);
+			path = Jvm;
+			sourceTree = "<group>";
+		};
+
 		8B89578D010E17535991475E /* Components */ = {
 			isa = PBXGroup;
 			children = (
@@ -1926,6 +1950,7 @@
 				AB17E2917848DAC7334D207F /* A2JITEnvironmentProbe.m in Sources */,
 				231795BB8F5583D92489308A /* A2JITHelperBridge.m in Sources */,
 				768731EB7CD0D70B5FA03F9E /* A2JITScriptDelivery.m in Sources */,
+				E8105ACA78F0B32252979C82 /* A2JvmHostNative.m in Sources */,
 				77C1F515D878100839384AB7 /* A2LaunchRunner.m in Sources */,
 				27A0BDD495A6A52A16C46362 /* A2TLSPskTunnelBridge.m in Sources */,
 				434831579F14E55A1DF7A0D1 /* A2Account.m in Sources */,
@@ -2032,6 +2057,8 @@
 				6BC6B9771F474583BC578317 /* A2PairingFile.m in Sources */,
 				083F3649145DEAD267D9EB65 /* A2RuntimeStrings.m in Sources */,
 				4900FEDF237CA36497EDADA1 /* A2StikJITProvider.m in Sources */,
+				B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */,
+				04E96787D4BF888A17978F58 /* A2JvmHost.m in Sources */,
 				B50DEE3582EF279C1AE932E9 /* A2BackgroundView.m in Sources */,
 				BAF1CF7998AAC1E178EC66D0 /* A2CardPosition.m in Sources */,
 				D8738DB00BCEFE6D7E404547 /* A2CardTitleBar.m in Sources */,
@@ -2272,7 +2299,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "d1fb176";
+				CURRENT_PROJECT_VERSION = "2a82f33";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";
@@ -2318,7 +2345,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "d1fb176";
+				CURRENT_PROJECT_VERSION = "2a82f33";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";

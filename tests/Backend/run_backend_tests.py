@@ -28,6 +28,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))          # 仓根
 BACKEND = os.path.join(ROOT, "Air2", "Core", "Backend")
+JVM = os.path.join(ROOT, "Air2", "Player", "Jvm")
 
 # 被测的【真实】实现（全部 Foundation-only，不含 UIKit）。
 IMPL_CAPABILITIES = os.path.join(BACKEND, "A2BackendCapabilities.m")
@@ -36,6 +37,8 @@ IMPL_MATRIX       = os.path.join(BACKEND, "A2BackendMatrix.m")
 IMPL_POLICY       = os.path.join(BACKEND, "A2BackendPolicy.m")
 IMPL_REQUEST      = os.path.join(BACKEND, "A2BackendRequest.m")
 IMPL_SESSION      = os.path.join(BACKEND, "A2BackendSession.m")
+IMPL_BUILDER      = os.path.join(JVM, "A2BackendRequestBuilder.m")
+IMPL_JVM_HOST     = os.path.join(JVM, "A2JvmHost.m")
 
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
@@ -48,9 +51,17 @@ PROGRAMS = [
     ("backend_request_tests",
      [IMPL_REQUEST],
      os.path.join(HERE, "backend_request_tests.m")),
+    # ADR-026 / O1：JVM 唯一所有者。这一组锁的是「必崩」级行为
+    # （二次建 VM ⇒ SIGTRAP），真机几乎不可能稳定复现。
+    ("jvm_host_tests",
+     [IMPL_REQUEST, IMPL_JVM_HOST],
+     os.path.join(HERE, "jvm_host_tests.m")),
+    ("request_builder_tests",
+     [IMPL_BUILDER],
+     os.path.join(HERE, "request_builder_tests.m")),
 ]
 
-INCLUDE_DIRS = [BACKEND]
+INCLUDE_DIRS = [BACKEND, JVM]
 
 
 def find_clang():
