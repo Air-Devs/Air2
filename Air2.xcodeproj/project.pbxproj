@@ -249,6 +249,7 @@
 		76E4E21227BBCB64926C28DD /* A2ControlLayoutIO.m in Sources */ = {isa = PBXBuildFile; fileRef = 89007127877F1C02BD278415 /* A2ControlLayoutIO.m */; };
 		DCC09D3FB74B620E1FF29049 /* A2GameControlsView.m in Sources */ = {isa = PBXBuildFile; fileRef = 49C423A1E98F23EA857D3F73 /* A2GameControlsView.m */; };
 		FC114E1BD6D50A8E80C0DE0F /* A2GameHostView.m in Sources */ = {isa = PBXBuildFile; fileRef = 5D87C4015D87BCC62AD7B14C /* A2GameHostView.m */; };
+		C8E5344CA9CAA696544932C6 /* A2GamepadBinding.m in Sources */ = {isa = PBXBuildFile; fileRef = 60BE5409DAB4603641B5C884 /* A2GamepadBinding.m */; };
 		755D49DBB58AB1C0A9FDCFB7 /* A2GamepadMath.m in Sources */ = {isa = PBXBuildFile; fileRef = EDED795B0615E150E7A39143 /* A2GamepadMath.m */; };
 		F8DBF8DC3C69E1FCB9807A09 /* A2InputRouter.m in Sources */ = {isa = PBXBuildFile; fileRef = 9F5003F1943D7BA541DF5D57 /* A2InputRouter.m */; };
 		65953F7B8C06C9F7B00F18E5 /* A2KeyCodeMap.m in Sources */ = {isa = PBXBuildFile; fileRef = EE3E757104B4525633B6E321 /* A2KeyCodeMap.m */; };
@@ -542,6 +543,7 @@
 		89007127877F1C02BD278415 /* A2ControlLayoutIO.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ControlLayoutIO.m"; sourceTree = "<group>"; };
 		49C423A1E98F23EA857D3F73 /* A2GameControlsView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GameControlsView.m"; sourceTree = "<group>"; };
 		5D87C4015D87BCC62AD7B14C /* A2GameHostView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GameHostView.m"; sourceTree = "<group>"; };
+		60BE5409DAB4603641B5C884 /* A2GamepadBinding.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GamepadBinding.m"; sourceTree = "<group>"; };
 		EDED795B0615E150E7A39143 /* A2GamepadMath.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GamepadMath.m"; sourceTree = "<group>"; };
 		9F5003F1943D7BA541DF5D57 /* A2InputRouter.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputRouter.m"; sourceTree = "<group>"; };
 		EE3E757104B4525633B6E321 /* A2KeyCodeMap.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2KeyCodeMap.m"; sourceTree = "<group>"; };
@@ -823,6 +825,7 @@
 		57EC1B6D16AA10F6067C10C9 /* A2ControlLayoutIO.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ControlLayoutIO.h"; sourceTree = "<group>"; };
 		B64B29D97F9B5C019647A01F /* A2GameControlsView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameControlsView.h"; sourceTree = "<group>"; };
 		31D82C7C2A81786E4A881B55 /* A2GameHostView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameHostView.h"; sourceTree = "<group>"; };
+		6AA99F1E9BA0B1A06AD521E3 /* A2GamepadBinding.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GamepadBinding.h"; sourceTree = "<group>"; };
 		90AE3F85D43C965CDD5D365E /* A2GamepadMath.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GamepadMath.h"; sourceTree = "<group>"; };
 		E4865286460EAFFB97AB1385 /* A2InputRouter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputRouter.h"; sourceTree = "<group>"; };
 		2892F6D3B1697F794678ED4A /* A2KeyCodeMap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2KeyCodeMap.h"; sourceTree = "<group>"; };
@@ -1111,6 +1114,7 @@
 				89007127877F1C02BD278415 /* A2ControlLayoutIO.m */,
 				49C423A1E98F23EA857D3F73 /* A2GameControlsView.m */,
 				5D87C4015D87BCC62AD7B14C /* A2GameHostView.m */,
+				60BE5409DAB4603641B5C884 /* A2GamepadBinding.m */,
 				EDED795B0615E150E7A39143 /* A2GamepadMath.m */,
 				9F5003F1943D7BA541DF5D57 /* A2InputRouter.m */,
 				EE3E757104B4525633B6E321 /* A2KeyCodeMap.m */,
@@ -1123,6 +1127,7 @@
 				57EC1B6D16AA10F6067C10C9 /* A2ControlLayoutIO.h */,
 				B64B29D97F9B5C019647A01F /* A2GameControlsView.h */,
 				31D82C7C2A81786E4A881B55 /* A2GameHostView.h */,
+				6AA99F1E9BA0B1A06AD521E3 /* A2GamepadBinding.h */,
 				90AE3F85D43C965CDD5D365E /* A2GamepadMath.h */,
 				E4865286460EAFFB97AB1385 /* A2InputRouter.h */,
 				2892F6D3B1697F794678ED4A /* A2KeyCodeMap.h */,
@@ -2188,6 +2193,7 @@
 				76E4E21227BBCB64926C28DD /* A2ControlLayoutIO.m in Sources */,
 				DCC09D3FB74B620E1FF29049 /* A2GameControlsView.m in Sources */,
 				FC114E1BD6D50A8E80C0DE0F /* A2GameHostView.m in Sources */,
+				C8E5344CA9CAA696544932C6 /* A2GamepadBinding.m in Sources */,
 				755D49DBB58AB1C0A9FDCFB7 /* A2GamepadMath.m in Sources */,
 				F8DBF8DC3C69E1FCB9807A09 /* A2InputRouter.m in Sources */,
 				65953F7B8C06C9F7B00F18E5 /* A2KeyCodeMap.m in Sources */,
@@ -2311,7 +2317,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "22fdf5a";
+				CURRENT_PROJECT_VERSION = "384f20f";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";
@@ -2357,7 +2363,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "22fdf5a";
+				CURRENT_PROJECT_VERSION = "384f20f";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";

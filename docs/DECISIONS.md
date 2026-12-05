@@ -1038,6 +1038,12 @@
      Pojav `Air2/Player/Controls/` 下 20 个文件 **不搬、不入隔离区、不进编译**。
   2. **控件模型固定为 8 个字段**：`{id, x, y, w, h, a, key, label}`
      （比例坐标 0..1 + 键码 + 文字）。这是唯一真相，不存在第二份布局格式。
+     > **这是当前收敛点，不是永久上限。** 将来做「多屏幕尺寸 + 多启动器布局」深度优化时，
+     > 模型要扩成带参考边的精确尺寸（`wPct`/`wRef`/`wPt`）、多键（`keys`）、
+     > 图层与样式引用 —— `feat/control-system-runtime` 的 `A2ControlLayoutIO`(480)
+     > 已经按这个方向写好了，输出字典里就有这些字段，只是当前控件还不消费。
+     > 届时**扩字段而不是加第二份格式**：8 字段是「最小可跑集」，扩展要向后兼容
+     > （旧布局能读、新布局旧控件降级可跑），不是推翻重来。
   3. **Pojav 旧配置降级导入，且必须显式告知**。已实测：主线 FCL 解析只取
      `baseInfo.{xPosition,yPosition,percentageWidth,percentageHeight}`
      + `event.pressEvent.outputKeycodes[0]` + 四向键码 + `text`；

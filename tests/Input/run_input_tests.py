@@ -32,6 +32,7 @@ INPUT = os.path.join(ROOT, "Natives", "Input")
 SUPPORT = os.path.join(ROOT, "Natives", "Support")
 
 IMPL_GAMEPAD_MATH = os.path.join(INPUT, "A2GamepadMath.m")
+IMPL_GAMEPAD_BINDING = os.path.join(INPUT, "A2GamepadBinding.m")
 IMPL_KEYCODE_MAP = os.path.join(INPUT, "A2KeyCodeMap.m")
 IMPL_LAYOUT_IO = os.path.join(INPUT, "A2ControlLayoutIO.m")
 # 布局 IO 会打判据行（evdev 换算失败要留痕），所以链真实实现而不是打桩 ——
@@ -43,6 +44,11 @@ PROGRAMS = [
     ("gamepad_math_tests",
      [IMPL_GAMEPAD_MATH],
      os.path.join(HERE, "gamepad_math_tests.m")),
+    # 按键绑定与按下状态：引用计数、去重、ReleaseAll、缓冲不足回滚。
+    # 手柄的 bug 几乎全在"按下与抬起不配对"，只能靠断言抓。
+    ("gamepad_binding_tests",
+     [IMPL_GAMEPAD_BINDING],
+     os.path.join(HERE, "gamepad_binding_tests.m")),
     # FCL/ZL2 导入：evdev→GLFW 换算、尺寸语义（dp/百分比/wrap_content）、
     # 四种事件优先级。这批错了不会崩，只会"导入后按键全不对"，必须由断言锁住。
     ("control_layout_io_tests",
