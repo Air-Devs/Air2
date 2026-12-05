@@ -70,6 +70,8 @@
 #import "A2Settings.h"                       // 监听 A2SettingsDidChangeNotification 热应用
 #import "A2OptionSheet.h"                    // 卡片菜单 / 主页菜单（M3 选项面板）
 #import "A2InputDialog.h"                    // 新建 / 重命名方案、问候文案
+#import "A2HomeLayout.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
+#import "A2PluginContribution.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   // 导入布局只收 JSON
 
 

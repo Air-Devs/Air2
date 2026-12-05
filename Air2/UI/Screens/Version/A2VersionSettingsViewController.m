@@ -63,6 +63,8 @@
 #import "A2Log.h"                  // 关闭/落盘事件落日志（[A2-VERCFG]）
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ④★ version.detail.header
 #import "A2PluginJSRuntimeHost.h"      // P4：实际保存版本配置前跑 onBeforeEdit
+#import "A2IsolationMatrix.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
+#import "A2PluginContribution.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
 
 @interface A2VersionSettingsViewController ()
 /// 版本名（在 init 里赋值，后续只读）

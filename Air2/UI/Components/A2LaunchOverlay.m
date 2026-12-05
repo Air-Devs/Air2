@@ -7,6 +7,7 @@
 #import "A2PluginBootGuard.h"   // ★插件 P1 第⑤块★ 首帧到达 ⇒ 清 boot marker（接线点 B）
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ⑦★ launch.overlay
 #import "A2Log.h"
+#import "A2PluginContribution.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
 
 NSNotificationName const A2LaunchStageNotification = @"A2LaunchStageNotification";
 

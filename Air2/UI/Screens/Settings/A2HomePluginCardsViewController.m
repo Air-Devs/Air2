@@ -23,6 +23,9 @@
 #import "A2SettingsSection.h"
 #import "A2Toast.h"
 #import "A2Log.h"
+#import "A2HomeLayout.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
+#import "A2PluginContribution.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
+#import "A2PluginManifest.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
 
 /// 插件「贡献一张可添加的卡片」用的 slot（`PLUGIN-COMPAT.md` 2.2，2026-11-21 新增）。
 static NSString *const A2HomePluginCardSlotName = @"home.card";

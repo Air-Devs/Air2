@@ -52,6 +52,8 @@
 #import "A2Typography.h"
 #import "A2Log.h"
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ③★ versions.list.badge
+#import "A2IsolationMatrix.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
+#import "A2PluginContribution.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 /// 游戏目录项
