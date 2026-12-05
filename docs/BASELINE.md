@@ -49,19 +49,66 @@
 
 ### B1 — 26.2 + metallum + java-25（**主判据**，自研链路不得回归）
 
-- 状态：⏳ 待录（需真机，Phase 0 交付物）
+- 状态：🟡 **启动链与进世界已验；120 秒稳定性与帧率未采集**（2026-12-05 20:58，`feat/dual-backend @ 6e33ed8`）
 - 用途：**唯一**能判定「自研后端没被改坏」的组合。任何 Phase 结束时 B1 必须与本次记录逐行一致。
 
 ```
 [GATE] baseline=B1 version=26.2 backend=self jre=25 renderer=metallum
-[GATE] world=<待填> first-frame=<待填> fps>=30 <待填>
-[GATE] crash=<待填> log-empty=<待填>
-[GATE] env-hash=<待填>
+[GATE] world=entered first-frame=1 fps>=30 unmeasured stable=42s
+[GATE] crash=0 log-empty=0
+[GATE] env-hash=526aeaa1b7d1991ff2abb827ee508bb136ffa20d
+```
+
+> `stable=42s`：日志在游戏存活 42 秒时结束（`[A2-HB] 存活 42s`），未达到 120 秒判据。
+> 这条**不能**记成通过——启动成功与「稳定 120 秒」是两件事，混在一起会让下一次
+> 真正的回归失去参照。补录只需重跑 4.3 第 2 步，其余字段不变。
+
+**实测证据（2026-12-05，iPad14,6 / iOS 16.1.1）**
+
+| 环节 | 证据行 | 结果 |
+|---|---|---|
+| 点启动 | `[A2-LAUNCH] tap：启动链开关=开 版本=26.2` | 17:58:56.142 |
+| 兼容闸门 | `[A2-COMPAT] ✅ libmetallum.dylib × 26.2 × java-25 通过闸门（glClass=1 needJRE=25 wantsModernGL=1）` | 通过 |
+| 建 VM | `[A2JVM] 建 VM 线程=大栈(8MB)` + `R5 JNI_CreateJavaVM 返回 rc=0` | rc=0，耗时约 1.9s |
+| argv | `[A2-LAUNCH] 自研链启动：entry=… argv=46 条` / `[A2JVM-DIAG] argv 共 45 条` | 46 = 45 options + mainClass |
+| classpath 形态 | `[RT-P1] 参数就绪：… classpath=5 条 form=A programArgs=2` | form A（`-Djava.class.path=`，由 native `a2_argbuilder` 从 `-cp` 折叠） |
+| 首帧 | `[06:59:02] [Render thread/INFO]: Setting user: twoyears666` → `Using graphics backend Metal` | 有 |
+| 进世界 | `Preparing spawn area: 16%` → `Loaded 2 advancements` → 相机位置 `(41.31, 88.79, 3.85)` | 已进入 |
+| 存活 | `[A2-HB] 存活 42s（main 线程=1）` | 42s（未达 120s） |
+
+**本次日志里的已知噪点（不是回归，下次不要当新 bug 查）**
+
+| 现象 | 性质 | 处置 |
+|---|---|---|
+| `There is an incompatible JNA native library … Expected: 7.0.4 Found: 6.1.6` | 既存：包内 `libjnidispatch.jnilib` 是 6.1.6；MC 只在内置 `SystemReport` 里读硬件信息，`ignoreErrors` 已吞掉 | 不拦路；等 Phase 6 统一升级，别在双后端里顺手改 |
+| `[MetallumAgent] ensureSpvcLibraryConfigured failed: ClassNotFoundException: MetalNativeBridge` | 既存：premain 阶段 metallum 自身类还没进游戏类加载器；随后 `FIX461 root fallback` 接管 | 不拦路 |
+| `[shaderc-sandbox] sandbox exhausted 2 attempts -- falling back to in-process compile` | 既存：子进程编译超时后走进程内兜底 | 不拦路 |
+| `[A2-SHADER-BRIDGE] proj 仍不可用（已跑 120 帧）` | **正常**：26.x 的 proj 在 `CameraRenderState.projectionMatrix`，要等 `renderLevel` 才产出；06:59:32 已 `proj 来源就位` | 不要改判据 |
+| `[A2-StallWatchdog] 第 N 次线程栈（15s×N）` | **不是卡死判定**：`A2Entry.startStallWatchdog()` 无条件每 15s 打一次、共 10 次 | 看到栈≠崩溃，只看 `main`/`Render thread` 是否停在锁上 |
+
+**与上次（待补）对比时的固定锚点**
+
+```
+[A2-LAUNCH] 自研链启动：entry=dev.airdevs.air2.launch.A2Entry plan=air2-launch-plan.json argv=46 条
+[RT-P1] R3 JavaVMInitArgs: nOptions=45 ignoreUnrecognized=1
+[A2JVM] 建 VM 线程=大栈(8MB)
+[A2-LAUNCH] a2_launch_jvm_with_argv 返回 rc=0
+```
+
+**45 条 options 已原样存档**：`docs/baseline/B1-2026-12-05-argv.txt`（一行一条，去掉日志前缀，
+未做任何改写）。用途只有一个——Phase 2 把 `A2LaunchRunner` 的建 VM 调用切到
+`A2JvmHost` 之后，逐条 diff 这份清单，证明「换入口没换命令行」。
+
+```bash
+# 切换后重新抓一份，和存档逐条比
+diff <(grep -E '^\[RT\] \[A2JVM-DIAG\]   \[' lastlog.txt | sed -E 's/^.*\[[0-9]+\] //') \
+     docs/baseline/B1-2026-12-05-argv.txt
 ```
 
 ### B2 — 1.20.1 + mobileglues + java-21（待实测，**不作判据直到实测通过**）
 
-- 状态：⏳ 待实测
+- 状态：⏳ 待实测（2026-12-05 收到一份 `lastlog1.20.1.txt`，但**只到主页上屏即结束**，
+  没有 `[A2-LAUNCH] tap` 行 ⇒ 未点启动，不能算一次录制）
 - 规则：实测通过 ⇒ 升为判据；不通过 ⇒ 记为「已知不佳」，**不得**冒充回归判据。
   把本来就坏的当判据，等于把既有问题算到双后端头上，团队很快会开始忽略 Gate。
 
@@ -122,10 +169,14 @@ https://github.com/Air-Devs/Air2/actions/workflows/build.yml  →  某次 run  �
 
 | 判据行 | 期望 | 不满足说明什么 |
 |---|---|---|
-| `[A2-LAUNCH] 自研链启动：entry=… argv=…` | 存在，且 argv 条数与上次记录一致 | 启动路径变了 |
+| `[A2-LAUNCH] 自研链启动：entry=… argv=…` | 存在，且 argv 条数与上次记录一致（B1 = **46**） | 启动路径变了 |
 | `[A2-LAUNCH] a2_launch_jvm_with_argv 返回 rc=` | 不出现（进程被游戏占住）或 `rc=0` | 非 0 ⇒ 建 VM/主类派发失败 |
 | `[A2JVM] 建 VM 线程=大栈(8MB)` | 存在 | 线程策略被改 |
-| `[RT-P1] classpath 通配展开` | 存在（lwjgl 版本目录） | 通配未展开 ⇒ 后续必 NoClassDefFoundError |
+| `[RT-P1] classpath 对齐(R4 == margv 展开)：N 条` | 存在，B1 = **5 条** | 通配未展开 / argv 与 R4 输入不是同一份 ⇒ 后续必 NoClassDefFoundError |
+| `[RT-P1] 参数就绪：… classpath=5 条 form=A` | `form=A`（`-Djava.class.path`） | 变成 `form=B` ⇒ native 侧折叠逻辑被改 |
+
+> 上一版第 4 行写的是「`[RT-P1] classpath 通配展开`」，**这句在真机日志里从未出现**，
+> 照着它 grep 只会得到"缺失"再被误判成回归。已按 2026-12-05 的实测日志更正。
 
 5. 填进 §二 的 B1 代码块（4 行，`<待填>` 全部替换）
 
