@@ -386,7 +386,12 @@ static void TestLaunchWithRequest(void) {
     NSError *err = nil;
     A2JvmLaunchOutcome o = [A2JvmHost launchWithRequest:MakeRequest() error:&err];
     ok(o == A2JvmLaunchOutcomeOK, @"launchWithRequest ⇒ OK");
-    ok(gFakeLastArgc == 8, @"native 收到 8 条 argv");
+    // ★不写魔法数字★：这里要和 golden argv 保持同源，否则改了参数集就得手工数一遍
+    //   （第一版就数错了：把 9 条写成 8 条）。
+    NSUInteger expectedCount = [A2JvmHost argvWithRequest:MakeRequest()].count;
+    ok(gFakeLastArgc == (int)expectedCount,
+       [NSString stringWithFormat:@"native 收到的 argc(%d) 与 golden argv 长度(%lu) 一致",
+        gFakeLastArgc, (unsigned long)expectedCount]);
     ok(strcmp(gFakeLastArg0, "/jre/java-8/bin/java") == 0, @"argv[0] 正确");
     ok(strcmp(gFakeLastArgLast, "/games/inst1") == 0, @"最后一条是程序参数");
 }
