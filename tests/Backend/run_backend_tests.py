@@ -40,6 +40,12 @@ IMPL_SESSION      = os.path.join(BACKEND, "A2BackendSession.m")
 IMPL_BUILDER      = os.path.join(JVM, "A2BackendRequestBuilder.m")
 IMPL_JVM_HOST     = os.path.join(JVM, "A2JvmHost.m")
 
+# 隔离区（Air2/Player/Backends/Pojav/）。★只被单测链接，不进主 target★ ——
+# 隔离区不进工程是 O5 的要求，不代表它的纯逻辑不能被测。
+# 反过来：正因为它在隔离区里、日常构建完全不碰它，才更需要单测盯着。
+POJAV_DIR         = os.path.join(ROOT, "Air2", "Player", "Backends", "Pojav")
+IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
+
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
     ("backend_policy_tests",
@@ -59,9 +65,14 @@ PROGRAMS = [
     ("request_builder_tests",
      [IMPL_BUILDER],
      os.path.join(HERE, "request_builder_tests.m")),
+    # Phase 4.1：Pojav 路径/环境投影。上游 33 处 getenv("POJAV_HOME") 各自 fallback，
+    # 错了不崩，只让 -Duser.home 拿到 "(null)"、存档写到别处 —— 只能靠断言挡。
+    ("pojav_runtime_projection_tests",
+     [IMPL_POJAV_PROJ],
+     os.path.join(HERE, "pojav_runtime_projection_tests.m")),
 ]
 
-INCLUDE_DIRS = [BACKEND, JVM]
+INCLUDE_DIRS = [BACKEND, JVM, POJAV_DIR]
 
 
 def find_clang():
