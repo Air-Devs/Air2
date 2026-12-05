@@ -65,6 +65,13 @@ POJAV_SYMBOL_FILE_EXEMPT = {
 JVM_ENTRY = "a2_launch_jvm_with_argv"
 JVM_ENTRY_ALLOWED_DIR = os.path.join("Air2", "Player", "Jvm")
 
+# ★允许装配、不允许策略★：A2JvmHostNative 只把三个真实函数填进函数表，
+# 里面没有一处「什么时候建 VM」的判断（那些判断全在 A2JvmHost）。它必须在 Bridge，
+# 因为 ADR-002 只允许 Bridge 贴 Natives；放 Player 就多出一条隐式直达通道。
+JVM_ENTRY_ALLOWED_FILES = {
+    os.path.join("Air2", "Bridge", "A2JvmHostNative.m"),
+}
+
 # ★Phase 0 基线豁免★：Phase 2 把这一处迁到 A2JvmHost 后，这两行必须删掉。
 # 记在 docs/BASELINE.md 的「继承红项」里，避免它变成永久豁免。
 JVM_ENTRY_BASELINE = {
@@ -247,6 +254,8 @@ def check_r3(sources):
         if not rel.startswith("Air2" + os.sep):
             continue
         if rel.startswith(JVM_ENTRY_ALLOWED_DIR + os.sep):
+            continue
+        if rel in JVM_ENTRY_ALLOWED_FILES:
             continue
         code = strip_comments(read(rel))
         for m in re.finditer(r"\b%s\s*\(" % re.escape(JVM_ENTRY), code):

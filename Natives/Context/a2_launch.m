@@ -148,6 +148,12 @@ int a2_launch_jvm_created(void) {
     return gA2JvmCreated;
 }
 
+void a2_launch_mark_jvm_created(void) {
+    // ★原子性不需要★：本函数只在启动期单线程被调用（与两处内嵌置位同一前提）。
+    // 用 volatile 而非 atomic，是为了和 gA2JvmCreated 的读端（无锁）语义对齐。
+    gA2JvmCreated = 1;
+}
+
 int a2_fallback_gate(const char *reason, const char *loc, const char *details) {
     const char *rs = (reason  && reason[0])  ? reason  : "(未提供)";
     const char *ls = (loc     && loc[0])     ? loc     : "(未提供)";

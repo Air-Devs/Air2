@@ -97,4 +97,15 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
 /// 调用点：Air2/App/A2LauncherRelaunch（点「启动游戏」前的唯一判据）。
 int a2_launch_jvm_created(void);
 
+/// 标记「本进程已经尝试建过 VM」。
+///
+/// ★只给 `A2JvmHost` 用★（ADR-026 / O1）。存在的理由：Pojav 链自己走
+/// `JLI_Launch` 建 VM，不经过 `a2_launch_jvm_with_argv`，而后者内部会置位本标志
+/// （见 `a2_launch.m` 的两处 `gA2JvmCreated = 1`）。缺了这条缝，Pojav 建完 VM 后
+/// 标志仍是 0 ⇒ 用户再点一次启动会二次建 VM ⇒ SIGTRAP。
+///
+/// 语义是「尝试过」不是「成功」：JLI_Launch 可能在建 VM 之后才失败，那种情况下
+/// 进程里同样已经存在 VM，必须按已建处理。
+void a2_launch_mark_jvm_created(void);
+
 #endif /* A2_LAUNCH_H */

@@ -40,6 +40,7 @@
 #import "A2LaunchAlertPresenter.h"   // 宿主查找的唯一实现（+topViewController）
 #import "A2VersionManager.h"    // A2Version.gameDirectory：crash-reports 落在实例目录下
 #import "A2PluginContributionHost.h"   // ★插件 Phase A★ 装配 registry/installer/贡献点表（不执行插件代码）
+#import "A2JvmHostNative.h"      // ★ADR-026★ 把 native 的 JVM 函数表装配给 A2JvmHost（唯一所有者）
 
 #pragma mark - 游戏异常退出（崩溃遮罩）
 
@@ -133,6 +134,11 @@ static void A2HandleGameExited(NSInteger code) {
 - (BOOL)application:(UIApplication *)application
 didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id> *)launchOptions {
     [A2Log log:@"AppDelegate: didFinishLaunching 开始"];
+
+    // ★ADR-026 / O1：JVM 唯一所有者的 native 装配★
+    //   必须在「任何人可能启动 JVM」之前完成 —— 这里是最早的稳定时机。
+    //   幂等，且本行不改变任何现有行为（此刻还没有任何代码去调 A2JvmHost 启动）。
+    [A2JvmHostNative install];
 
     // ★[PAIRWIRE-KEEPALIVE] BGTaskScheduler 必须在启动早期注册 handler（之后不能再注册）★
     //   设备发起配对时用户要离开 App 去系统设置输码 ⇒ 靠「后台继续任务 + 静音音频」保住进程。
