@@ -61,6 +61,13 @@ jobs:
       - name: 后端策略 / 状态机 / 请求（ADR-026，阻塞）
         run: python3 tests/Backend/run_backend_tests.py
 
+      # ★阻断性★：输入层。锁两件"错了不会崩、只会很难用"的事：
+      #   ① 手柄方向 8 扇区边界（差一格 = 推北边往东北走，真机只觉得"有点飘"）；
+      #   ② FCL/ZL2 布局导入的键码换算（FCL 是 Linux evdev，直接透传会按到完全无关的键）。
+      #   这两条都只有断言能发现，肉眼看代码看不出来。
+      - name: 输入层（手柄数学 + 布局导入，阻塞）
+        run: python3 tests/Input/run_input_tests.py
+
       # 隔离区代码不进主 target（O5），所以主构建不回答「它们能不能编译」。
       # Phase 3 是一批一批往里放代码，没有这一步就只能在 Phase 5 接 facade 时
       # 一次性面对几十个文件的错误，且错误互相掩盖。
