@@ -68,6 +68,24 @@ R1 隔离区符号、R2 隔离区上行依赖、R5 适配留痕、R6 台账双�
 | 构建文件 | |
 | 头文件引用 | |
 
+### 搬运策略：保留接口，替换内脏
+
+Pojav 对本仓没有的模型（`PLProfiles` / `PLPreferences` / `A2MemorySettings` /
+`A2GameLaunchCoordinator` / `AmeLaunchProgress`）的引用**集中在少数符号上，
+总数不到 100 处**（统计见 `SOURCES.md` §4）。
+
+所以处理方式是**保留它们的接口、把内部实现接到本仓**，而不是把调用方改成自研 API：
+
+- `PLProfiles.m` 内部改读本仓账号/实例模型 —— `JavaLauncher.m` 那 16 处调用一行不动；
+- `AmeLaunchProgress.m` 内部转调 C 层 `a2_progress_*` —— 上报点一行不动；
+- 只对**全局唯一设施**动调用方（`ameInstallCrashCapture` / `gJvmUsedInProcess` /
+  `A2JITLauncher`），因为那些是「两份所有权」本身，留着就是留 bug。
+
+代价是这些壳会长期存在。这是有意的：40 行的适配器，比改 100 处调用点小得多；
+而且将来真要重写 Pojav 后端时，这些壳正好是切分点。
+
+---
+
 每处改动必须：
 
 1. 在代码里打 `A2-ADAPT[reason]:` 标记，`reason` 取自 10 项枚举

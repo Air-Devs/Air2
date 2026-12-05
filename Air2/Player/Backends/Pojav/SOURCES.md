@@ -86,17 +86,44 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 
 ---
 
-## 4. 与自研设施重合的四处（这是「接线」而不是「搬运」的地方）
+## 4. 适配面：不是「改 3500 行」，是「做 7 个壳 + 2 处删改」
 
-这四处**不搬**，改成调本仓已有实现。它们既是本次最大的适配工作量，也是
-「两份真相」最容易重新长出来的地方：
+先纠正一个很容易走偏的心智模型。直觉上「Pojav 依赖本仓没有的模型」意味着要去改
+`JavaLauncher` 的 3500 行；实际统计下来不是这样 —— 外部依赖的引用**集中在少数几个
+符号上，总数不到 100 处**：
 
-| Pojav 侧 | 本仓已有 | 处理 |
-|---|---|---|
-| `gJvmUsedInProcess`（`JavaLauncher.m`） | `A2JvmHost.jvmAlreadyCreated` | 删标记，两处判断改调 host（Phase 2 已备好） |
-| `A2JITLauncher` | `A2JITEnabler`（JIT 闸门的唯一实现） | 删调用点，源码保留（O3：全局设施只由主线提供） |
-| `ameInstallCrashCapture` | `A2CrashGuard` | 同上 |
-| `A2JREManager` / `A2MemorySettings` | `A2JavaRuntimeCatalog` / `A2LaunchMemory` | 换数据来源（`A2-ADAPT[datasource]`） |
+| 符号 | `JavaLauncher.m` | `SurfaceViewController.m` | `utils.m` |
+|---|---:|---:|---:|
+| `PLProfiles` | 16 | 8 | — |
+| `PLPreferences` / `LauncherPreferences` | 1 / 1 | 2 / 1 | 1 / 2 |
+| `A2MemorySettings` | 7 | — | — |
+| `AmeLaunchProgress` | 8 | 7 | — |
+| `A2GameLaunchCoordinator` | — | 7 | — |
+| `A2ControlLayout` / `A2ResolutionManager` / `A2GameMenuOverlay` | — | 7 / 7 / 4 | — |
+| `ameInstallCrashCapture` | 4 | — | — |
+| `gJvmUsedInProcess` | 7 | — | — |
+
+因此搬运策略是**「保留接口，替换内脏」**，而不是「改调用方」：
+
+| Pojav 侧 | 搬不搬 | 处理方式 | reason |
+|---|---|---|---|
+| `PLProfiles` | ✅ 搬 | 保留 `+current` / `selectedProfile` 等接口，内部读写改成本仓账号与实例模型 | `datasource` |
+| `PLPreferences` / `LauncherPreferences` | ✅ 搬 | 同上，内部落到 `A2Settings` | `datasource` |
+| `A2MemorySettings` | ✅ 搬 | 内部转调 `A2LaunchMemory` | `datasource` |
+| `AmeLaunchProgress` | ✅ 搬 | 内部转调 C 层 `a2_progress_*`（本仓的等价设施） | `wiring` |
+| `A2GameLaunchCoordinator` | ✅ 搬 | 内部转调 `A2LaunchSession` | `wiring` |
+| `A2ControlLayout` / `A2ResolutionManager` / `A2GameMenuOverlay` | ✅ 搬 | Pojav 自己的 UI 层，无重合，直接搬 | — |
+| `ameInstallCrashCapture`（4 处） | ❌ 删调用 | 崩溃捕获由 `A2CrashGuard` 唯一提供（O3） | `injection` |
+| `gJvmUsedInProcess`（7 处） | ❌ 删标记 | 改调 `A2JvmHost.jvmAlreadyCreated`（O1，Phase 2 已备好） | `wiring` |
+| `A2JITLauncher` | ❌ 删调用 | JIT 闸门由 `A2JITEnabler` 唯一提供（O3），源码保留 | `injection` |
+
+> **为什么「保留接口换内脏」比「改调用方」好**：改调用方意味着动 3500 行里的 100 处，
+> 每一处都要重新理解上下文；换内脏只动 6 个文件的内部实现，调用方一行不变 ——
+> 而「调用方不变」正是「核心逻辑不动」这条约束的具体形态。
+>
+> 代价是这些壳会长期存在（它们看起来像多余的一层）。这是**有意的**：`PLProfiles`
+> 这类名字在 Pojav 的 100 处调用里出现，删掉它就要改 100 处；留着它、让它是 40 行
+> 适配器，是更小的债。等将来真要重写 Pojav 后端时，这些壳正好是切分点。
 
 ---
 
