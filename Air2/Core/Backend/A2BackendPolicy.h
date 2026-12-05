@@ -26,6 +26,9 @@
 
 #import <Foundation/Foundation.h>
 #import "A2BackendFacts.h"
+// `A2JvmThreadPolicy` 的来源。★不能只靠传递引入★：这个头被 policy/decision 的
+// 使用者直接 include（含 tests/Backend 的独立编译），少一个 import 就在那边炸。
+#import "A2BackendRequest.h"
 
 NS_ASSUME_NONNULL_BEGIN
 

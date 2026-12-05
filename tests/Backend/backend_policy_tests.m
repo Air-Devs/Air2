@@ -240,7 +240,8 @@ static void testPolicyRejections(void) {
                                                                         javaMajors:[NSSet setWithObject:@8]
                                                              supportsLegacyLWJGL2:NO
                                                                 providesOwnSurface:YES
-                                                                      experimental:YES];
+                                                                      experimental:YES
+                                                                      threadPolicy:A2JvmThreadPolicyDedicated];
     A2BackendDecision *d7 = [A2BackendPolicy decideWithFacts:Facts(@"1.12.2", 8, 2)
                                                 capabilities:@{ @"fake" : fake }];
     eqStr(d7.chosenBackendID, nil, @"不支持 LWJGL2 的后端不能用于 1.12.2");
