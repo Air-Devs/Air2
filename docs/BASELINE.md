@@ -83,3 +83,69 @@
 
 `COMPAT-MATRIX.md` 记「静态判断能不能跑」，本文件记「真机跑过没有」。
 两者冲突时**以本文件为准**——静态判断只是候选，真机跑通才算数。
+
+---
+
+## 四、怎么录（操作单）
+
+> 这一节是为了让「上真机」那一趟尽量一次做完。基线没录之前，任何「没回归」
+> 都只是感觉；而真实情况是——没写清步骤，人到了设备前会临时决定，然后漏项。
+
+### 4.1 拿包
+
+CI 的 `build` job 产出未签名 IPA，artifact 名 **`Air2-IPA`**：
+
+```
+https://github.com/Air-Devs/Air2/actions/workflows/build.yml  →  某次 run  →  Artifacts
+```
+
+用 AltStore / Sideloadly / TrollStore 自签安装（CI 侧 `CODE_SIGNING_ALLOWED=NO`，产物未签名）。
+
+### 4.2 取日志
+
+三条路，任选：
+
+| 方式 | 操作 | 说明 |
+|---|---|---|
+| App 内 | 设置 → 关于 → 日志 | 最快，可直接搜关键字 |
+| 文件 App | 「我的 iPhone → Air2 → lastlog.txt」 | `UIFileSharingEnabled` 已开；适合整份导出 |
+| 控制台 | macOS「控制台」app 选设备 | 崩溃时的栈只能在这里看 |
+
+判据行都在 `Documents/lastlog.txt`（`A2Log` 行与 native/NSLog 行都写这一份）。
+
+### 4.3 录 B1（主判据）
+
+1. 装包 → 建/选一个 **26.2** 实例 → 渲染器选 **metallum** → JRE 确认是 **java-25**
+2. 点启动，进入世界，站着别动 **至少 120 秒**
+3. 观察：首帧出现、帧率稳定（≥30）、无闪退
+4. 取日志，按下表 grep：
+
+| 判据行 | 期望 | 不满足说明什么 |
+|---|---|---|
+| `[A2-LAUNCH] 自研链启动：entry=… argv=…` | 存在，且 argv 条数与上次记录一致 | 启动路径变了 |
+| `[A2-LAUNCH] a2_launch_jvm_with_argv 返回 rc=` | 不出现（进程被游戏占住）或 `rc=0` | 非 0 ⇒ 建 VM/主类派发失败 |
+| `[A2JVM] 建 VM 线程=大栈(8MB)` | 存在 | 线程策略被改 |
+| `[RT-P1] classpath 通配展开` | 存在（lwjgl 版本目录） | 通配未展开 ⇒ 后续必 NoClassDefFoundError |
+
+5. 填进 §二 的 B1 代码块（4 行，`<待填>` 全部替换）
+
+### 4.4 录 B2（1.20.1）
+
+同 B1，但：实例 **1.20.1** + 渲染器 **mobileglues** + JRE **java-21**。
+
+> 规则提醒：B2 **实测通过才升为判据**。不通过就记成「已知不佳」，
+> 不得用来判回归 —— 把本来就坏的当判据，等于把既有问题算到双后端头上。
+
+### 4.5 录完做什么
+
+把填好的 4 行提交到本文件（commit message 写 `docs(baseline): 录 B1`），
+然后才允许动 Phase 2 里「改 `A2LaunchRunner` 调用点」这类会碰自研链的改动。
+
+### 4.6 现在还不能验的（别白跑）
+
+Phase 2 的 2.4–2.6（Pojav spike / 线程策略 / JVM-once 真机验证）**暂时验不了**：
+
+- `A2JvmHost` 目前没有任何调用点（Phase 2 刻意只做新增，不动 `A2LaunchRunner`）；
+- Pojav 源码还没搬够（Phase 3 才搬 `JavaLauncher`）。
+
+所以这一趟真机**只做 4.3 与 4.4**。等 Phase 3 的 B-3 批次进来，再补 2.4–2.6。
