@@ -181,7 +181,10 @@ B-2 的 `Controls/` 另有一个**结构性障碍**（2026-12-05 实测）：38 
 1. 把 `A2ThemeManager` 的颜色/度量常量下沉到 `Core/Appearance/`，UI 侧改为引用 —— 结构性解，但要动 30+ 个 UI 文件；
 2. 给 R2 加「纯数据头」豁免表 —— 成本低，但削弱规则，且 `A2Toast` 明显不属于纯数据。
 
-在选之前不动 `Controls/`：先搬 `utils` 链，届时 `A2ThemeManager` 是否也要搬进来会自然有答案。
+在选之前不动 `Controls/`：先定 `environ` 的接法（**ADR-027**，2026-12-05 已接受）。
+`environ.h` 不是普通头，是 30+ 项全局变量（含 `runtimeJavaVMPtr`），
+按 ADR-027 整张表留在隔离区、只有 JVM 句柄从 `A2JvmHost` 注入 ——
+这条定了，B-3 才能原样搬 `JavaLauncher` / `utils`，否则会边搬边改 30 处引用。
 
 ---
 

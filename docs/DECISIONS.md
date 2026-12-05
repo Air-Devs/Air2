@@ -960,3 +960,42 @@
   5.9 `PATCHES.md` 台账双向校验）。
   注：计划文档里写作「第 5 段」，是因为该文档按「新增段的语义编号」计数；
   脚本里 1–9 段已被占用，故实现为**第 10 段**。
+
+---
+
+## ADR-027：Pojav 全局设施表（`environ.h`）的接法
+
+- **状态**：已接受（2026-12-05，Phase 3 前置；B-3 开工前必须定，否则第一天就卡）
+- **日期**：2026-12-05
+- **背景**：
+  Pojav 的 `Air2/Player/Context/environ.h`（108 行）不是普通头文件，而是一张**全局变量
+  声明表**：`events[8000]` + `eventCounter`（输入队列）、`windowWidth/Height`
+  `guiScale` `cursorX/Y`（窗口状态）、`GLFW_invoke_*` 十个回调指针、以及
+  `runtimeJavaVMPtr` / `runtimeJNIEnvPtr`（当前 JVM 句柄）。
+  ADR-026 的 O4 只写了「全局设施各自唯一所有者」，没有回答「Pojav 这套表归谁」。
+  不定这件事，B-3 搬 `JavaLauncher.m` 时会面对两个选择：照抄一张新表（等于第二份
+  JVM 真相），或者边搬边改（3500 行里 30 多处引用，改到哪算哪）。
+- **决策**：
+  1. **整张表留在隔离区，不进共享层**。它不是「基础设施」，是 Pojav 会话的私有状态；
+     放到 `Air2/Player/` 或 `Core/` 只会让自研链也被迫看见 `events[8000]`。
+  2. **只有 JVM 句柄需要归一**。`runtimeJavaVMPtr` / `runtimeJNIEnvPtr` 是「当前 JVM
+     是谁」的第二份答案，与 O1 直接冲突。做法是：`A2JvmHost` 在启动成功后把
+     `JavaVM*` / `JNIEnv*` 通过 facade 注入点交给后端
+     （`-[A2PojavBackend adoptJavaVM:env:]`），由后端写入自己的表 ——
+     写入只发生在**会话绑定**那一刻，host 始终是唯一真值来源。
+  3. **禁止 Pojav 自己 `AttachCurrentThread` 后写全局指针**。它要用 env，
+     向 host 要；host 负责 attach 并记账。理由：两处 attach 会产生两个 `JNIEnv*`，
+     而 `JNIEnv` 是**线程私有**的 —— 拿错线程的 env 调 JNI 是「偶尔崩、偶尔正常」
+     那一类最难查的问题。
+  4. **输入队列（`events` / `eventCounter`）本轮保留原样**，由 Phase 6 的
+     `A2InputMap` 统一时再并入。在此之前靠 O2 保证「同一时刻只有一个会话在跑」，
+     会话结束时清空队列 —— 不做跨会话复用，也不提前抽象。
+- **后果**：
+  - 正：B-3 可以原样搬 `JavaLauncher` / `utils`，不必为了「全局表放哪」重写 30 处引用；
+    JVM 指针仍只有一个写入源；
+  - 负：隔离区内长期存在一张 30+ 项的全局表，读代码时要记得「它的生命周期 = 会话」；
+  - 明确不做：把 `environ` 改造成 `@interface`、给每个变量配 getter/setter、
+    用依赖注入替换全局 —— 这些都要改 3500 行调用方，收益只是「好看」。
+- **落地时机**：`adoptJavaVM:env:` 在 B-3 搬入 `JavaLauncher` 时一并加，
+  与 `gJvmUsedInProcess → A2JvmHost.jvmAlreadyCreated` 的改动同一个提交，
+  避免出现「标记归 host、指针归 Pojav」的中间态。
