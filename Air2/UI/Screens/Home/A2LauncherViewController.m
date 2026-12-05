@@ -474,27 +474,21 @@
             [self openPluginHomePage:pages.firstObject fromView:weakButton];
             return;
         }
-        UIAlertController *sheet =
-            [UIAlertController alertControllerWithTitle:@"插件页面"
-                                                message:nil
-                                         preferredStyle:UIAlertControllerStyleActionSheet];
+        // 二级选择界面统一走自研 MD3 选项面板（ADR-010）：系统 ActionSheet 是玻璃材质，
+        // 横屏下与主题割裂，且 iPad 上必须锚 popover 源视图否则抛异常。
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"插件页面" message:nil];
         for (A2PluginPageDescriptor *page in pages) {
             NSString *title = page.titleText.length ? page.titleText
                                                     : (page.titleI18n.length ? page.titleI18n : page.pageId);
             NSString *label = [NSString stringWithFormat:@"%@ · %@", title, page.pluginId];
-            [sheet addAction:[UIAlertAction actionWithTitle:label
-                                                      style:UIAlertActionStyleDefault
-                                                    handler:^(UIAlertAction *chosen) {
-                (void)chosen;
-                [self openPluginHomePage:page fromView:weakButton];
-            }]];
+            [sheet addOptionWithTitle:label selected:NO destructive:NO handler:^{
+                // 面板由 self 持有并被 self 呈现，handler 必须走 weak，否则成环。
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf == nil) return;
+                [strongSelf openPluginHomePage:page fromView:weakButton];
+            }];
         }
-        [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-                                                 style:UIAlertActionStyleCancel
-                                               handler:nil]];
-        sheet.popoverPresentationController.sourceView = weakButton;
-        sheet.popoverPresentationController.sourceRect = weakButton.bounds;
-        [self presentViewController:sheet animated:YES completion:nil];
+        [sheet presentFrom:self];
     }] forControlEvents:UIControlEventTouchUpInside];
     [_topTrailingStack addArrangedSubview:button];
     [_pluginInsertedViews addObject:button];
