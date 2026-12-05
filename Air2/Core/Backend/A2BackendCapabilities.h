@@ -47,6 +47,9 @@
 //
 
 #import <Foundation/Foundation.h>
+// `A2JvmThreadPolicy` 定义在 request 侧（它最终要写进 request）。能力表引用它，
+// 而不是反过来 —— 依赖方向是「能力描述后端，后端产出 request」。
+#import "A2BackendRequest.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -72,11 +75,22 @@ FOUNDATION_EXPORT NSString *const A2BackendIDPojav;
 /// UI 上是否标「实验」。**不参与选择**：允许 ≠ 推荐。
 @property (nonatomic, assign, readonly) BOOL experimental;
 
+/// 该后端要求的 JVM 线程策略。★后端的固有属性，不是运行期决定★（ADR-026 §5.2）。
+///
+/// 为什么放在能力表而不是留给调用方判断：
+///   Pojav 的 `JLI_Launch` 带 `-XstartOnFirstThread`，必须在 thread 0 上跑；
+///   自研链由 `a2_vmloader` 自建 8MB 大栈线程（`Dedicated`）。这不是「这次启动
+///   想怎么跑」，而是「这条链本身只能这么跑」。放错位置的话，接线时每个调用点
+///   都要重新判断一次，而判断错的后果是 SIGABRT + 一堆 Cocoa UI 调用栈 ——
+///   属于「最难从崩溃日志反推到策略」的一类。
+@property (nonatomic, assign, readonly) A2JvmThreadPolicy threadPolicy;
+
 - (instancetype)initWithBackendID:(NSString *)backendID
                        javaMajors:(NSSet<NSNumber *> *)javaMajors
             supportsLegacyLWJGL2:(BOOL)supportsLegacyLWJGL2
                providesOwnSurface:(BOOL)providesOwnSurface
-                     experimental:(BOOL)experimental NS_DESIGNATED_INITIALIZER;
+                     experimental:(BOOL)experimental
+                     threadPolicy:(A2JvmThreadPolicy)threadPolicy NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 

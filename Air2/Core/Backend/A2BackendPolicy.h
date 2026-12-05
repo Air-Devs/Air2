@@ -66,6 +66,14 @@ FOUNDATION_EXPORT NSString *const A2BackendReasonFactsInvalid;          // 事�
 /// 由矩阵推出的 LWJGL 大版本（0 = 未命中）。
 @property (nonatomic, assign, readonly) NSInteger lwjglMajor;
 
+/// 选中的后端要求的 JVM 线程策略（★由 capabilities 决定，不由调用方决定★）。
+/// 不可启动（`chosenBackendID == nil`）时无意义，取 `Dedicated` 作占位。
+///
+/// 让 decision 携带它，是为了让「选后端」与「怎么起 VM」之间不再需要第二次判断：
+/// 接线方拿到的如果只有 backendID，就必须自己再查一次「Pojav 要不要主线程」——
+/// 那一刻就出现了第二个决定点，而它错了的表现是 SIGABRT + Cocoa 调用栈。
+@property (nonatomic, assign, readonly) A2JvmThreadPolicy threadPolicy;
+
 /// `chosenBackendID != nil` 的语义糖。
 @property (nonatomic, assign, readonly, getter=isLaunchable) BOOL launchable;
 
@@ -73,12 +81,14 @@ FOUNDATION_EXPORT NSString *const A2BackendReasonFactsInvalid;          // 事�
                        allowedBackendIDs:(NSArray<NSString *> *)allowedBackendIDs
                               javaMajor:(NSInteger)javaMajor
                              lwjglMajor:(NSInteger)lwjglMajor
+                            threadPolicy:(A2JvmThreadPolicy)threadPolicy
                              reasonCode:(NSString *)reasonCode
                            reasonDetail:(NSString *)reasonDetail NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 
-/// 写进日志的判据行（`[BACKEND] chosen=… reason=… java=… lwjgl=… `）。
+/// 写进日志的判据行（`[BACKEND] chosen=… reason=… java=… lwjgl=… thread=…`）。
+/// thread 一并打出来：线程策略错了的现场，事后只能从这一行看出「当时是怎么决定的」。
 - (NSString *)criterionLine;
 
 @end

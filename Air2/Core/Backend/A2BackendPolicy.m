@@ -36,6 +36,7 @@ NSString *const A2BackendReasonFactsInvalid         = @"facts.invalid";
                        allowedBackendIDs:(NSArray<NSString *> *)allowedBackendIDs
                               javaMajor:(NSInteger)javaMajor
                              lwjglMajor:(NSInteger)lwjglMajor
+                            threadPolicy:(A2JvmThreadPolicy)threadPolicy
                              reasonCode:(NSString *)reasonCode
                            reasonDetail:(NSString *)reasonDetail {
     NSParameterAssert(reasonCode.length > 0);
@@ -45,6 +46,7 @@ NSString *const A2BackendReasonFactsInvalid         = @"facts.invalid";
         _allowedBackendIDs = [allowedBackendIDs copy] ?: @[];
         _javaMajor = javaMajor;
         _lwjglMajor = lwjglMajor;
+        _threadPolicy = threadPolicy;
         _reasonCode = [reasonCode copy];
         _reasonDetail = [reasonDetail copy] ?: @"";
         // 不变式：chosen 必须在 allowed 里（否则 UI 会拿到一个「不可用却被选中」的后端）。
@@ -65,12 +67,13 @@ NSString *const A2BackendReasonFactsInvalid         = @"facts.invalid";
 }
 
 - (NSString *)criterionLine {
-    return [NSString stringWithFormat:@"[BACKEND] chosen=%@ allowed=%@ reason=%@ java=%ld lwjgl=%ld",
+    return [NSString stringWithFormat:@"[BACKEND] chosen=%@ allowed=%@ reason=%@ java=%ld lwjgl=%ld thread=%@",
             self.chosenBackendID ?: @"none",
             [self.allowedBackendIDs componentsJoinedByString:@","] ?: @"",
             self.reasonCode,
             (long)self.javaMajor,
-            (long)self.lwjglMajor];
+            (long)self.lwjglMajor,
+            self.threadPolicy == A2JvmThreadPolicyMain ? @"main" : @"dedicated"];
 }
 
 - (NSString *)description {
@@ -222,19 +225,32 @@ NSString *const A2BackendReasonFactsInvalid         = @"facts.invalid";
                           lwjglMajor:matrixLwjgl];
 }
 
-/// 构造 decision 的唯一出口（保持 7 个字段一处赋值，避免漏填）。
+/// 构造 decision 的唯一出口（保持全部字段一处赋值，避免漏填）。
+///
+/// ★threadPolicy 在这里查、不劳调用方传★：它是选中后端的固有属性，让调用方传
+/// 就等于把「Pojav 要主线程」这条知识复制到每一个调用点。8 个调用点里漏一个，
+/// 就是一次 SIGABRT。
 + (A2BackendDecision *)decisionWithChosen:(nullable NSString *)chosen
                                     allow:(NSArray<NSString *> *)allow
                                reasonCode:(NSString *)reasonCode
                                    detail:(NSString *)detail
                                 javaMajor:(NSInteger)javaMajor
                                lwjglMajor:(NSInteger)lwjglMajor {
+    A2JvmThreadPolicy thread = A2JvmThreadPolicyDedicated;   // 不可启动时无意义，取默认
+    if (chosen != nil) {
+        A2BackendCapabilities *caps = [A2BackendCapabilities registry][chosen];
+        // 走到这里 chosen 一定来自 registry（policy 只会从注册表里选），caps 为 nil
+        // 说明有人绕过了 policy 直接构造 —— 保持默认值而不是崩，但断言出来。
+        NSAssert(caps != nil, @"chosen=%@ 不在 registry 里，无法取线程策略", chosen);
+        if (caps != nil) thread = caps.threadPolicy;
+    }
     return [[A2BackendDecision alloc] initWithChosenBackendID:chosen
                                             allowedBackendIDs:allow
                                                    javaMajor:javaMajor
                                                   lwjglMajor:lwjglMajor
-                                                  reasonCode:reasonCode
-                                                reasonDetail:detail];
+                                                 threadPolicy:thread
+                                                   reasonCode:reasonCode
+                                                 reasonDetail:detail];
 }
 
 @end

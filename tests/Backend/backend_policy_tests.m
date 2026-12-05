@@ -165,6 +165,15 @@ static void testPolicyGolden(void) {
         ok(d.isLaunchable, [label stringByAppendingString:@"（可启动）"]);
         ok([d.allowedBackendIDs containsObject:d.chosenBackendID],
            [label stringByAppendingString:@"（chosen 必在 allowed 内）"]);
+
+        // ★线程策略必须由后端能力决定★：self 走 a2_vmloader 自建大栈线程（Dedicated），
+        //   Pojav 的 JLI_Launch 要 thread 0（Main）。写成「看起来都对」的默认值
+        //   （比如统一 Dedicated）不会在任何崩溃日志里留下线索，只会在真机上
+        //   以 SIGABRT + Cocoa 调用栈出现 —— 那种现场几乎无法反推到策略层。
+        A2JvmThreadPolicy expected = caps[d.chosenBackendID].threadPolicy;
+        ok(d.threadPolicy == expected,
+           [NSString stringWithFormat:@"%@（线程策略与能力表一致：%@）", label,
+            expected == A2JvmThreadPolicyMain ? @"main" : @"dedicated"]);
     }
 
     // --- 1.12.2 的 allowed 里绝不能出现 self ---
