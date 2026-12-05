@@ -71,9 +71,12 @@ static void FakeMarkCreated(void) { gFakeMarkCalls++; gFakeCreatedFlag = YES; }
 static void InstallFakeOps(void) {
     [A2JvmHost resetForTesting];
     A2JvmHostNativeOps ops;
-    ops.launch      = FakeLaunch;
-    ops.created     = FakeCreated;
-    ops.markCreated = FakeMarkCreated;
+    ops.launch          = FakeLaunch;
+    // ★必须显式置空★：结构体是栈上局部变量，少赋一个字段就是野指针，
+    //   而它只在「载荷非空」的分支里才会被读 —— 崩不崩取决于测试顺序。
+    ops.launchWithInput = NULL;
+    ops.created         = FakeCreated;
+    ops.markCreated     = FakeMarkCreated;
     [A2JvmHost setNativeOps:ops];
     gFakeLaunchCalls = 0;
     gFakeLaunchRC    = 0;
@@ -282,9 +285,78 @@ static void TestOpsMissing(void) {
 }
 
 // ---------------------------------------------------------------------------
+// 6b. 带 native 载荷（self 链的 A2LaunchInput）
+// ---------------------------------------------------------------------------
+//
+// 为什么单独立一组：self 链的 R4 注入（-Duser.dir / -Duser.home / -Djava.io.tmpdir）
+// 完全依赖这个载荷。它一旦被静默丢掉，进程照常启动，只是存档写到别处 ——
+// 这种失败在真机上极难回溯，必须在这里钉死。
+
+static int         gFakeInputCalls = 0;
+static const void *gFakeLastInput  = NULL;
+
+static int FakeLaunchWithInput(int argc, const char *const argv[], const void *opaque) {
+    gFakeInputCalls++;
+    gFakeLastInput = opaque;
+    gFakeLaunchCalls++;
+    gFakeCreatedFlag = YES;
+    return gFakeLaunchRC;
+}
+
+static void TestNativeInputPayload(void) {
+    printf("\n-- 6b. 带 native 载荷 --\n");
+
+    NSArray<NSString *> *argv = TwoArgv();
+    int argc = 0;
+    const char **cargv = MakeCArgv(argv, &argc);
+
+    // (1) 载荷非空，但函数表只有 launch ⇒ 必须明确失败，绝不能退化成 launch(argv)
+    InstallFakeOps();
+    NSError *err = nil;
+    char fakeInput[8] = {0};
+    A2JvmLaunchOutcome o1 = [A2JvmHost launchWithArgv:cargv count:argc
+                                         threadPolicy:A2JvmThreadPolicyDedicated
+                                          nativeInput:fakeInput
+                                                error:&err];
+    ok(o1 == A2JvmLaunchOutcomeFailed && err.code == A2JvmHostErrorNativeOpsMissing,
+       @"载荷非空但无 launchWithInput ⇒ 明确失败（不静默丢载荷）");
+    ok(gFakeLaunchCalls == 0, @"失败时没有调用 native launch");
+
+    // (2) 两项都在，载荷原样传下去
+    InstallFakeOps();
+    A2JvmHostNativeOps ops = [A2JvmHost nativeOps];
+    ops.launchWithInput = FakeLaunchWithInput;
+    [A2JvmHost setNativeOps:ops];
+    gFakeInputCalls = 0;
+    gFakeLastInput  = NULL;
+    err = nil;
+    A2JvmLaunchOutcome o2 = [A2JvmHost launchWithArgv:cargv count:argc
+                                         threadPolicy:A2JvmThreadPolicyDedicated
+                                          nativeInput:fakeInput
+                                                error:&err];
+    ok(o2 == A2JvmLaunchOutcomeOK, @"带载荷启动 ⇒ OK");
+    ok(gFakeInputCalls == 1 && gFakeLastInput == (const void *)fakeInput,
+       @"载荷指针原样传给 native（不是副本、不是 NULL）");
+
+    // (3) 载荷为空、只装了带载荷的那一项 ⇒ 透传 NULL，仍能启动
+    [A2JvmHost resetForTesting];
+    ops = (A2JvmHostNativeOps){ NULL, FakeLaunchWithInput, NULL, NULL };
+    [A2JvmHost setNativeOps:ops];
+    gFakeInputCalls = 0;
+    gFakeLastInput  = (const void *)0x1;   // 故意留个脏值
+    err = nil;
+    A2JvmLaunchOutcome o3 = [A2JvmHost launchWithArgv:cargv count:argc
+                                         threadPolicy:A2JvmThreadPolicyDedicated
+                                                error:&err];
+    ok(o3 == A2JvmLaunchOutcomeOK && gFakeInputCalls == 1 && gFakeLastInput == NULL,
+       @"只装 launchWithInput 且无载荷 ⇒ 透传 NULL");
+
+    free((void *)cargv);
+}
+
+// ---------------------------------------------------------------------------
 // 7. cArgv 转换
 // ---------------------------------------------------------------------------
-
 static void TestCArgv(void) {
     printf("\n-- 7. cArgv 转换 --\n");
     NSArray<NSString *> *argv = @[ @"/jre/bin/java", @"-cp", @"a.jar:b.jar", @"com.example.Main", @"--plan", @"/tmp/p.json" ];
@@ -407,6 +479,7 @@ int main(void) {
         TestThreadPolicy();
         TestValidation();
         TestOpsMissing();
+        TestNativeInputPayload();
         TestCArgv();
         TestArgvFromRequest();
         TestLaunchWithRequest();

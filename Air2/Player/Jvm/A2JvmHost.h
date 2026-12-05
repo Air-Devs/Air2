@@ -68,7 +68,20 @@ typedef NS_ENUM(NSInteger, A2JvmLaunchOutcome) {
 /// 任一项为 NULL 表示"这一项不可用"，host 会按缺失处理而不是崩。
 typedef struct {
     /// `int a2_launch_jvm_with_argv(int argc, const char *const argv[])`。
+    /// ★只够 Pojav 用★：Pojav 的路径全在 argv 的 `-D` 里，不需要额外载荷。
     int  (*_Nullable launch)(int argc, const char *const argv[]);
+    /// 同一次调用 + 一个**不透明载荷**（self 链要传 `A2LaunchInput`）。
+    ///
+    /// 为什么必须有这一项：native 的入口是 3 参数，第三个是 `A2LaunchInput`，
+    /// 里面装着 `gameDir/userHome/tmpDir/librariesPath/lwjglDir/frontJar`。
+    /// R4 靠它注入 `-Duser.dir` / `-Duser.home` / `-Djava.io.tmpdir` —— 真机 B1
+    /// 的 45 条 options 里第 41/42/43 条正是这三条（见 docs/baseline）。传 NULL
+    /// 不会报错，只会让游戏目录变成 JVM 的默认值，症状是「存档不见了」。
+    ///
+    /// `nativeInput` 的类型由 Bridge 解释（这里只能是 `const void *`：
+    /// ADR-002 规定 Player 层不贴 Natives，能贴的只有 Bridge）。
+    int  (*_Nullable launchWithInput)(int argc, const char *const argv[],
+                                      const void *_Nullable nativeInput);
     /// `int a2_launch_jvm_created(void)`。
     BOOL (*_Nullable created)(void);
     /// `void a2_launch_mark_jvm_created(void)`。
@@ -97,6 +110,17 @@ typedef struct {
 + (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
                                count:(int)argc
                         threadPolicy:(A2JvmThreadPolicy)policy
+                               error:(NSError *_Nullable *_Nullable)error;
+
+/// 同上，但携带 native 侧载荷（`A2LaunchInput` 的地址，由 Bridge 解释）。
+///
+/// ★self 链切换时**必须**用这个入口★。`nativeInput` 为 NULL 时行为与上一个方法
+/// 完全相同；非 NULL 但函数表没有 `launchWithInput` 时**明确失败**，不会退化成
+/// 「静默丢掉载荷」—— 那会让 `-Duser.dir` 等三条消失，而现象是游戏存到别处去。
++ (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
+                               count:(int)argc
+                        threadPolicy:(A2JvmThreadPolicy)policy
+                         nativeInput:(const void *_Nullable)nativeInput
                                error:(NSError *_Nullable *_Nullable)error;
 
 /// Pojav 链入口：把 request 拆成 argv 后走 `launchWithArgv:`，

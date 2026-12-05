@@ -13,7 +13,7 @@ NSString *const A2JvmHostErrorDomain = @"A2JvmHostErrorDomain";
 
 /// 函数表 + 本地记账。
 /// ★static 而非单例★：本类没有实例状态需要跨进程共享，用单例只会多一层转发。
-static A2JvmHostNativeOps gA2Ops = { NULL, NULL, NULL };
+static A2JvmHostNativeOps gA2Ops = { NULL, NULL, NULL, NULL };
 
 /// host 自己的记账。只在 native 的 `created` 不可用时兜底 ——
 /// 但它同时承担一个更强的作用：native 返回 0 之后立刻置位，保证「同一次运行里
@@ -40,7 +40,7 @@ static BOOL gA2HostMarked = NO;
 }
 
 + (void)resetForTesting {
-    gA2Ops = (A2JvmHostNativeOps){ NULL, NULL, NULL };
+    gA2Ops = (A2JvmHostNativeOps){ NULL, NULL, NULL, NULL };
     gA2HostMarked = NO;
 }
 
@@ -49,6 +49,14 @@ static BOOL gA2HostMarked = NO;
 + (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
                                count:(int)argc
                         threadPolicy:(A2JvmThreadPolicy)policy
+                               error:(NSError *_Nullable *_Nullable)error {
+    return [self launchWithArgv:argv count:argc threadPolicy:policy nativeInput:NULL error:error];
+}
+
++ (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
+                               count:(int)argc
+                        threadPolicy:(A2JvmThreadPolicy)policy
+                         nativeInput:(const void *_Nullable)nativeInput
                                error:(NSError *_Nullable *_Nullable)error {
     // ---- ① 入参校验（在任何副作用之前）----
     if (argv == NULL || argc <= 0) {
@@ -89,7 +97,19 @@ static BOOL gA2HostMarked = NO;
     }
 
     // ---- ④ native ----
-    if (gA2Ops.launch == NULL) {
+    // ★载荷非空时不许退化★：没有 `launchWithInput` 就明确失败。
+    //   静默改成 `launch(argv)` 会丢掉 A2LaunchInput ⇒ R4 少注入 -Duser.dir /
+    //   -Duser.home / -Djava.io.tmpdir 三条，而现象是「进游戏了，但存档/配置
+    //   写到了别处」—— 这种 bug 在真机上要花几天才定位得到。
+    const BOOL needInput = (nativeInput != NULL);
+    if (needInput && gA2Ops.launchWithInput == NULL) {
+        if (error) {
+            *error = [self errorWithCode:A2JvmHostErrorNativeOpsMissing
+                                 message:@"带了 native 载荷，但函数表没有 launchWithInput（会丢 -Duser.dir 等注入）"];
+        }
+        return A2JvmLaunchOutcomeFailed;
+    }
+    if (!needInput && gA2Ops.launch == NULL && gA2Ops.launchWithInput == NULL) {
         if (error) {
             *error = [self errorWithCode:A2JvmHostErrorNativeOpsMissing
                                  message:@"未注入 native 函数表（A2JvmHostNative 未装配）"];
@@ -103,7 +123,15 @@ static BOOL gA2HostMarked = NO;
     gA2HostMarked = YES;
     if (gA2Ops.markCreated != NULL) gA2Ops.markCreated();
 
-    int rc = gA2Ops.launch(argc, argv);
+    int rc = 0;
+    if (needInput) {
+        rc = gA2Ops.launchWithInput(argc, argv, nativeInput);
+    } else if (gA2Ops.launch != NULL) {
+        rc = gA2Ops.launch(argc, argv);
+    } else {
+        // 只装了带载荷的那一项：载荷恰好为空，等价于原样透传。
+        rc = gA2Ops.launchWithInput(argc, argv, NULL);
+    }
     if (rc != 0) {
         if (error) {
             *error = [self errorWithCode:A2JvmHostErrorLaunchFailed
