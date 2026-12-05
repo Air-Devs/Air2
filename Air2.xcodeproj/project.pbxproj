@@ -709,6 +709,7 @@
 		E08C19BD77D58E3C7586B07B /* A2PairingFile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PairingFile.h"; sourceTree = "<group>"; };
 		F8715CF9554C5536C19D08F5 /* A2RuntimeStrings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RuntimeStrings.h"; sourceTree = "<group>"; };
 		E0D64207CDFD6951B32C8AC5 /* A2StikJITProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2StikJITProvider.h"; sourceTree = "<group>"; };
+		D9B200A0DD58AA20C2A471A9 /* A2GameBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameBackend.h"; sourceTree = "<group>"; };
 		F2A67987D69908ACFBDE91C4 /* A2BackendRequestBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackendRequestBuilder.h"; sourceTree = "<group>"; };
 		A34E1B66C6BBB1340BDB50F7 /* A2JvmHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JvmHost.h"; sourceTree = "<group>"; };
 		930418C55810BF7B65B85AE9 /* A2BackgroundView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackgroundView.h"; sourceTree = "<group>"; };
@@ -1042,6 +1043,7 @@
 				E08C19BD77D58E3C7586B07B /* A2PairingFile.h */,
 				F8715CF9554C5536C19D08F5 /* A2RuntimeStrings.h */,
 				E0D64207CDFD6951B32C8AC5 /* A2StikJITProvider.h */,
+				793759F5C36D114D7AFA35FE /* Backends */,
 				C637854D7B7855D066FA4830 /* Jvm */,
 			);
 			path = Player;
@@ -1522,6 +1524,15 @@
 				8566CA5C1C5F50A603ACC370 /* A2VersionManager.h */,
 			);
 			path = Version;
+			sourceTree = "<group>";
+		};
+
+		793759F5C36D114D7AFA35FE /* Backends */ = {
+			isa = PBXGroup;
+			children = (
+				D9B200A0DD58AA20C2A471A9 /* A2GameBackend.h */,
+			);
+			path = Backends;
 			sourceTree = "<group>";
 		};
 
@@ -2317,7 +2328,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "384f20f";
+				CURRENT_PROJECT_VERSION = "93f73e8";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";
@@ -2363,7 +2374,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "384f20f";
+				CURRENT_PROJECT_VERSION = "93f73e8";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";

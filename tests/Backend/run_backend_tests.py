@@ -46,6 +46,9 @@ IMPL_JVM_HOST     = os.path.join(JVM, "A2JvmHost.m")
 POJAV_DIR         = os.path.join(ROOT, "Air2", "Player", "Backends", "Pojav")
 IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
 
+# 后端协议头所在目录（Air2/Player/Backends/A2GameBackend.h）。
+BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
+
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
     ("backend_policy_tests",
@@ -70,9 +73,15 @@ PROGRAMS = [
     ("pojav_runtime_projection_tests",
      [IMPL_POJAV_PROJ],
      os.path.join(HERE, "pojav_runtime_projection_tests.m")),
+    # 后端协议的形状看门狗。协议头没有实现、也没人 import —— 也就是说它
+    # **从不参与编译**。这个 mock 实现让它被编一次，并且一旦有人给协议加
+    # 第四个 required 方法，这里会缺实现而直接编不过。
+    ("backend_protocol_tests",
+     [IMPL_CAPABILITIES, IMPL_REQUEST],
+     os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 
-INCLUDE_DIRS = [BACKEND, JVM, POJAV_DIR]
+INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR]
 
 
 def find_clang():
