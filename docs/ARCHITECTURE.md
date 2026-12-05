@@ -67,6 +67,7 @@ Swift ↔ Objective-C ↔ JVM 的**唯一**跨界通道。
 | `Plugin/` | 插件系统数据层与安装器：`manifest.json` 解析校验、`registry.json` 原子读写、`.air2plugin` 包的解压安全校验、安装 / 卸载 / 回退、启动看门狗（boot marker） |
 | `Path/` | 沙盒路径规划，所有路径只在此处拼装（含**游戏文件夹识别** `A2GameDirCatalog` 与**隔离矩阵** `A2IsolationMatrix`） |
 | `Settings/` | 设置项注册表、类型安全的读写、默认值、迁移 |
+| `Backend/` | 后端选择的**纯策略层**（ADR-026）：`A2BackendCapabilities`（能力表，代码事实）/ `A2BackendFacts`（一次启动的输入事实）/ `A2BackendMatrix`（版本段 × Java × LWJGL 的 const 表）/ `A2BackendPolicy`（查表 → 与能力求交 → 应用用户覆盖）/ `A2BackendRequest`（不可变、已解析的启动请求）/ `A2BackendSession`（显式迁移表的状态机）。**全部 Foundation-only**，不含任何 IO、不读设置、不 `#import` UIKit，因此可在 macOS 上 `clang` 直编直跑单测 |
 
 **版本隔离的单一真相**（fab22）：
 
@@ -105,6 +106,12 @@ Documents/minecraft/            ← 根；下面任意子目录都可以是一�
 - 启动流程编排（准备 → 解压 → 拉 JVM → present）
 - 会话生命周期与异常兜底
 - 游戏内菜单与悬浮层
+
+| 子目录 | 职责 |
+|---|---|
+| `Backends/` | 后端适配层（ADR-026）。`A2GameBackend` 协议（5 个成员）+ `A2SelfBackend` + `A2PojavBackend`。**哑执行器**：拿到已解析好的 `A2BackendRequest` 只负责把它变成 JVM，不做预检、不读设置、不拼 argv |
+| `Backends/Pojav/` | ★物理隔离区★ Pojav 源码拷贝（pin 见 `Pojav/README.md`）。**只有这里**允许出现 `pojav` 字样与 Pojav 类型；隔离区不得 import 上层（`UI/`、`App/`），只经 `A2PojavBackend` facade 暴露。改动一律打 `A2-ADAPT[reason]:` 并登记 `Pojav/PATCHES.md` |
+| `Jvm/` | 进程级 JVM 唯一所有者：`A2JvmHost`（唯一 `a2_launch_jvm_with_argv` 调用点 + 唯一 created 标记 + 线程策略）+ `A2BackendRequestBuilder`（plan + template + runtime facts → request） |
 
 #### `Utils/`
 无业务语义的纯工具。**能放进这里的，必须与 Minecraft 无关。**

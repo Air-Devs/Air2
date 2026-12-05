@@ -861,3 +861,102 @@
     `Air2/UI/Plugin/A2PluginLaunchChainConfirm.[hm]`（10 次弹窗与同步桥）、
     `Air2/UI/Plugin/A2PluginListViewController.m`（导入走后台安装 + 收尾）、
     `tests/Plugin/plugin_installer_tests.m`（判据集合 / 三态闸门 / 磁盘无残留）。
+
+---
+
+## ADR-026：双后端（自研 + Pojav）与统一输入系统的所有权边界
+
+- **状态**：已接受（Phase 0 冻结；详细设计与分阶段计划见
+  `/docs` 外的实施计划文档《Air2 双后端与统一输入系统 — 设计与实施计划》v5）
+- **日期**：2026-12-05
+- **背景**：
+  1. **产品事实，不是技术偏好**：自研后端只覆盖 1.17+。1.16.5 及以前的 LWJGL2 链路
+     自研侧没有实现（`a2_launch` 走的是 LWJGL3 + kopper/metallum 那条路）。
+     要让「玩旧版本」成立，Pojav 后端不是可选项，是唯一路径。Pojav 同时也能跑高版本，
+     因此它还是「多一种选择」——但这属于加分项，不是引入它的理由。
+  2. **真正的冲突不是「接口缺失」，而是进程级资源所有权重叠**。四个所有权当下各有两套：
+     | 资源 | 自研 | Pojav |
+     |---|---|---|
+     | JVM 生命周期 | `gJvmUsedInProcess`（`a2_launch.m`） | `a2_launch_jvm_created`（`JavaLauncher.m`） |
+     | surface | `A2GameHostView` + `a2_gl_bridge` | `SurfaceViewController` + `egl_bridge` |
+     | 输入出口 | `a2_input_post_*` | `CallbackBridge_nativeSend*` |
+     | 数据真相 | `A2Account` / `A2Version` / `PLProfiles` 之外的仓内模型 | `POJAV_HOME` / `PLProfiles` / `Tools.java` 账号档 |
+     两份所有权同时活着，症状是「第二个建 VM 的人拿到 SIGTRAP」「surface 被两处
+     `makeCurrent` 抢」「一次点击被投递两遍」。这类 bug 无法靠加锁解决，只能靠
+     「一个资源只有一个所有者」。
+  3. Pojav 代码成熟度低于自研（`JavaLauncher.m` 3508 行、`SurfaceViewController` 3826 行）。
+     本轮目标定为「搬进来能稳定跑」，代码质量债留到后续单独重构；因此**允许为适配修改
+     必要文件，但核心逻辑不动**（见决策 3）。
+- **决策**：
+  1. **目录与层（本 ADR 同时完成登记）**：
+     - `Air2/Player/Backends/`：`A2GameBackend` 协议 + `A2SelfBackend` + `A2PojavBackend`，
+       以及子目录 `Pojav/`（物理隔离区，见决策 3）；
+     - `Air2/Player/Jvm/`：`A2JvmHost`（进程级 JVM 唯一所有者）+ `A2BackendRequestBuilder`；
+     - `Air2/Core/Backend/`：`A2BackendCapabilities` / `A2BackendRequest` /
+       `A2BackendFacts` / `A2BackendMatrix` / `A2BackendPolicy` / `A2BackendSession`，
+       **Foundation-only，不 import UIKit**，因此能在 macOS 上用 clang 直接单测。
+     依赖方向沿用 ADR-002：`App → UI → Player → Core → Bridge`，`Core/Backend` 只被
+     `Player` 依赖，绝不反向。
+  2. **五条所有权不变式**（每条都必须有机器校验，否则等于没有）：
+     - **O1 进程级 JVM**：JVM 由 `A2JvmHost` 独占——唯一 created 标记、唯一 launch 入口、
+       唯一线程策略决定者。lint：`a2_launch_jvm_with_argv` 只允许出现在 `Player/Jvm/`。
+     - **O2 会话级后端**：同一时刻只有一个 `A2BackendSession` 处于 `Running`；
+       surface 与输入 sink 绑定到该会话，会话结束即解绑。
+     - **O3 全局唯一设施**：JIT 闸门 / 崩溃处理器 / 日志 sink / 路径解析 / 渲染器目录
+       由主线唯一提供，后端**只读**，不得二次安装或二次请求（Pojav 侧
+       `ameInstallCrashCapture`、`A2JITLauncher` 的调用点去掉，源码保留）。
+     - **O4 输入**：单一 `A2InputMap`，同时只有 1 个 active sink；事件带 route 标签，
+       非当前后端的事件直接丢弃。
+     - **O5 代码与构建**：Pojav 源码物理隔离在 `Player/Backends/Pojav/`，只经
+       `A2PojavBackend` facade 暴露；Java 侧独立 jar。
+     只保三条时保 **O1 / O4 / O5**——它们分别对应「必崩」「必出诡异输入 bug」
+     「必退化成两套应用」。
+  3. **Pojav 源码引入方式**：源码复制 + commit pin，不用 submodule。
+     - pin：`fix/logging-pojav-renderer @ 1a6deae`（该分支是本仓 Pojav 链上最完整的一份：
+       集齐 Acounts 修复、`Tools.java` account 字段、`UIKit.java` 去掉硬编码包名、
+       `MinecraftAccount` uniqueID 兜底等 7 项关键修复；比 `feat/plugin-p1` 多的 3 处
+       差异都是必要修复）。
+     - 保留上游 GPL 头与版权声明，`Pojav/README.md` 记上游 repo/commit/改动摘要。
+     - **两级判据**：✅ 可改 —— 接线（调用点）、装配（依赖注入）、数据来源（换成本仓
+       模型）、日志出口、路径、VC 嵌入方式、平台 API、构建文件；
+       ⛔ 不可改 —— 启动算法、渲染转发语义、输入事件语义、数据结构语义。
+       判据只有一句：**「不改就跑不起来 / 就越界」才改，「改了更好看/更短/更现代」不改。**
+     - 每处改动打 `A2-ADAPT[reason]:` 标记（reason 取自 10 项枚举），并在
+       `Pojav/PATCHES.md` 台账登记；lint 做**双向校验**：代码里多少处标记，
+       台账就必须有多少条，反之亦然。
+  4. **Java 侧必须拆独立 jar**：Pojav 的 Java 类与自研 `air2-launch.jar` 分开打包，
+     `make -C JavaApp verify` 继续断言 `net/kdt/pojavlaunch` 命中 = 0。
+     理由：两套 `launch` 入口类同名（`net.kdt.pojavlaunch.JMinecraft` 与自研主类），
+     同 jar 会出现「谁在 classpath 前面谁赢」的隐式行为，且 CI 无法判定。
+  5. **输入统一到一张映射表**：`A2InputMap`（Foundation-only）是唯一映射入口，
+     两个出口（self / pojav）由 session 激活其一；`feat/input-map` 分支上已有的实现
+     只取 `13436f6` / `1a1f4c5` 两个提交并改名 `A2InputRouter` → `A2InputMap`
+     （避免与 `Natives/Input` 里的 C 侧 router 混淆）。
+  6. **JRE 由版本推导，不由用户默认值决定**。现状 `A2LaunchSession` 默认取 `java-25`，
+     1.17/1.20 会拿着 25 去启动（正是 `A2BackendMatrix` 要修掉的坑）。
+     矩阵是**代码里的 const 表**，不是配置项——配置化会让「代码不支持但配置说支持」变成可能。
+- **§15 四条裁决的落定**：
+  | # | 决策 | 结论 | 偏离/说明 |
+  |---|---|---|---|
+  | 1 | Pojav 引入方式 | 源码复制 + pin + GPL 头 | 同决策 3 |
+  | 2 | 触控层归属 | Pojav 会话用自己搬入的控件，主线会话用 `A2GameControlsView`；两者都走同一 `A2InputMap` | 代价是两套观感不同，等后续优化统一 |
+  | 3 | 高版本 Pojav | 用户可选、标「实验」、不阻塞发布；26.3 SDL 黑屏验证通过前不进默认推荐 | 兑现「多一种选择」，不拿未验证路径当默认 |
+  | 4 | JRE 打包 | ★偏离计划默认值★：**保持四档全内置**（`d556d64` 已使 CI 拉齐 j8/j17/j21/j25，缺任一档失败），不改为「只带 25 + 首启下载」 | 理由见下「偏离说明」 |
+  - **偏离说明（裁决 4）**：计划默认值以「包体积」为优化目标，但本轮的第一约束是
+    **稳定**。首启下载把「能不能启动」耦合到网络与镜像可用性上，而旧版本本来就是
+    本次要交付的主功能；四档内置让「1.12.2 能不能跑」只取决于代码，不取决于下载通道。
+    代价是产物变大（每档 ~80MB）。若将来确需瘦身，做「首启下载 + 断点 + 校验 + 镜像回退」
+    作为独立特性（Phase 4 之后），且必须保留四档内置作为兜底开关，不得直接替换。
+- **后果**：
+  - 正：旧版本获得唯一可行路径；自研链路零回归（`A2LaunchSession` 不重写，只把「建 VM」
+    一步改调 `A2JvmHost`）；每一阶段都有回退点，默认关闭，可一键退回纯自研。
+  - 负：两套控件观感不同；Pojav 代码债（3900 行级文件）延后偿还；产物含四档 JRE。
+  - 明确不做（YAGNI）：映射编辑器、插件参数对接 Pojav、跨端（Android/HarmonyOS）复用、
+    Pojav 代码风格统一。
+- **机器校验落点**：`scripts/lint_structure.sh` 第 10 段「后端边界」
+  （5.1 pojav 字样只在隔离区 / 5.2 隔离区不得 import 上层 / 5.3 JVM 唯一入口 /
+  5.4 输入唯一出口 / 5.5 环境变量唯一出口 / 5.6 后端 ID 字面量单一来源 /
+  5.7 主线禁 `if (backend == pojav)` / 5.8 `A2-ADAPT` reason 枚举合法 /
+  5.9 `PATCHES.md` 台账双向校验）。
+  注：计划文档里写作「第 5 段」，是因为该文档按「新增段的语义编号」计数；
+  脚本里 1–9 段已被占用，故实现为**第 10 段**。
