@@ -9,14 +9,32 @@
 
 ## 当前状态
 
-- 已搬入文件：**0**（Phase 3.1：仅目录骨架，尚无上游源码）
-- 适配标记：**0**
+- 已搬入 Objective-C 文件：**9 个源文件**（`PLTaskStage` / `glfw_keycodes` /
+  `ScreenUtils` / `LanPortDetector` / `McLanPortDetector`），全部零改动
+- 已搬入 Java 文件：**30 个**（`net/kdt/**` 25 + `android/util/**` 5），
+  改动 **1 处**（见下「Java 侧适配」）
+- 适配标记（ObjC，R6 校验）：**0**
+- 适配标记（Java，R6 暂不覆盖）：**1**
 
 ## 记录
 
 | # | 文件 | 标记 | 不改会怎样 |
 |---|---|---|---|
-| — | — | — | —（尚无条目） |
+| — | — | — | —（隔离区内尚无 ObjC 适配条目） |
+
+## Java 侧适配（★R6 暂不覆盖，人工维护★）
+
+> 为什么单列：R6 只扫 `Air2/Player/Backends/Pojav/` 下的 `.m`，而 Java 侧在
+> `JavaApp/src/pojav/`，不在扫描范围。这是**已知缺口**，不是「已经覆盖了」。
+> 补法写在下面的待办里，但在补上之前，这一节靠人工保持准确。
+
+| # | 文件 | 标记 | 不改会怎样 |
+|---|---|---|---|
+| J1 | `net/kdt/pojavlaunch/PojavLauncher.java` | `A2-ADAPT[platform-api]` | 上游直接写 `com.apple.eawt.Application.getApplication()`（macOS JDK 的类，想让 JRE8 走 Linux 分支）。iOS 内置 OpenJDK **没有这个包** ⇒ 不是运行期抛异常，是 `javac: package com.apple.eawt does not exist`，**整个 pojav jar 编不出来**。改成 `Class.forName(...).getMethod("getApplication").invoke(null)`，语义不变（失败仍被同一层 `catch (Throwable)` 吞掉） |
+
+**待办**：把 `check_pojav_quarantine.py` 的扫描范围扩到 `JavaApp/src/pojav/`，
+并让 R6 同时数 Java 侧标记 —— 两处都改了才算「覆盖」，只改一处会变成
+「代码有标记、台账不数」，比现在更糟（会让人以为已经自动校验了）。
 
 ## reason 枚举（10 项，取自 ADR-026 决策 3）
 

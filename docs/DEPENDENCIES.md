@@ -71,6 +71,7 @@
 | 名称 | 版本 | 来源 | 许可 | 用途 |
 |---|---|---|---|---|
 | LWJGL | 3.3.3 / 3.4.1 | https://www.lwjgl.org | BSD-3 | 窗口、输入、GL 绑定 |
+| Gson | 2.13.1 | https://github.com/google/gson | Apache-2.0 | ★仅 Pojav 后端 Java 侧★：解析 version.json / launcher_profiles.json。放在 `JavaApp/libs/others/`，只作 `src/pojav/` 的编译期 classpath；自研 `src/launcher/` 不使用（`make verify` 的自证依旧 0 命中 net/kdt） |
 
 ---
 

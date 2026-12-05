@@ -74,6 +74,17 @@ jobs:
       - name: Pojav 隔离区语法检查（ADR-026 / O5，阻塞）
         run: python3 scripts/check_pojav_quarantine.py
 
+      # 独立源根 + 独立 jar 的「拆」必须自证，否则它哪天被并回主 jar 也没人发现。
+      # 两条判据同时成立才算拆成功：主 jar 0 处 net/kdt（上面 Xcode 阶段的
+      # `make verify` 管），pojav jar 25 类齐全（这一步管）。
+      - name: Pojav 后端 Java 核心（独立 jar + 包内自证，阻塞）
+        run: |
+          BOOT=$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)
+          echo "BOOTJDK=${BOOT:-<空，用 PATH 的 javac>}"
+          javac -version
+          make -C JavaApp -s pojav BOOTJDK="$BOOT"
+          make -C JavaApp -s verify-pojav BOOTJDK="$BOOT"
+
       - name: Plan / Runtime / Instance 套件（暂不挡构建，日志照打）
         continue-on-error: true
         run: |

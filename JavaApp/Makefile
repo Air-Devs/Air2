@@ -45,7 +45,7 @@ LWJGL_SOURCES := $(shell find $(LWJGL_SRCDIR) -name '*.java' 2>/dev/null)
 LWJGL_CLASSES := $(OUTPUTDIR)/lwjgl-classes
 LWJGL_TARGET  := $(OUTPUTDIR)/$(LWJGL_JARNAME).jar
 
-.PHONY: all lwjgl clean verify verify-lwjgl ownglfw verify-ownglfw overlay verify-overlay
+.PHONY: all lwjgl clean verify verify-lwjgl ownglfw verify-ownglfw overlay verify-overlay pojav verify-pojav
 
 all: $(TARGET) lwjgl
 
@@ -123,3 +123,71 @@ verify-overlay:
 
 clean:
 	rm -rf $(OUTPUTDIR)
+
+# ============================================================
+# Pojav 后端 Java 核心（★独立源根、独立 jar★ —— ADR-026 / 计划书 §6.5）
+#
+# 为什么必须独立、不能并进主 jar：
+#   主 jar 的 verify 断言「包内 0 处 net/kdt/pojavlaunch」—— 那是「Java 侧已是自研」
+#   的机器判据。把 25 个类挪进 src/launcher，这条判据立刻变红，而唯一的修法是把
+#   判据删掉。判据一删，就再没有东西挡「自研类被 Pojav 类悄悄顶替」。
+#   拆成两个 jar，两条判据同时成立：主 jar 0 命中 / pojav jar 25 类齐全。
+#
+# 编译期 classpath 三样（缺一样都编不过，逐样实测过）：
+#   gson-2.13.1.jar     Pojav 的 JSON 解析（上游就 vendor 在 libs/others/）
+#   lwjgl.jar           GLFW / MemoryUtil 等官方签名
+#   lwjgl-lwjglx.jar    org.lwjgl.glfw.CallbackBridge 的官方版本
+#
+# ★运行期还要 air2-lwjgl-patch.jar★：Pojav 的 Java 侧 import 的是
+#   org.lwjgl.glfw.CallbackBridge，而 iOS 上能用的那个实现来自本仓补丁 jar
+#   （官方版走 native GLFW，iOS 上根本起不来）。所以 pojav 会话的 classpath 是
+#       air2-launch.jar : air2-pojav-core.jar : air2-lwjgl-patch.jar
+#   —— 计划书 §6.5 原文只写了前两个，漏了第三个。这是实测出来的，已回写文档。
+# ============================================================
+POJAV_SRCDIR  := src/pojav
+POJAV_JARNAME := air2-pojav-core
+POJAV_CLASSES := $(OUTPUTDIR)/pojav-classes
+POJAV_TARGET  := $(OUTPUTDIR)/$(POJAV_JARNAME).jar
+
+# ★编译期★ classpath（运行期由启动计划给，不依赖这个变量）。
+POJAV_CP := libs/others/gson-2.13.1.jar:$(LWJGL_CP)/lwjgl.jar:$(LWJGL_CP)/lwjgl-lwjglx.jar
+
+POJAV_SOURCES := $(shell find $(POJAV_SRCDIR) -name '*.java' 2>/dev/null)
+
+# 期望的顶层类个数（含子包 value/ utils/ uikit/ tools/，不含内部类与匿名类）。
+# 上游清单固定 25 个。★注意不是「net/kdt/pojavlaunch/ 这一层 8 个」★ ——
+# 子包里的 17 个（launcherprofiles 7 个、value 5 个、utils 2、uikit 2、tools 1）
+# 才是主体，写错正则会让判据变成「8 = 8」这种自己骗自己的绿。
+POJAV_TOP_CLASSES := 25
+
+pojav: $(POJAV_TARGET)
+
+$(POJAV_TARGET): $(POJAV_SOURCES)
+	@test -n "$(POJAV_SOURCES)" || { echo "错误：$(POJAV_SRCDIR) 下没有 .java"; exit 1; }
+	@rm -rf $(POJAV_CLASSES) && mkdir -p $(POJAV_CLASSES)
+	@echo "==> javac（pojav，$(words $(POJAV_SOURCES)) 个 .java）"
+	@$(JAVAC) -source 8 -target 8 -encoding UTF-8 -Xlint:-options \
+	  -cp "$(POJAV_CP)" -d $(POJAV_CLASSES) $(POJAV_SOURCES)
+	@rm -f $(POJAV_TARGET)
+	@$(JARTOOL) cf $(POJAV_TARGET) -C $(POJAV_CLASSES) .
+	@$(JARTOOL) tf $(POJAV_TARGET) | wc -l | tr -d ' ' | sed 's/^/    条目数: /'
+
+# 三条判据（任何一条不成立都说明「拆」已经退化了）：
+#   ① 25 个顶层类齐全 —— 少于 25 说明有类没编进来，而缺的那个多半是主类
+#      PojavLauncher（缺它 ⇒ 运行期 NoClassDefFoundError，且报错在 JVM 深处）
+#   ② PojavLauncher 这个主类真在 —— 兜住「① 靠内部类凑数」的情况
+#   ③ 不得含 dev/airdevs —— 两个后端的 Java 侧不许互相混入
+verify-pojav: $(POJAV_TARGET)
+	@echo "==> 包内自证（pojav jar）：25 个 net/kdt 顶层类（含子包）"
+	@n=$$( $(JARTOOL) tf $(POJAV_TARGET) | grep -E "^net/kdt/[A-Za-z0-9_/]+[.]class$$" | wc -l | tr -d ' ' ); \
+	 echo "    顶层类 = $$n"; \
+	 [ "$$n" = "$(POJAV_TOP_CLASSES)" ] || { \
+	   echo "错误：期望 $(POJAV_TOP_CLASSES) 个顶层类，实际 $$n"; \
+	   $(JARTOOL) tf $(POJAV_TARGET) | grep -E "^net/kdt/" | sed 's/^/      /'; \
+	   exit 1; }
+	@$(JARTOOL) tf $(POJAV_TARGET) | grep -qx "net/kdt/pojavlaunch/PojavLauncher.class" \
+	  || { echo "错误：缺主类 net/kdt/pojavlaunch/PojavLauncher.class"; exit 1; }
+	@echo "    主类 PojavLauncher 在"
+	@hits=$$( $(JARTOOL) tf $(POJAV_TARGET) | grep -c 'dev/airdevs' || true ); \
+	 echo "    dev/airdevs 命中 = $$hits"; \
+	 [ "$$hits" = "0" ] || { echo "错误：pojav jar 混入了自研类"; exit 1; }
