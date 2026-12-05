@@ -40,12 +40,14 @@ static void ok(BOOL cond, NSString *what) {
 // ---------------------------------------------------------------------------
 // 最小实现。★故意什么都不做★ —— 它存在的意义是"能编过"，
 // 一旦协议加了 required 方法，这里立刻缺实现 ⇒ 编译失败。
+//
+// ★不要给这里加「可切换成败」的开关★：第一版有个 lastLaunchReturn 属性，
+// 默认 NO（BOOL 的零值），于是「onEvent 传 nil」那条用例拿到 NO 而失败 ——
+// 测试自己造的坑。现在成功/失败各一个 mock，没有可变状态就没有这类遗漏。
 // ---------------------------------------------------------------------------
 @interface A2FakeBackend : NSObject <A2GameBackend>
 @property (nonatomic, copy) NSString *backendID;
-@property (nonatomic, assign) NSInteger launchCount;
 @property (nonatomic, assign) NSInteger stopCount;
-@property (nonatomic, assign) BOOL lastLaunchReturn;
 @end
 
 @implementation A2FakeBackend
@@ -56,10 +58,9 @@ static void ok(BOOL cond, NSString *what) {
 
 - (BOOL)launchWithRequest:(A2BackendRequest *)request
                   onEvent:(void (^)(A2BackendEvent, NSError *))onEvent {
-    self.launchCount += 1;
     // 后端不判断、不预检：拿到 request 就该启动。这里直接报 DidLaunch。
     if (onEvent) onEvent(A2BackendEventDidLaunch, nil);
-    return self.lastLaunchReturn;
+    return YES;
 }
 
 - (void)requestStop {
@@ -129,7 +130,6 @@ static void TestCapabilitiesIsPureData(void) {
 static void TestThroughProtocol(void) {
     id<A2GameBackend> backend = (id<A2GameBackend>)[A2FakeBackend new];
     A2FakeBackend *concrete = (A2FakeBackend *)backend;
-    concrete.lastLaunchReturn = YES;
 
     __block A2BackendEvent got = 0;
     __block NSInteger callbacks = 0;
