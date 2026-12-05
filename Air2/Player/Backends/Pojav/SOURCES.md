@@ -151,7 +151,8 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | 批次 | 内容 | 验证方式 |
 |---|---|---|
 | B-1 | `Support/` + `Input/` 的纯头文件与数据表（`glfw_keycodes.h`、`mach_excServer.h`、`ios_uikit_bridge.h`…） | 无依赖，`clang -fsyntax-only` 即可 |
-| B-2 | `Controls/`（布局 + 渲染 + 输入出口） | 同上；不含 VC 生命周期 |
+| B-2 | `Input/`（`input_bridge_v3` 1870 + `GyroInput` 95） | 同上；**不含 `Controls/`** |
+| ~~B-2~~ | ~~`Controls/` 38 文件约 8000 行~~ | ❌ **不搬**（ADR-028：控件只有主线一套） |
 | B-3 | `JavaLauncher.m` + `utils.m` + `environ.*` | ★需真机★（Gate 2 的 1.12.2 跑到 main） |
 | B-4 | `SurfaceViewController.*` + `GameUI/` | ★需真机★（首帧） |
 
@@ -167,21 +168,37 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `Support/ScreenUtils.h/.m` | 94 / 209 | B-1 | ✅ 已搬 |
 | `Support/LanPortDetector.h/.m` | 53 / 69 | B-1 | ✅ 已搬 |
 | `Support/McLanPortDetector.h/.m` | 94 / 305 | B-1 | ✅ 已搬（与上一条互补：这条从日志文本解析端口并轮询，那条只有手动端口） |
-| 其余 ~123 个 | — | B-2 起 | ⏳ 阻塞在依赖闭合 |
+| 其余约 85 个 | — | B-2 起 | ⏳ 依赖闭合中 |
+| ~~`Controls/` 38 个~~ | ~~约 8000~~ | — | ❌ **不搬**（ADR-028） |
 
 **为什么停在 9 个文件**：B-1 里剩下的 `ios_uikit_bridge` / `PLLogOutputView` / `TrackedTextField` /
 `A2LaunchSplashView` 都只是**头**（syntax 门只查 .m，只搬头等于没有验证）；而它们的 .m
 全部依赖 `SurfaceViewController` + `utils` + `LauncherPreferences`，正是下一段要解的链。
 
-B-2 的 `Controls/` 另有一个**结构性障碍**（2026-12-05 实测）：38 个文件对簇外只有 4 个头，
-但其中 `A2ThemeManager`(10 处) / `A2Metrics`(2) / `A2Toast`(2) 都在 `Air2/UI/` 下，
-而 R2 明令隔离区不得 import UI 层（按 basename 判，即使隔离区里有同名副本也算违规）。
-所以 B-2 不是「多搬几个头就行」，得先决定这件事：
+**B-2 原来卡的那个「结构性障碍」已经被 ADR-028 消解**（2026-12-05 实测 + 裁决）：
 
-1. 把 `A2ThemeManager` 的颜色/度量常量下沉到 `Core/Appearance/`，UI 侧改为引用 —— 结构性解，但要动 30+ 个 UI 文件；
-2. 给 R2 加「纯数据头」豁免表 —— 成本低，但削弱规则，且 `A2Toast` 明显不属于纯数据。
+`Controls/` 38 个文件对簇外只有 4 个头，其中 `A2ThemeManager`(10 处) / `A2Metrics`(2) /
+`A2Toast`(2) 都在 `Air2/UI/` 下，而 R2 明令隔离区不得 import UI 层（按 basename 判，
+即使隔离区里有同名副本也算违规）。当时摆了两条路：把外观常量下沉到 `Core/`，或给 R2
+开「纯数据头」豁免表。
 
-在选之前不动 `Controls/`：先定 `environ` 的接法（**ADR-027**，2026-12-05 已接受）。
+**两条都不用走**——因为控件根本不进隔离区。ADR-028 的实际依据是：主线本来就有完整的
+一套控件系统（`A2GameControlsView` 1957 + `A2ControlLayoutIO` + 编辑器 819），
+§15-2 假设的「主线没有可复用控件」不成立。既然只有一套控件，就不存在「后端反向依赖
+UI 生命周期」的问题，R2 不用开口子。
+
+于是 B-2 收缩为 `Input/` 下的两个真·后端私有件：
+
+| 文件 | 行数 | 为什么还搬 |
+|---|---:|---|
+| `Input/input_bridge_v3.m` | 1870 | Pojav 的输入桥，直投 `CallbackBridge_nativeSend*`；属后端私有出口 |
+| `Input/GyroInput.m` | 95 | ★主线没有陀螺仪★（`Natives/Input/` 下 0 处 `CMMotionManager`） |
+
+`Input/` 下另外三个**不搬**：`ControllerInput.m`(269) 已由主线的 `A2GamepadBinding` +
+`A2GamepadMath` 取代（且原实现有未初始化 `keycode` 的 bug）；`KeyboardInput.m`(195) 的
+HID→GLFW 表在 `a2_glfw_input.m` 里已有；`TrackedTextField.m`(273) 是 UI 输入框。
+
+在动 `input_bridge_v3` 之前先定 `environ` 的接法（**ADR-027**，2026-12-05 已接受）。
 `environ.h` 不是普通头，是 30+ 项全局变量（含 `runtimeJavaVMPtr`），
 按 ADR-027 整张表留在隔离区、只有 JVM 句柄从 `A2JvmHost` 注入 ——
 这条定了，B-3 才能原样搬 `JavaLauncher` / `utils`，否则会边搬边改 30 处引用。
