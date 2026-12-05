@@ -166,12 +166,22 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `Input/glfw_keycodes.h` | 353 | B-1 | ✅ 已搬 |
 | `Support/ScreenUtils.h/.m` | 94 / 209 | B-1 | ✅ 已搬 |
 | `Support/LanPortDetector.h/.m` | 53 / 69 | B-1 | ✅ 已搬 |
-| 其余 ~125 个 | — | B-2 起 | ⏳ 阻塞在依赖闭合 |
+| `Support/McLanPortDetector.h/.m` | 94 / 305 | B-1 | ✅ 已搬（与上一条互补：这条从日志文本解析端口并轮询，那条只有手动端口） |
+| 其余 ~123 个 | — | B-2 起 | ⏳ 阻塞在依赖闭合 |
 
-**为什么停在 7 个文件**：下一个候选（`Input/` 与 `Controls/`）都依赖 `utils.h`(653)
-→ `environ` → `LauncherPreferences`(564) → `PLPreferences`(623) → `A2JREManager`
-（本仓没有）。这条链一旦开始搬，就必须同时做 §4 的适配器 —— 那是 3.3 的活，
-按 ADR-026 要等 Gate 2（自研链不回归）之后。**不是搬不动，是不该现在搬。**
+**为什么停在 9 个文件**：B-1 里剩下的 `ios_uikit_bridge` / `PLLogOutputView` / `TrackedTextField` /
+`A2LaunchSplashView` 都只是**头**（syntax 门只查 .m，只搬头等于没有验证）；而它们的 .m
+全部依赖 `SurfaceViewController` + `utils` + `LauncherPreferences`，正是下一段要解的链。
+
+B-2 的 `Controls/` 另有一个**结构性障碍**（2026-12-05 实测）：38 个文件对簇外只有 4 个头，
+但其中 `A2ThemeManager`(10 处) / `A2Metrics`(2) / `A2Toast`(2) 都在 `Air2/UI/` 下，
+而 R2 明令隔离区不得 import UI 层（按 basename 判，即使隔离区里有同名副本也算违规）。
+所以 B-2 不是「多搬几个头就行」，得先决定这件事：
+
+1. 把 `A2ThemeManager` 的颜色/度量常量下沉到 `Core/Appearance/`，UI 侧改为引用 —— 结构性解，但要动 30+ 个 UI 文件；
+2. 给 R2 加「纯数据头」豁免表 —— 成本低，但削弱规则，且 `A2Toast` 明显不属于纯数据。
+
+在选之前不动 `Controls/`：先搬 `utils` 链，届时 `A2ThemeManager` 是否也要搬进来会自然有答案。
 
 ---
 
