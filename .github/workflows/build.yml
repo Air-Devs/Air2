@@ -61,6 +61,12 @@ jobs:
       - name: 后端策略 / 状态机 / 请求（ADR-026，阻塞）
         run: python3 tests/Backend/run_backend_tests.py
 
+      # 隔离区代码不进主 target（O5），所以主构建不回答「它们能不能编译」。
+      # Phase 3 是一批一批往里放代码，没有这一步就只能在 Phase 5 接 facade 时
+      # 一次性面对几十个文件的错误，且错误互相掩盖。
+      - name: Pojav 隔离区语法检查（ADR-026 / O5，阻塞）
+        run: python3 scripts/check_pojav_quarantine.py
+
       - name: Plan / Runtime / Instance 套件（暂不挡构建，日志照打）
         continue-on-error: true
         run: |

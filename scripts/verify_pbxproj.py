@@ -18,6 +18,11 @@ import sys
 import hashlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 与 gen_xcodeproj.py 的 EXCLUDED_SOURCE_DIRS 保持同步（仓根相对路径）。
+EXCLUDED_SOURCE_DIRS = (
+    "Air2/Player/Backends/Pojav",
+)
 PBX = os.path.join(ROOT, "Air2.xcodeproj", "project.pbxproj")
 PROJECT_NAME = "Air2"
 
@@ -125,8 +130,15 @@ def main():
         print("✓ 无孤立对象")
 
     # ---------- 3. 源文件覆盖 ----------
+    # ★排除隔离区★（ADR-026 / O5）：Pojav 源码不进主 target，因此「盘上有
+    # 但没进编译列表」对它来说是**正确**状态。这份清单必须与
+    # gen_xcodeproj.py 的 EXCLUDED_SOURCE_DIRS 保持一致 —— 两边不同步的话，
+    # 一边跳过、一边要求，CI 会稳定地红且看不出是谁的错。
+    excluded = tuple(os.path.join(ROOT, d) for d in EXCLUDED_SOURCE_DIRS)
     on_disk = []
     for dirpath, _, files in os.walk(os.path.join(ROOT, "Air2")):
+        if any(dirpath == ex or dirpath.startswith(ex + os.sep) for ex in excluded):
+            continue
         for f in files:
             if f.endswith((".m", ".mm")):
                 on_disk.append(os.path.relpath(os.path.join(dirpath, f), ROOT))

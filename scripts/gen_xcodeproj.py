@@ -55,6 +55,14 @@ BUILD_VERSION = _git_build_version()
 # 现在两端都扫：Air2（应用主体）与 Natives（原生层）——同一 target、同一 Sources 阶段。
 SOURCE_ROOTS = ("Air2", "Natives")
 
+# ★不进主 target 的目录★（仓根相对路径）。目前只有 Pojav 隔离区一项。
+# 它由 `scripts/check_pojav_quarantine.py` 做语法检查，将来单独建 target。
+# 判据是**位置**而不是文件名：隔离区的边界就是目录，按名字跳会漏掉
+# 「有人把上游文件复制回 Player/」这种情况。
+EXCLUDED_SOURCE_DIRS = (
+    "Air2/Player/Backends/Pojav",
+)
+
 # [A2-INTEGRATION] 第三方 mbedTLS（Apache-2.0）—— TLS-PSK 隧道后端。
 # 头在 Libraries/ThirdParty/mbedtls/include；静态库链接见下方 MBEDTLS_LDFLAGS。
 MBEDTLS_INCLUDE_DIR = "$(SRCROOT)/Libraries/ThirdParty/mbedtls/include"
@@ -298,13 +306,29 @@ def collect_resources():
 
 
 def scan_sources():
-    """扫描 SOURCE_ROOTS（Air2/ 与 Natives/）下的所有编译单元与头文件"""
+    """扫描 SOURCE_ROOTS（Air2/ 与 Natives/）下的所有编译单元与头文件
+
+    ★排除 Pojav 隔离区★（ADR-026 / O5）：`Air2/Player/Backends/Pojav/` 下的
+    上游代码有自己的一套符号（`JavaLauncher` / `SurfaceViewController` /
+    `PLProfiles` …）和一份自己的 `main` 入口，直接并进主 target 会立刻撞车
+    （重复符号、两个 main、UIApplicationMain 被抢）。
+
+    隔离区的代码由 `scripts/check_pojav_quarantine.py` 单独做语法检查，
+    将来由一个**独立 target** 编译（Phase 5 接 facade 时建）。
+
+    注意这里是「按目录跳过」而不是「按文件名跳过」：判据必须是位置，
+    因为隔离区的边界就是位置 —— 按名字跳的话，哪天有人把 `PLProfiles.m`
+    复制回 Player/ 就会被悄悄编进去。
+    """
     impl, headers = [], []
     for top in SOURCE_ROOTS:
         base = os.path.join(ROOT, top)
         if not os.path.isdir(base):
             continue
         for dirpath, _, files in os.walk(base):
+            rel_dir = os.path.relpath(dirpath, ROOT).replace(os.sep, "/")
+            if any(rel_dir == ex or rel_dir.startswith(ex + "/") for ex in EXCLUDED_SOURCE_DIRS):
+                continue
             for f in sorted(files):
                 if f.endswith(".m") or f.endswith(".mm"):
                     impl.append(os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/"))
