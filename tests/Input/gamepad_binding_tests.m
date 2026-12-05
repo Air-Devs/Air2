@@ -55,7 +55,7 @@ static void TestDefaultTable(void) {
     A2GamepadBinding table[A2GamepadButtonCount];
     int n = A2GamepadDefaultBindings(table);
 
-    ok(n == 12, [NSString stringWithFormat:@"默认表有 12 个按钮有绑定（实际 %d）", n]);
+    ok(n == 13, [NSString stringWithFormat:@"默认表有 13 个按钮有绑定（实际 %d）", n]);
 
     A2GamepadBinding a = A2GamepadBindingForButton(table, A2GamepadButtonA);
     ok(a.count == 1 && a.targets[0].kind == A2GamepadTargetKindKey && a.targets[0].code == 32,
