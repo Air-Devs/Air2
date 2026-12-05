@@ -125,6 +125,25 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 > 这类名字在 Pojav 的 100 处调用里出现，删掉它就要改 100 处；留着它、让它是 40 行
 > 适配器，是更小的债。等将来真要重写 Pojav 后端时，这些壳正好是切分点。
 
+### 4.1 适配器的承接面：哪些能直接接，哪些要先补（2026-12-05 核对）
+
+写了壳不等于壳里有东西。逐个数过本仓的承接 API 之后，缺口只有 3 处 ——
+而且**都不在双后端范围内**，属于「Phase 3 开工时顺手补」的量级：
+
+| 上游接口 | 本仓承接 | 状态 |
+|---|---|---|
+| `A2JvmHost` 的 `gJvmUsedInProcess` | `A2JvmHost.jvmAlreadyCreated` | ✅ 齐（Phase 2 已备） |
+| `A2MemorySettings`（mode/ratio/manualMB/effectiveHeapMB/`jvmHeapArgument`） | `A2Settings.memoryMode` + `ramAllocationMB` + `A2LaunchMemory`（ceiling/xmx/gc） | ✅ 可拼，不用补 API |
+| `AmeLaunchProgress`（8 个函数，含 fraction/key） | `a2_progress_enter/fail`（只有阶段，没有比例） | 🟡 适配器内自持 fraction，只在阶段切换时调到 C 层 |
+| `PLProfiles`（`+current` / `selectedProfile` / `save`） | `A2AccountManager` + `A2Settings.currentAccountID` | 🟡 需要把当前账号投影成 Pojav 的 profile 字典（只读即可） |
+| `PLPreferences` / `LauncherPreferences`（`getObject:` / `setObject:value:`） | `A2Settings` 只有 bool/double/string | 🔴 **真缺口（但很小）**：`A2Settings.m:176/260` 已有私有的 `objectForKey:` / `setObject:forKey:`，B-3 时公开即可 —— 同时按 JSON 可序列化类型收紧（`config.json` 塞不进 NSData/NSDate，否则 `saveStoreLocked` 会静默丢值） |
+| `A2GameLaunchCoordinator`（`shared` / `launching` / `currentTask` / `steps` / `launchVersion:`） | `A2LaunchSession`（只有 `startCurrentVersionWithCompletion:`） | 🟡 先只接 `launching` 与 `launchVersion:` 两处（Surface 里 7 处引用只用到这两类语义），`steps` 留空数组 |
+| `ameInstallCrashCapture` | `A2CrashGuard` | ❌ 删调用（O3） |
+
+**结论**：真正的缺口只有一个 `getObject:/setObject:value:`。它必须在 B-3 之前定方案，
+否则 `PLPreferences.m` 一搬进来就会为了「先跑起来」而在隔离区里私自开一条 plist/JSON 路径 ——
+那正是 O5 要防的「第二套偏好真相」。
+
 ---
 
 ## 5. 搬运批次（按「能否单独验证」排，不按依赖顺序排）
