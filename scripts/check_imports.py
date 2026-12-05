@@ -69,6 +69,13 @@ def extract_methods(src, only_impl):
     # 用 DOTALL 让换行也在其中
     for m in re.finditer(r'^[ \t]*([-+])[ \t]*\(([^)]*)\)(.*?)(?=[;{])',
                          src, re.M | re.S):
+        # ★NS_UNAVAILABLE 的声明是「故意不实现」★（如 - (instancetype)init NS_UNAVAILABLE;），
+        # 它不会也不需要出现在 @implementation 里，否则才是真的错。
+        # 因此必须跳过，否则每个 NS_UNAVAILABLE 都会假报一次「声明了但未实现」。
+        # 看整段签名（从 - / + 到 ; 为止），NS_UNAVAILABLE 也可能写在下一行。
+        tail = src[m.start():m.end() + 1]
+        if 'NS_UNAVAILABLE' in tail:
+            continue
         body = m.group(3)
         # 从签名体里取第一个标识符 + 后续连续的 :(type)name 对
         head = re.match(r'\s*([A-Za-z_]\w*)', body)
@@ -261,7 +268,9 @@ def check_component_dependencies():
                 if not f.endswith(".m"):
                     continue
                 p = os.path.join(dirpath, f)
-                src = open(p).read()
+                # ★先剥注释★：注释里提到某个类型名（"这里返回 A2HomeCard"）不构成依赖，
+                # 不剥会把「解释性文字」当成「必须 import」，逼着人加无用 import。
+                src = strip_comments(open(p).read())
                 imported = set(re.findall(r'#import\s+"(\w+\.h)"', src))
                 own = f[:-2] + ".h"
 

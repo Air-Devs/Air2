@@ -223,9 +223,12 @@ def check_file(path, defined_classes):
         var = m.group(2)
         decl_pos = m.start()
         # 找到该声明所在的方法体范围
-        body_start = src.rfind('\n- (', 0, decl_pos)
-        if body_start == -1:
-            body_start = src.rfind('\n+ (', 0, decl_pos)
+        # ★必须取「离声明最近的」方法起始★：类方法（+）里声明的变量，
+        # 若只按 rfind('\n- (') 找实例方法，会落到文件前面某个实例方法上，
+        # body 于是跨越几十个方法，别处的同名变量使用就被误判成「用在使用之前」。
+        cands = [p for p in (src.rfind('\n- (', 0, decl_pos),
+                             src.rfind('\n+ (', 0, decl_pos)) if p != -1]
+        body_start = max(cands) if cands else -1
         if body_start == -1:
             continue
         # 方法体结束：下一个方法或 @end
@@ -262,13 +265,17 @@ def check_file(path, defined_classes):
         var = m.group(1)
         if var == 'self':
             continue   # self 的循环引用交给编译器警告，避免大量误报
-        # 从 = ^{ 开始找到配对的 }（简易括号计数）
-        try:
-            start = src.index('^{', m.start())
-        except ValueError:
+        # 从 = 之后找 block 起始：★block 有两种写法★
+        #   `= ^{ ... }`  与  `= ^(BOOL isOn) { ... }`
+        # 只认 `^{` 会把带参数的 block 直接跳过、错抓到后面某个无参 block，
+        # 于是 body 张冠李戴 —— 报出的行号是真的，指认的变量却是别人的。
+        bm = re.search(r'\^\s*(?:\([^()]*\)\s*)?\{', src[m.start():])
+        if not bm:
             continue
+        start = m.start() + bm.start()
+        start = src.index('{', start)
         depth = 0
-        i = start + 1
+        i = start
         while i < len(src):
             if src[i] == '{':
                 depth += 1

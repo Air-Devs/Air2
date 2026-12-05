@@ -18,6 +18,7 @@
 | `scripts/` | 构建与辅助脚本 | — |
 | `docs/` | 设计文档、决策记录、依赖清单 | — |
 | `tests/` | 单元测试 | 被测层 |
+| `Air2JITHelper/` | 内建 JIT 的 helper appex 源码（`PlugIns/Air2JITHelper.appex`），由 `cmake/Air2JITHelper.cmake` 调 `build-appex.sh` 在 POST_BUILD 阶段构建并嵌入；**不是**主 App target 的源码 | Natives、Libraries |
 
 ---
 
