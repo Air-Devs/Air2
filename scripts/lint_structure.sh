@@ -187,6 +187,18 @@ if [ -f "$ROOT/scripts/verify_backend_boundary.py" ]; then
     fi
 fi
 
+# ------------------------------------------------------------
+# 11. 基线判据脚本自测
+# ------------------------------------------------------------
+# 判据脚本也在腐化：改一条正则、换个锚点，它就会安静地永远判 PASS ——
+# 那时 docs/BASELINE.md 上的「已录」全是假的。用内置样本钉住它的判断力。
+echo "==> 11. 基线判据脚本自测"
+if [ -f "$ROOT/scripts/check_baseline_log.py" ]; then
+    if ! python3 "$ROOT/scripts/check_baseline_log.py" --self-test; then
+        err "基线判据脚本自测失败（判据本身已不可信）"
+    fi
+fi
+
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then
