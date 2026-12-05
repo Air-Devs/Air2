@@ -312,10 +312,14 @@ def check_r6(sources, adapt_total):
             return ["存在 A2-ADAPT 标记 %d 处，但缺少台账 %s" % (adapt_total, ledger)]
         return []
 
+    # ★只数「表格记录行」★：形如 `| 1 | 文件 | A2-ADAPT[wiring] | 说明 |`。
+    # 不能对整份文档搜 ADAPT_MARK_RE —— 台账的说明文字里必然要把 `A2-ADAPT[reason]`
+    # 这种写法讲清楚（否则没人知道该怎么登记），那会把文档自己的解释算成一条记录。
+    # 第一版就是这么错的：README 里提一句就多出一条「幽灵台账」。
+    entry_re = re.compile(r"^\s*\|\s*\d+\s*\|[^|]*\|[^|]*A2-ADAPT\[[a-z-]+\][^|]*\|")
     entries = 0
     for line in read(os.path.relpath(ledger, ROOT)).splitlines():
-        # 台账条目形如：`| 1 | 文件 | A2-ADAPT[wiring] | 说明 |`
-        if ADAPT_MARK_RE.search(line):
+        if entry_re.match(line):
             entries += 1
     if entries != adapt_total:
         return ["台账与代码不一致：代码 %d 处标记，PATCHES.md %d 条" % (adapt_total, entries)]

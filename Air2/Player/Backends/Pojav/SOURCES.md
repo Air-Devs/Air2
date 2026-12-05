@@ -1,0 +1,130 @@
+# Pojav 快照：文件集与依赖基线
+
+> 这是 Phase 3.2「先原样放入跑一次编译，把必须改才能编译的点列成清单」的**客观基线**。
+> 数据不是估的：用 `git ls-tree` + `git show` 逐文件解析 `#import "…"` / `#include "…"`
+> 得出，脚本见本文末。
+
+快照：`fix/logging-pojav-renderer @ 1a6deae`（见 `README.md`）。
+
+---
+
+## 1. 两个分支的结构差异（先看清这件事，否则会按错误的心智模型搬）
+
+| | `merge14-mainline`（基线） | `fix/logging-pojav-renderer`（Pojav 源） |
+|---|---|---|
+| 仓内文件总数 | 997 | 2618 |
+| `Air2/Player/` | **33 个文件，扁平** | **128 个文件，分 7 个子目录** |
+| `Air2/Player` 子目录 | 无 | `Context`(28) `Controls`(38) `GameUI`(10) `Input`(10) `Renderer`(30) `Support`(19) |
+| 命名 | `A2*`（`A2LaunchSession` / `A2LaunchChain` / `A2RuntimeStrings`…） | `PL*` / `Pojav` 系（`JavaLauncher` / `SurfaceViewController` / `PLProfiles`…） |
+
+**结论**：这不是「同一个 Player 层多几个文件」，而是**两套互不重叠的 Player 实现**。
+merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
+
+所以：
+
+- ❌ **不能整分支 checkout**（会覆盖掉自研链，3101 个文件差异里绝大多数与后端无关）；
+- ❌ **不能按目录整块搬**（`Renderer/` 与 `Support/` 里混着自研与 Pojav 的代码）；
+- ✅ **只能按「Pojav 后端闭环所需的最小文件集」搬**，逐个文件判断，判断记录进 `PATCHES.md`。
+
+---
+
+## 2. 核心文件集与体积（`Air2/Player/Context/` 28 个文件，≈ 14,500 行）
+
+| 行数 | 文件 | 职责 |
+|---:|---|---|
+| 3826 | `SurfaceViewController.m` | surface + 输入 + 控件渲染的宿主（★最大单点★） |
+| 3508 | `JavaLauncher.m` | Pojav 的启动算法（JLI_Launch + 账号/路径装配） |
+| 2342 | `main_hook.m` | `main` 钩子（fishhook / mach 异常端口） |
+| 2187 | `utils.m` | 路径、环境变量、字符串工具 |
+| 1142 | `jni.h` | JNI 头（上游自带副本） |
+| 653 | `utils.h` | 上述接口 |
+| 623 | `PLPreferences.m` | 偏好读写（`PLPreferences` 单例） |
+| 564 | `LauncherPreferences.m` | 启动器偏好 |
+| 257 | `PLProfiles.m` | 账号档（`PLProfiles` 数据真相） |
+| 202 | `PLTaskStages.h` | 启动阶段枚举 |
+| 174 | `A2JITLauncher.m` | ★与自研 `A2JITEnabler` 重复★（见 §4） |
+| 146 | `AmeLaunchProgress.m` | 启动进度 |
+| 128 | `SurfaceViewController.h` | 上述接口 |
+| 108 | `environ.h` | `A2SafeSetenv` 等（日志强化的关键修复） |
+| 其余 14 个 | ≤ 90 行 | 小接口 / 分类 / 常量 |
+
+---
+
+## 3. 依赖缺口（＝「必须改才能编译」的第一批候选）
+
+`Context/` 的 28 个文件里，对本地头的引用共命中 **22 个本簇与 merge14 都没有的头**。
+每一个的来源都已定位（不存在「上游也缺」的情况，除 `fishhook.h`）：
+
+| 缺失头 | 引用次数 | 上游位置 | 行数 | 归属判断 |
+|---|---:|---|---:|---|
+| `ios_uikit_bridge.h` | 3 | `Player/Support/` | 46 | 必搬（Surface 的 UIKit 桥） |
+| `PLLogOutputView.h` | 3 | `Player/Support/` | 31 | 必搬（日志视图） |
+| `A2JREManager.h` | 2 | `Core/Java/` | 105 | ⚠️ 本仓已有 `A2JavaRuntimeCatalog` —— **不搬，改接自研**（`A2-ADAPT[datasource]`） |
+| `A2MemorySettings.h` | 1 | `Core/Version/` | 68 | ⚠️ 本仓已有 `A2LaunchMemory` —— **不搬，改接自研** |
+| `A2GameLaunchCoordinator.h` | 1 | `Core/Version/` | 165 | ⚠️ 本仓已有 `A2LaunchSession` —— **不搬，改接自研** |
+| `A2ControlLayout.h` | 1 | `Player/Controls/` | 402 | 必搬（控件布局） |
+| `A2ControlRenderer.h` | 1 | `Player/Controls/` | 157 | 必搬 |
+| `A2ControlEditorViewController.h` | 1 | `Player/Controls/` | 41 | 必搬（VC 嵌入 → `A2-ADAPT[vc-embed]`） |
+| `A2DefaultControls.h` | 1 | `Player/Controls/` | 61 | 必搬 |
+| `A2TouchTransport.h` | 1 | `Player/Controls/` | 95 | 必搬（输入出口 → 后续并入 `A2InputMap`） |
+| `ControllerInput.h` / `GyroInput.h` / `KeyboardInput.h` | 各 1 | `Player/Input/` | 33/31/30 | 必搬 |
+| `glfw_keycodes.h` | 1 | `Player/Input/` | 353 | 必搬（键码表，纯数据） |
+| `TrackedTextField.h` | 1 | `Player/Input/` | 36 | 必搬 |
+| `A2LaunchSplashView.h` | 1 | `Player/GameUI/` | 131 | 必搬（启动遮罩） |
+| `A2GameMenuOverlay.h` | 1 | `Player/GameUI/` | 173 | 必搬（游戏内菜单） |
+| `A2ResolutionManager.h` | 1 | `Player/GameUI/` | 99 | 必搬 |
+| `LanPortDetector.h` | 1 | `Player/Support/` | 53 | 必搬（联机） |
+| `ZinkConfig.h` | 1 | `Player/Renderer/` | 86 | 待定（Phase 5 渲染器选择时再判） |
+| `mach_excServer.h` | 1 | `Libraries/external/mach/` | 335 | 必搬（`main_hook` 的 mach 异常端口） |
+| `fishhook.h` | 1 | ★上游也没有★ | — | 第三方库，需单独引入（`main_hook` 的 `main` 钩子依赖） |
+
+**依赖闭合后的估计**：`Context`(28) + `Controls`(38) + `GameUI`(10) + `Input`(10)
++ `Support` 的 Pojav 部分 + `Renderer` 的 Pojav 部分 ≈ **130–135 个文件**。
+
+这印证了计划里「Phase 3 要 1 周」而不是「搬三个文件」——
+**它是搬一整个 Player 子系统**。
+
+---
+
+## 4. 与自研设施重合的四处（这是「接线」而不是「搬运」的地方）
+
+这四处**不搬**，改成调本仓已有实现。它们既是本次最大的适配工作量，也是
+「两份真相」最容易重新长出来的地方：
+
+| Pojav 侧 | 本仓已有 | 处理 |
+|---|---|---|
+| `gJvmUsedInProcess`（`JavaLauncher.m`） | `A2JvmHost.jvmAlreadyCreated` | 删标记，两处判断改调 host（Phase 2 已备好） |
+| `A2JITLauncher` | `A2JITEnabler`（JIT 闸门的唯一实现） | 删调用点，源码保留（O3：全局设施只由主线提供） |
+| `ameInstallCrashCapture` | `A2CrashGuard` | 同上 |
+| `A2JREManager` / `A2MemorySettings` | `A2JavaRuntimeCatalog` / `A2LaunchMemory` | 换数据来源（`A2-ADAPT[datasource]`） |
+
+---
+
+## 5. 搬运批次（按「能否单独验证」排，不按依赖顺序排）
+
+| 批次 | 内容 | 验证方式 |
+|---|---|---|
+| B-1 | `Support/` + `Input/` 的纯头文件与数据表（`glfw_keycodes.h`、`mach_excServer.h`、`ios_uikit_bridge.h`…） | 无依赖，`clang -fsyntax-only` 即可 |
+| B-2 | `Controls/`（布局 + 渲染 + 输入出口） | 同上；不含 VC 生命周期 |
+| B-3 | `JavaLauncher.m` + `utils.m` + `environ.*` | ★需真机★（Gate 2 的 1.12.2 跑到 main） |
+| B-4 | `SurfaceViewController.*` + `GameUI/` | ★需真机★（首帧） |
+
+**B-1 / B-2 可以在没有真机的情况下推进**（语法检查 + 单测），
+`B-3` 之后必须有设备。这与 Gate 2 的顺序一致：先 B-1/B-2，再上真机验 B-3。
+
+---
+
+## 6. 复现本文数据
+
+```bash
+# 两分支文件集差异
+git ls-tree -r --name-only origin/fix/logging-pojav-renderer > /tmp/log.txt
+git ls-tree -r --name-only origin/merge14-mainline          > /tmp/m14.txt
+comm -23 <(sort /tmp/log.txt) <(sort /tmp/m14.txt) | wc -l
+
+# 依赖缺口（解 import 后与两边头文件集比对）
+#   见本轮分析脚本；判据：basename 既不在 Context 自己的头里，也不在 merge14 的任何 .h 里
+```
+
+★注意★ 这份基线会随快照更新而失效。若将来换 pin，必须重跑并把新表格
+覆盖到本文，不要「在旧表上打补丁」—— 那种文档三个月后就没人敢信了。
