@@ -173,6 +173,20 @@ if [ -f "$ROOT/scripts/check_no_glass.py" ]; then
     fi
 fi
 
+# ------------------------------------------------------------
+# 10. 后端边界（ADR-026）
+# ------------------------------------------------------------
+# 六条规则：隔离区符号 / 隔离区上行 / JVM 唯一入口 / 后端 ID 常量 /
+# A2-ADAPT reason 枚举 / PATCHES.md 台账双向。
+# 为什么必须机器化：这几条被违反时都不会编译报错，只会在真机上变成
+# 「第二个建 VM 的人拿到 SIGTRAP」「两个后端抢 surface」这类难查问题。
+echo "==> 10. 后端边界（ADR-026）"
+if [ -f "$ROOT/scripts/verify_backend_boundary.py" ]; then
+    if ! A2_LINT_QUIET=1 python3 "$ROOT/scripts/verify_backend_boundary.py"; then
+        err "后端边界检查未通过（见上方输出）"
+    fi
+fi
+
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then
