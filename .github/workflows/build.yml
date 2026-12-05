@@ -54,6 +54,13 @@ jobs:
       - name: ★A2PROBE★ GL 断点探针单测（node，cmd 99）
         run: node tests/JIT/jit_probe_tests.js
 
+      # ★阻断性★：Core/Backend 是 Foundation-only 的纯逻辑层，本机可在 macOS
+      #   直接 clang 编译 + 运行（见 tests/Backend/run_backend_tests.py）。
+      #   它锁住三条产品事实：1.12.2 只能走 pojav / 1.17 以下不出现 self / JRE 由版本推导。
+      #   这三条错了不会崩，只会「能启动但跑不动」，所以必须由 CI 断言，不能靠真机手测。
+      - name: 后端策略 / 状态机 / 请求（ADR-026，阻塞）
+        run: python3 tests/Backend/run_backend_tests.py
+
       - name: Plan / Runtime / Instance 套件（暂不挡构建，日志照打）
         continue-on-error: true
         run: |
