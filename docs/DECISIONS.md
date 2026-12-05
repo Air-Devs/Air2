@@ -999,3 +999,72 @@
 - **落地时机**：`adoptJavaVM:env:` 在 B-3 搬入 `JavaLauncher` 时一并加，
   与 `gJvmUsedInProcess → A2JvmHost.jvmAlreadyCreated` 的改动同一个提交，
   避免出现「标记归 host、指针归 Pojav」的中间态。
+
+
+---
+
+## ADR-028：控件与手柄只留一套（推翻 §15-2 的「两套视觉层」）
+
+- **状态**：已接受（2026-12-05，Phase 3 前置；用户裁决「不许做俩版本」）
+- **日期**：2026-12-05
+- **背景**：
+  设计文档 §15-2 的默认值是「Pojav 会话用自己搬入的 `A2ControlLayout`，
+  主线会话用 `A2GameControlsView`，两者共用同一张 `A2InputMap`」。
+  这条默认值有两个隐含代价，写的时候没算进去：
+
+  1. **控件配置要维护两份**。用户在 A 后端改一次布局，切到 B 后端不生效；
+     布局文件、键位表、编辑器各一套。「共用一个出口」只保证事件不双投，
+     不保证配置一致。
+  2. **Pojav `Controls/` 是 20 个文件、约 8000 行**，其中编辑器 819、
+     渲染器 845、布局模型 1226、摇杆 417、虚拟手柄 351、格式转换 1234。
+     搬进来等于把「第二套控件系统」正式纳入维护范围。
+
+  核查实际家底后发现：**主线早就有一套完整的控件系统，而且能力覆盖**：
+
+  | 能力 | 主线现状 |
+  |---|---|
+  | 控件渲染与命中 | `Natives/Input/A2GameControlsView.m`(1957) |
+  | 编辑模式（增删/拖动/缩放） | `a2_setEditing:` / `a2_addCustomControlWithTitle:` / `a2_removeSelectedControl` |
+  | 布局持久化 | `a2_saveLayoutNow` / `a2_reloadSavedLayout` |
+  | 导入导出 | `a2_exportControls` / `a2_importControls:` |
+  | 格式解析（A2 / FCL / ZL2） | `A2ControlLayoutIO.m`(178)，含 `detectFormat:` |
+  | 编辑器 UI | `Air2/UI/Screens/Settings/A2ControlsEditorViewController.m`(819) |
+  | 合成输入出口 | `A2InputRouter.m`(70)，带未注册退化路径 |
+
+  也就是说 §15-2 假设的「主线没有可复用控件、只能各用各的」不成立。
+- **决策**：
+  1. **控件只有一套，就是主线这套**。`A2GameControlsView` + `A2ControlLayoutIO`
+     + `A2ControlsEditorViewController` 为唯一实现，两个后端都挂它。
+     Pojav `Air2/Player/Controls/` 下 20 个文件 **不搬、不入隔离区、不进编译**。
+  2. **控件模型固定为 8 个字段**：`{id, x, y, w, h, a, key, label}`
+     （比例坐标 0..1 + 键码 + 文字）。这是唯一真相，不存在第二份布局格式。
+  3. **Pojav 旧配置降级导入，且必须显式告知**。已实测：主线 FCL 解析只取
+     `baseInfo.{xPosition,yPosition,percentageWidth,percentageHeight}`
+     + `event.pressEvent.outputKeycodes[0]` + 四向键码 + `text`；
+     Pojav 原解析器读 100+ 个字段（颜色、圆角、描边、透明度、
+     多事件 autoClick/longPress/doubleClick、followOption、lockThreshold、
+     摇杆样式、背景填充等），**这些样式一律不迁移**。
+     ⇒ 导入 FCL/ZL2 后按钮位置/大小/键码/文字正确，**外观回到主题默认**。
+     这是有意的降级：样式字段没有承载处，硬加就是给 8 字段模型开 100 个口子。
+     导入结果页必须写一句「样式未迁移，已套用当前主题」，**不许静默**。
+  4. **物理手柄补在共享层**，这是唯一真缺口（主线 0 处 `GCController`）。
+     新增 `Natives/Input/A2GamepadInput.{h,m}`：
+     - 输入源：`GCController`（MFi / Xbox / DualShock）
+     - 输出：`a2_input_post_key` / `a2_input_post_mouse`（`A2InputRouter` 已有）
+     - 配置：读主线布局与设置，**不读 `POJAV_HOME/controlmap`**
+     - 生命周期：跟随会话，`A2BackendSession` 结束时注销回调
+  5. **隔离区范围收窄**：`Air2/Player/Backends/Pojav/` 只放真碰 JVM/GL/Java 的
+     代码。任何 UI、控件、输入映射都不进 —— 它们属于共享层。
+- **后果**：
+  - 正：控件配置只有一份，切后端布局不变；Pojav 侧少搬 8000 行；
+    隔离区的 R2 规则不必开「纯数据头」口子（原 B-2 的阻塞消失）；
+  - 负：Pojav 老用户导入自己调过的布局会掉样式（保留位置与键码），
+    需要一次性的「样式未迁移」提示；押注主线控件长期演进，
+    Pojav 控件的一些模式（`followOption`、`autoClick`）在主线模型里没有对应物，
+    短期不补；
+  - 明确不做：把 Pojav 的 100 字段搬进 8 字段模型、写字段映射翻译表、
+    双模型互转 —— 这些都会让「一套」变成「一套半」。
+- **落地顺序**：
+  1. 本 ADR + 修订设计文档 §15-2（已做）；
+  2. `A2GamepadInput` 纯逻辑（摇杆方向/死区/映射查找）先写行为断言再实现；
+  3. 真机验：同一份布局文件，分别用 self 与 pojav 会话加载，截图比对按钮位置一致。
