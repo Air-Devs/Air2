@@ -117,6 +117,42 @@ def build_and_run(clang, name, impls, test_file, tmpdir):
     return passed, failed, True
 
 
+def check_headers_standalone(clang, tmpdir):
+    """每个头文件单独编译一次（-x objective-c-header）。
+
+    为什么需要这一步：单测是按「.m 文件组」编译的，某个 .h 缺 import 时，只要
+    同一编译单元里别的 .m 先 import 了那个依赖，就会「碰巧编过」。
+    实测过一次：`A2BackendPolicy.h` 用了 `A2JvmThreadPolicy` 却没 import
+    `A2BackendRequest.h`，本文件的单测全绿（因为 policy 的 .m 自己 import 了），
+    直到有人单独 include 那个头才炸 —— 而那个「有人」可能是别的 target。
+
+    头文件自洽是 Objective-C 里最容易退化、也最容易用一次编译就守住的性质。
+    """
+    headers = sorted(f for f in os.listdir(BACKEND) if f.endswith(".h"))
+    if not headers:
+        print("[headers] 没找到头文件，跳过")
+        return True
+
+    failed = []
+    for name in headers:
+        cmd = [clang, "-fsyntax-only", "-x", "objective-c-header", "-fobjc-arc"] + \
+              ["-I", BACKEND, os.path.join(BACKEND, name)]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode != 0:
+            failed.append((name, p.stderr))
+
+    if failed:
+        print("\n[headers] ✗ %d / %d 个头文件不能独立编译：" % (len(failed), len(headers)))
+        for name, err in failed:
+            print("\n--- %s ---" % name)
+            for ln in [l for l in err.splitlines() if l.strip()][:8]:
+                print("  " + ln)
+        return False
+
+    print("[headers] ✓ %d 个头文件均可独立编译" % len(headers))
+    return True
+
+
 def main():
     missing = []
     for _, impls, test_file in PROGRAMS:
@@ -135,9 +171,12 @@ def main():
     print("clang = %s" % clang)
 
     tmpdir = tempfile.mkdtemp(prefix="a2backend_tests_")
+
+    headers_ok = check_headers_standalone(clang, tmpdir)
+
     total_pass = 0
     total_fail = 0
-    all_ok = True
+    all_ok = headers_ok
     for name, impls, test_file in PROGRAMS:
         passed, failed, okflag = build_and_run(clang, name, impls, test_file, tmpdir)
         total_pass += passed
