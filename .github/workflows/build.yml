@@ -105,6 +105,24 @@ jobs:
       - name: 校验工程
         run: python3 scripts/verify_pbxproj.py
 
+      # ★内建 JIT★ gen_xcodeproj 把 $(OBJROOT)/stikjit/A2StikJITBridge.o 写进了链接参数，
+      #   但 xcodebuild 不会自己产出它（CMake 构建才由 a2-stikjit 目标生成）。
+      #   缺这一步会在链接阶段报 "no such file or directory: .../A2StikJITBridge.o"。
+      #   命令与 CMakeLists 的 a2-stikjit 段落保持一致。
+      - name: 编译内建 JIT 桥对象（StikJIT）
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          OBJROOT="$PWD/build/Build/Intermediates.noindex"
+          mkdir -p "$OBJROOT/stikjit"
+          xcrun -sdk iphoneos swiftc \
+            -emit-object -parse-as-library -module-name A2StikJITBridge \
+            -target arm64-apple-ios14.0 -sdk "$SDK" \
+            -I Natives/StikJIT/StikJIT.framework/Modules \
+            Natives/StikJIT/A2StikJITBridge.swift \
+            -o "$OBJROOT/stikjit/A2StikJITBridge.o"
+          ls -lh "$OBJROOT/stikjit/A2StikJITBridge.o"
+
       - name: 编译（未签名）
         run: |
           set -o pipefail
