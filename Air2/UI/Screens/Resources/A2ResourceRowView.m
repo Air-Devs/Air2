@@ -111,6 +111,7 @@
 
     _initialLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _initialLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    // 首字母块要够重才压得住 36×36 的底：这里不用排版 token（token 最重只到 semibold）。
     _initialLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     _initialLabel.textAlignment = NSTextAlignmentCenter;
     _initialLabel.text = self.item.displayName.length
@@ -119,7 +120,7 @@
 
     _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _nameLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    _nameLabel.font = [A2Typography titleCard];
     _nameLabel.text = self.item.displayName;
     _nameLabel.numberOfLines = 1;
     _nameLabel.adjustsFontSizeToFitWidth = YES;
