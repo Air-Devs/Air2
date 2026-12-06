@@ -59,6 +59,7 @@
 #import "A2ResourceProvider.h"
 #import "A2ModResourceProvider.h"
 #import "A2ResourcePackResourceProvider.h"
+#import "A2WorldResourceProvider.h"
 #import "A2ResourceListViewController.h"
 #import "A2OptionSheet.h"          // 实例级「Java 运行时 / 渲染器」单选（MD3 弹窗）
 #import "A2JavaRuntimeCatalog.h"    // JRE 档位清单
@@ -130,9 +131,11 @@ static A2ResourceKind A2KindForVersionFolder(A2VersionFolder folder) {
     return A2ResourceKindCount;
 }
 
-/// 该类型是否已接入统一列表页（P2：模组 / 资源包；其余类型在 P4 逐步接入）。
+/// 该类型是否已接入统一列表页（P2：模组 / 资源包；P4：存档）。
 static BOOL A2KindIsManageable(A2ResourceKind kind) {
-    return kind == A2ResourceKindMod || kind == A2ResourceKindResourcePack;
+    return kind == A2ResourceKindMod
+        || kind == A2ResourceKindResourcePack
+        || kind == A2ResourceKindWorld;
 }
 
 /// 按类型构造 Provider。装配层只做「给路径 + 给门控」，不碰文件系统。
@@ -157,6 +160,10 @@ static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, A2Versi
                 initWithResourcePacksDirectory:directory
                                  gameDirectory:[version gameDirectory]
                                optionsWritable:![A2LaunchSession jvmAlreadyCreated]];
+        }
+        case A2ResourceKindWorld: {
+            NSString *directory = [version directoryForFolder:A2VersionFolderSaves];
+            return directory.length ? [[A2WorldResourceProvider alloc] initWithSavesDirectory:directory] : nil;
         }
         default:
             return nil;

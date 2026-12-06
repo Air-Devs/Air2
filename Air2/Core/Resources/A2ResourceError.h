@@ -40,6 +40,7 @@ typedef NS_ENUM(NSInteger, A2ResourceErrorCode) {
     A2ResourceErrorReadOnly,        ///< 当前状态不允许写（如游戏运行中）
     A2ResourceErrorInvalidName,     ///< 名称非法
     A2ResourceErrorIO,              ///< 读写失败（userInfo 带底层 error）
+    A2ResourceErrorInvalidContent,   ///< 文件在但内容解析不了（如 level.dat 损坏）
 };
 
 /// 面向用户的错误文案。

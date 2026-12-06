@@ -26,6 +26,11 @@
 #import "A2ModResourceProvider.h"
 #import "A2ResourcePackResourceProvider.h"
 #import "A2ResourcePackSelection.h"
+#import "A2NBTReader.h"
+#import "A2World.h"
+#import "A2WorldScanner.h"
+#import "A2WorldResourceProvider.h"
+#import <zlib.h>
 
 static NSInteger gChecks = 0;
 static NSInteger gFailures = 0;
@@ -39,6 +44,103 @@ static NSInteger gFailures = 0;
             printf("FAIL %s:%d  %s\n", __func__, __LINE__, a2_msg.UTF8String);      \
         }                                                                          \
     } while (0)
+
+// ---------- NBT 夹具构造（只为测试，够用即可） ----------
+
+static void A2AppendU8(NSMutableData *d, uint8_t v) {
+    [d appendBytes:&v length:1];
+}
+
+static void A2AppendU16(NSMutableData *d, uint16_t v) {
+    uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)(v & 0xff) };
+    [d appendBytes:b length:2];
+}
+
+static void A2AppendI32(NSMutableData *d, int32_t v) {
+    uint32_t u = (uint32_t)v;
+    uint8_t b[4] = { (uint8_t)(u >> 24), (uint8_t)(u >> 16), (uint8_t)(u >> 8), (uint8_t)u };
+    [d appendBytes:b length:4];
+}
+
+static void A2AppendI64(NSMutableData *d, int64_t v) {
+    uint64_t u = (uint64_t)v;
+    uint8_t b[8];
+    for (int i = 0; i < 8; i++) {
+        b[i] = (uint8_t)(u >> (56 - 8 * i));
+    }
+    [d appendBytes:b length:8];
+}
+
+static void A2AppendString(NSMutableData *d, NSString *string) {
+    NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
+    A2AppendU16(d, (uint16_t)utf8.length);
+    [d appendData:utf8];
+}
+
+static void A2AppendHeader(NSMutableData *d, uint8_t tag, NSString *name) {
+    A2AppendU8(d, tag);
+    A2AppendString(d, name);
+}
+
+/// 造一份最小的 level.dat 结构（与真实文件同形，只是字段少）。
+static NSData *A2MakeLevelDat(NSString *levelName,
+                              int64_t lastPlayedMs,
+                              int32_t gameType,
+                              NSString *versionName,
+                              BOOL hardcore) {
+    NSMutableData *d = [NSMutableData data];
+    A2AppendU8(d, 10);                 // TAG_Compound（根）
+    A2AppendString(d, @"");            // 根名为空串（MC 惯例）
+    A2AppendHeader(d, 10, @"Data");
+    A2AppendHeader(d, 8, @"LevelName");
+    A2AppendString(d, levelName);
+    A2AppendHeader(d, 4, @"LastPlayed");
+    A2AppendI64(d, lastPlayedMs);
+    A2AppendHeader(d, 3, @"GameType");
+    A2AppendI32(d, gameType);
+    A2AppendHeader(d, 1, @"hardcore");
+    A2AppendU8(d, hardcore ? 1 : 0);
+    A2AppendHeader(d, 10, @"Version");
+    A2AppendHeader(d, 8, @"Name");
+    A2AppendString(d, versionName);
+    A2AppendU8(d, 0);                  // Version 结束
+    A2AppendU8(d, 0);                  // Data 结束
+    A2AppendU8(d, 0);                  // 根结束
+    return d;
+}
+
+/// gzip 压缩（走 zlib 的 gzip 封装，正是 level.dat 的真实形态）。
+static NSData *A2Gzip(NSData *data) {
+    z_stream stream;
+    memset(&stream, 0, sizeof(stream));
+    if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8,
+                     Z_DEFAULT_STRATEGY) != Z_OK) {
+        return nil;
+    }
+    NSMutableData *out = [NSMutableData dataWithLength:data.length + 1024];
+    stream.next_in = (Bytef *)data.bytes;
+    stream.avail_in = (uInt)data.length;
+    stream.next_out = (Bytef *)out.mutableBytes;
+    stream.avail_out = (uInt)out.length;
+
+    int status = deflate(&stream, Z_FINISH);
+    if (status != Z_STREAM_END) {
+        deflateEnd(&stream);
+        return nil;
+    }
+    out.length = (NSUInteger)stream.total_out;
+    deflateEnd(&stream);
+    return out;
+}
+
+static A2World *worldForDirectory(NSArray<A2World *> *worlds, NSString *name) {
+    for (A2World *world in worlds) {
+        if ([world.directoryName isEqualToString:name]) {
+            return world;
+        }
+    }
+    return nil;
+}
 
 static NSString *MakeTempDir(void) {
     NSString *dir = [NSTemporaryDirectory()
@@ -281,7 +383,115 @@ int main(int argc, const char *argv[]) {
         CHECK([[afterSave stringForKey:@"pauseOnLostFocus"] isEqualToString:@"false"],
               @"其它键必须原样保留");
 
-        // ---------- ⑦ Store ----------
+        // ---------- ⑦ 世界：NBT 读取 / 扫描 / Provider ----------
+        NSData *levelDat = A2MakeLevelDat(@"我的世界", 1700000000000LL, 1, @"1.20.4", YES);
+        CHECK(levelDat.length > 0, @"夹具构造失败");
+
+        NSError *nbtError = nil;
+        NSDictionary *rawRoot = [A2NBTReader compoundFromData:levelDat error:&nbtError];
+        CHECK(rawRoot != nil, @"裸 NBT 解析失败: %@", nbtError);
+        NSDictionary *dataDict = rawRoot[@"Data"];
+        CHECK([dataDict[@"LevelName"] isEqualToString:@"我的世界"], @"LevelName 解析错");
+        CHECK([dataDict[@"LastPlayed"] longLongValue] == 1700000000000LL, @"LastPlayed 解析错");
+        CHECK([dataDict[@"GameType"] intValue] == 1, @"GameType 解析错");
+        CHECK([dataDict[@"hardcore"] boolValue], @"hardcore 解析错");
+        CHECK([dataDict[@"Version"][@"Name"] isEqualToString:@"1.20.4"], @"嵌套复合标签解析错");
+
+        NSData *gzipped = A2Gzip(levelDat);
+        CHECK(gzipped.length > 0, @"gzip 夹具构造失败");
+        NSDictionary *gzipRoot = [A2NBTReader compoundFromData:gzipped error:&nbtError];
+        CHECK(gzipRoot != nil, @"gzip NBT 解析失败: %@", nbtError);
+        CHECK([[gzipRoot[@"Data"] objectForKey:@"LevelName"] isEqualToString:@"我的世界"],
+              @"gzip 路径应解出同一份内容");
+
+        NSError *badError = nil;
+        CHECK([A2NBTReader compoundFromData:[@"not nbt at all" dataUsingEncoding:NSUTF8StringEncoding]
+                                      error:&badError] == nil, @"垃圾数据必须解析失败");
+        CHECK(badError.code == A2ResourceErrorInvalidContent, @"应返回 InvalidContent");
+
+        // ⑦-1 扫描：一个正常世界 + 一个缺 level.dat 的残骸 + 一个散文件（应被跳过）
+        NSString *savesDir = [dir stringByAppendingPathComponent:@"saves"];
+        [fm createDirectoryAtPath:savesDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSString *worldA = [savesDir stringByAppendingPathComponent:@"worldA"];
+        [fm createDirectoryAtPath:worldA withIntermediateDirectories:YES attributes:nil error:NULL];
+        CHECK([gzipped writeToFile:[worldA stringByAppendingPathComponent:@"level.dat"] atomically:YES],
+              @"写 level.dat 失败");
+        [[@"PNG" dataUsingEncoding:NSUTF8StringEncoding]
+            writeToFile:[worldA stringByAppendingPathComponent:@"icon.png"] atomically:YES];
+        [fm createDirectoryAtPath:[savesDir stringByAppendingPathComponent:@"brokenWorld"]
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:NULL];
+        [[@"x" dataUsingEncoding:NSUTF8StringEncoding]
+            writeToFile:[savesDir stringByAppendingPathComponent:@"stray.txt"] atomically:YES];
+
+        A2WorldScanner *scanner = [[A2WorldScanner alloc] initWithSavesDirectory:savesDir];
+        NSError *scanErr = nil;
+        NSArray<A2World *> *worlds = [scanner scanWorlds:&scanErr];
+        CHECK(worlds != nil, @"扫描失败: %@", scanErr);
+        CHECK(worlds.count == 2, @"应扫出 2 个世界（散文件跳过），实际 %lu", (unsigned long)worlds.count);
+
+        A2World *goodWorld = worldForDirectory(worlds, @"worldA");
+        CHECK(goodWorld != nil, @"worldA 缺失");
+        CHECK(goodWorld.isValid, @"worldA 应判有效");
+        CHECK([goodWorld.levelName isEqualToString:@"我的世界"], @"世界名应取自 level.dat");
+        CHECK(goodWorld.gameMode == A2WorldGameModeCreative, @"游戏模式应为创造");
+        CHECK(goodWorld.isHardcore, @"应识别极限模式");
+        CHECK([goodWorld.versionName isEqualToString:@"1.20.4"], @"版本名解析错");
+        CHECK(goodWorld.iconPath != nil, @"应找到 icon.png");
+        CHECK([[A2WorldGameModeDisplayName(goodWorld.gameMode) description] isEqualToString:@"创造"],
+              @"模式中文名错");
+
+        A2World *brokenWorld = worldForDirectory(worlds, @"brokenWorld");
+        CHECK(brokenWorld != nil, @"残骸目录也必须列出（否则用户以为存档被吞了）");
+        CHECK(!brokenWorld.isValid, @"缺 level.dat 应判无效");
+        CHECK([brokenWorld.levelName isEqualToString:@"brokenWorld"], @"无效世界应回落目录名");
+
+        // ⑦-2 排序：有时间戳的在前
+        CHECK([worlds.firstObject.directoryName isEqualToString:@"worldA"], @"最近玩过的应排最上");
+
+        // ⑦-3 Provider：能力位 / 复制 / 删除
+        A2WorldResourceProvider *worldProvider =
+            [[A2WorldResourceProvider alloc] initWithSavesDirectory:savesDir];
+        CHECK(worldProvider.kind == A2ResourceKindWorld, @"World Provider kind");
+        CHECK((worldProvider.capabilities & A2ResourceCapabilityToggle) == 0, @"存档不应有开关");
+        CHECK((worldProvider.capabilities & A2ResourceCapabilityDuplicate) != 0, @"存档应可复制");
+
+        NSError *worldErr = nil;
+        NSArray<A2ResourceItem *> *worldItems = [worldProvider loadItems:&worldErr];
+        CHECK(worldItems.count == 2, @"Provider 应列出 2 个，实际 %lu", (unsigned long)worldItems.count);
+        for (A2ResourceItem *item in worldItems) {
+            CHECK((item.capabilities & A2ResourceCapabilityToggle) == 0, @"存档条目不应有开关能力");
+            if ([item.identifier isEqualToString:@"worldA"]) {
+                CHECK(item.isValid, @"正常世界条目应有效");
+                CHECK((item.capabilities & A2ResourceCapabilityDuplicate) != 0, @"有效世界应可复制");
+            } else {
+                CHECK(!item.isValid, @"残骸条目应无效");
+                CHECK((item.capabilities & A2ResourceCapabilityDuplicate) == 0,
+                      @"坏存档不应提供复制（复制坏存档没有意义）");
+                CHECK((item.capabilities & A2ResourceCapabilityDelete) != 0, @"坏存档必须可删");
+            }
+        }
+
+        CHECK(![worldProvider toggleItemWithIdentifier:@"worldA" enabled:NO error:&worldErr],
+              @"存档 toggle 应失败");
+        CHECK(worldErr.code == A2ResourceErrorUnsupported, @"应返回 Unsupported");
+
+        NSError *dupErr = nil;
+        NSString *copyName = [worldProvider duplicateItemWithIdentifier:@"worldA" error:&dupErr];
+        CHECK([copyName isEqualToString:@"worldA 副本"], @"首次复制名错: %@", copyName);
+        CHECK([fm fileExistsAtPath:[savesDir stringByAppendingPathComponent:@"worldA 副本"]],
+              @"复制出的目录应存在");
+        NSString *secondName = [worldProvider duplicateItemWithIdentifier:@"worldA" error:&dupErr];
+        CHECK([secondName isEqualToString:@"worldA 副本 2"], @"再次复制应递增命名，实际 %@", secondName);
+
+        CHECK([worldProvider deleteItemWithIdentifier:@"worldA 副本" error:&worldErr],
+              @"删除复制体失败: %@", worldErr);
+        CHECK(![fm fileExistsAtPath:[savesDir stringByAppendingPathComponent:@"worldA 副本"]],
+              @"删除后应消失");
+        CHECK([fm fileExistsAtPath:worldA], @"删副本不应动到原件");
+
+        // ---------- ⑧ Store ----------
         A2ResourceStore *store = [[A2ResourceStore alloc] initWithProviders:@[modProvider, packProvider]];
         CHECK([store hasProviderForKind:A2ResourceKindMod], @"Store 应装配 Mod");
         CHECK([store hasProviderForKind:A2ResourceKindResourcePack], @"Store 应装配 ResourcePack");

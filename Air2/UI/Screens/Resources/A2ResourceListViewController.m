@@ -41,6 +41,8 @@
 - (void)handleToggleForItem:(A2ResourceItem *)item
                         row:(A2ResourceRowView *)row
               desiredEnabled:(BOOL)desiredEnabled;
+- (void)presentActionsForItem:(A2ResourceItem *)item;
+- (void)duplicateItem:(A2ResourceItem *)item;
 - (void)confirmDeleteForItem:(A2ResourceItem *)item;
 - (void)performDeleteForItem:(A2ResourceItem *)item;
 - (NSString *)emptySymbolName;
@@ -144,6 +146,10 @@
         row.onMoveLater = ^{
             __strong typeof(weakSelf) self = weakSelf;
             [self moveItem:item bySteps:1];
+        };
+        row.onMore = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self presentActionsForItem:item];
         };
 
         [self.contentStack addArrangedSubview:row];
@@ -312,6 +318,55 @@
             } else {
                 // 模型不可变：失败就把开关拨回去，再提示原因。
                 [row setEnabled:!desiredEnabled animated:YES];
+                [A2Toast show:A2ResourceErrorString(error) inView:self.view];
+            }
+        });
+    });
+}
+
+/// 「更多」菜单按能力位现攒：条目没有的能力不会出现在菜单里。
+/// 目前只有「复制」（存档备份）；重命名等能力等对应 Provider 实现后再挂上来。
+- (void)presentActionsForItem:(A2ResourceItem *)item {
+    A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:item.displayName message:nil];
+    __weak typeof(self) weakSelf = self;
+
+    if ((item.capabilities & A2ResourceCapabilityDuplicate) != 0) {
+        [sheet addOptionWithTitle:@"复制一份" selected:NO destructive:NO handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self duplicateItem:item];
+        }];
+    }
+    if ((item.capabilities & A2ResourceCapabilityDelete) != 0) {
+        [sheet addOptionWithTitle:@"删除" selected:NO destructive:YES handler:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self confirmDeleteForItem:item];
+        }];
+    }
+    [sheet presentFrom:self];
+}
+
+- (void)duplicateItem:(A2ResourceItem *)item {
+    id<A2ResourceProvider> provider = [self.store providerForKind:self.kind];
+    if (![provider respondsToSelector:@selector(duplicateItemWithIdentifier:error:)]) {
+        [A2Toast show:@"该类型暂不支持复制" inView:self.view];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSString *newIdentifier = [provider duplicateItemWithIdentifier:item.identifier error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) {
+                return;
+            }
+            if (newIdentifier.length > 0) {
+                [A2Log log:@"[RES] 复制 %@ → %@",
+                         A2ResourceKindDisplayName(self.kind), newIdentifier];
+                [A2Toast show:@"已复制一份" inView:self.view];
+                [self reload];
+            } else {
                 [A2Toast show:A2ResourceErrorString(error) inView:self.view];
             }
         });

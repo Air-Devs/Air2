@@ -40,6 +40,8 @@ NSString *A2ResourceErrorString(NSError *error) {
             return @"名称不合法";
         case A2ResourceErrorIO:
             return @"读写失败";
+        case A2ResourceErrorInvalidContent:
+            return @"文件内容无法解析";
         default:
             return @"操作失败";
     }

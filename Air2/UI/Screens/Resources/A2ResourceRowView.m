@@ -27,6 +27,7 @@
 @property (nonatomic, strong, nullable) A2Switch *toggle;
 @property (nonatomic, strong, nullable) UIButton *moveEarlierButton;
 @property (nonatomic, strong, nullable) UIButton *moveLaterButton;
+@property (nonatomic, strong, nullable) UIButton *moreButton;
 @property (nonatomic, strong, nullable) UIButton *deleteButton;
 @property (nonatomic, assign) BOOL canToggle;
 @property (nonatomic, assign) BOOL canReorder;
@@ -42,6 +43,7 @@
 - (void)handleRowTap;
 - (void)handleMoveEarlier;
 - (void)handleMoveLater;
+- (void)handleMore;
 - (void)handleDelete;
 @end
 
@@ -166,6 +168,14 @@
         _moveLaterButton.accessibilityLabel = @"下移";
     }
 
+    A2ResourceCapabilities extras = A2ResourceCapabilityRename
+                                  | A2ResourceCapabilityDuplicate
+                                  | A2ResourceCapabilityExport;
+    if ((self.item.capabilities & extras) != 0) {
+        _moreButton = [self makeTrailingButtonWithSymbol:@"ellipsis" action:@selector(handleMore)];
+        _moreButton.accessibilityLabel = [NSString stringWithFormat:@"%@ 的更多操作", self.item.displayName];
+    }
+
     if ((self.item.capabilities & A2ResourceCapabilityDelete) != 0) {
         _deleteButton = [self makeTrailingButtonWithSymbol:@"trash" action:@selector(handleDelete)];
         _deleteButton.accessibilityLabel = [NSString stringWithFormat:@"删除 %@", self.item.displayName];
@@ -175,6 +185,7 @@
     if (self.toggle != nil) [trailing addObject:self.toggle];
     if (self.moveEarlierButton != nil) [trailing addObject:self.moveEarlierButton];
     if (self.moveLaterButton != nil) [trailing addObject:self.moveLaterButton];
+    if (self.moreButton != nil) [trailing addObject:self.moreButton];
     if (self.deleteButton != nil) [trailing addObject:self.deleteButton];
 
     _trailingStack = [[UIStackView alloc] initWithArrangedSubviews:trailing];
@@ -228,7 +239,8 @@
     ]];
 
     // 尾部按钮统一 44×44（MD3 最小触控目标）。
-    for (UIButton *button in @[self.moveEarlierButton, self.moveLaterButton, self.deleteButton]) {
+    for (UIButton *button in @[self.moveEarlierButton, self.moveLaterButton,
+                               self.moreButton, self.deleteButton]) {
         if (button != nil) {
             [constraints addObjectsFromArray:@[
                 [button.widthAnchor constraintEqualToConstant:A2MinTouchTarget],
@@ -260,6 +272,7 @@
 - (void)refreshTrailingVisibility {
     BOOL ordering = self.isOrdering;
     self.toggle.hidden = ordering;
+    self.moreButton.hidden = ordering;
     self.deleteButton.hidden = ordering;
     self.moveEarlierButton.hidden = !ordering;
     self.moveLaterButton.hidden = !ordering;
@@ -292,6 +305,13 @@
     }
 }
 
+- (void)handleMore {
+    [self.feedback selectionChanged];
+    if (self.onMore) {
+        self.onMore();
+    }
+}
+
 - (void)handleDelete {
     [self.feedback selectionChanged];
     if (self.onDelete) {
@@ -314,6 +334,7 @@
     self.initialLabel.textColor = self.item.isValid ? t.cOnPrimaryContainer : t.cOnSurfaceVariant;
     self.nameLabel.textColor = self.item.isValid ? t.cOnSurface : t.cOnSurfaceVariant;
     self.metaLabel.textColor = t.cOnSurfaceVariant;
+    self.moreButton.tintColor = t.cOnSurfaceVariant;
     self.deleteButton.tintColor = t.cError;
 
     UIColor *arrowColor = t.cOnSurfaceVariant;

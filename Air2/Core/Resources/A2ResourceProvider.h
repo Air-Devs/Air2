@@ -51,6 +51,10 @@ NS_ASSUME_NONNULL_BEGIN
                        toIndex:(NSInteger)index
                          error:(NSError **)error;
 
+/// 复制一份（存档备份、资源包复制）。成功后应返回新条目的 identifier。
+- (nullable NSString *)duplicateItemWithIdentifier:(NSString *)identifier
+                                             error:(NSError **)error;
+
 @end
 
 NS_ASSUME_NONNULL_END
