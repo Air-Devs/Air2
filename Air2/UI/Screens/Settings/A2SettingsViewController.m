@@ -39,6 +39,8 @@
 #import "A2HomePluginCardsViewController.h"  // ★插件卡片★ 设置 › 插件 › 可添加的插件卡片
 #import "A2PluginRegistry.h"            // ★插件★ 分类行的副标题（已安装数）
 #import "A2PluginContributionHost.h"    // ★插件 P2★ 共享注册表 + 插入点 ⑤ settings.section
+#import "A2PluginContribution.h"       // A2PluginSlotContribution
+#import "A2RendererPluginViewController.h"   // A2RendererPluginViewController
 
 @interface A2SettingsViewController ()
 @property (nonatomic, strong) A2CategoryNavView *nav;

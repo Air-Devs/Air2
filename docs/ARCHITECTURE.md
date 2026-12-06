@@ -10,6 +10,7 @@
 |---|---|---|
 | `Air2/` | iOS 应用主体（ObjC） | Natives、Libraries |
 | `Air2.xcodeproj/` | Xcode 工程定义（**由脚本生成，不手工编辑**） | — |
+| `Air2JITHelper/` | 内建 JIT 辅助 App Extension（Swift 扩展 + 安装器），独立 target | Air2、Natives |
 | `Natives/` | Objective-C / C 原生层 | Libraries |
 | `JavaApp/` | Java 侧启动核心 | Libraries/Jars |
 | `Libraries/` | 预编译二进制（不放源码） | — |

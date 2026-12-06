@@ -55,6 +55,8 @@
 #import "A2VersionManager.h"      // 当前版本 → 生效隔离计划
 #import "A2ShaderOptionsViewController.h"   // 光影包原生 option 面板
 #import "A2ShaderpackPrefs.h"                // 光影包路径/开关契约键
+#import "A2ShaderPackOptionsWriter.h"        // A2ShaderPackOptionsWriter
+#import "A2LaunchSession.h"                  // A2LaunchSession
 
 #import <math.h>   // fabs（倍率比较）
 

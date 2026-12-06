@@ -44,6 +44,8 @@
 #import "A2MirrorResolver.h"
 #import "A2Toast.h"
 #import "A2HomeStore.h"   // 主页网格开关（home.ui.gridEnabled，默认 YES）
+#import "A2Settings.h"    // A2Settings
+#import "A2LauncherViewController.h"   // A2LauncherViewController
 
 @implementation A2AppearanceSettings
 

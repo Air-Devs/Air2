@@ -52,6 +52,8 @@
 #import "A2Typography.h"
 #import "A2Log.h"
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ③★ versions.list.badge
+#import "A2IsolationMatrix.h"          // A2IsolationPlan
+#import "A2PluginContribution.h"       // A2PluginVersionFilter / A2PluginSlotContribution
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 /// 游戏目录项

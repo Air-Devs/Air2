@@ -8,6 +8,7 @@
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ⑦★ launch.overlay
 #import "A2LaunchAlertPresenter.h"     // 场景感知的宿主窗口（不要再读 UIApplication.keyWindow）
 #import "A2Log.h"
+#import "A2PluginContribution.h"   // A2PluginSlotContribution
 
 NSNotificationName const A2LaunchStageNotification = @"A2LaunchStageNotification";
 

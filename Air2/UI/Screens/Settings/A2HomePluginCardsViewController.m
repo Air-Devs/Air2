@@ -17,6 +17,9 @@
 #import "A2PluginContributionHost.h"  // 共享注册表（已装且已启用）
 #import "A2PluginInstaller.h"         // 已装 manifest（来源插件名）
 #import "A2PluginRegistry.h"
+#import "A2HomeLayout.h"          // A2HomeCard / A2HomeProfile / A2HomeDocument
+#import "A2PluginContribution.h"  // A2PluginContributionRegistry / A2PluginSlotContribution
+#import "A2PluginManifest.h"      // A2PluginManifest
 
 #import "A2Icon.h"
 #import "A2SettingsRow.h"

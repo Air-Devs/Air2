@@ -25,6 +25,7 @@
 #import "A2ThemeManager.h"
 #import "A2Typography.h"
 #import "A2Metrics.h"
+#import "A2PluginContributionHost.h"   // A2PluginContributionHost
 
 @interface A2VersionRowView ()
 @property (nonatomic, strong) UIView *fillView;

@@ -222,10 +222,12 @@ def check_file(path, defined_classes):
     for m in decl_pattern.finditer(src):
         var = m.group(2)
         decl_pos = m.start()
-        # 找到该声明所在的方法体范围
-        body_start = src.rfind('\n- (', 0, decl_pos)
-        if body_start == -1:
-            body_start = src.rfind('\n+ (', 0, decl_pos)
+        # 找到该声明所在的方法体范围。
+        # 必须取「最近的」方法起点：先找 `- (` 再回退到 `+ (` 会把一个类方法
+        # 错判成前面最近的实例方法，body 跨方法后必然误报「使用早于声明」。
+        dash_pos = src.rfind('\n- (', 0, decl_pos)
+        plus_pos = src.rfind('\n+ (', 0, decl_pos)
+        body_start = max(dash_pos, plus_pos)
         if body_start == -1:
             continue
         # 方法体结束：下一个方法或 @end
@@ -263,12 +265,17 @@ def check_file(path, defined_classes):
         if var == 'self':
             continue   # self 的循环引用交给编译器警告，避免大量误报
         # 从 = ^{ 开始找到配对的 }（简易括号计数）
-        try:
-            start = src.index('^{', m.start())
-        except ValueError:
+        # 从 `= ^` 之后找第一个 `{`：兼容 `^{` 与 `^(args) {` 两种写法。
+        # 旧实现只找字面量 `^{`，遇到带参 block 会一路跳到后面另一个 block，
+        # 把不相干的 body 当成目标体（A2RuntimeSettings 的误报来自此处）。
+        assign_pos = src.find('= ^', m.start())
+        if assign_pos == -1:
+            continue
+        start = src.find('{', assign_pos)
+        if start == -1:
             continue
         depth = 0
-        i = start + 1
+        i = start
         while i < len(src):
             if src[i] == '{':
                 depth += 1

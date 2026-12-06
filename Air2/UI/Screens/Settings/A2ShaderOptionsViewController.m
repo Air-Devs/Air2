@@ -10,6 +10,7 @@
 #import "A2ShaderOptionsViewController.h"
 #import "A2ShaderPackOptionsDocument.h"
 #import "A2ShaderPackOptionsWriter.h"
+#import "A2ShaderOption.h"   // A2ShaderOption / A2ShaderOptionScreen / A2ShaderProfile
 #import "A2ShaderpackPrefs.h"
 #import "A2SettingsSection.h"
 #import "A2SettingsRow.h"

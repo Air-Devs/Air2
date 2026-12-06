@@ -31,6 +31,7 @@
 #import "A2PluginContributionHost.h"
 #import "A2PluginInstaller.h"
 #import "A2PluginManifest.h"
+#import "A2PluginContribution.h"   // A2PluginContributionRegistry
 
 /// 配色风格选项（名称与说明统一从 A2PaletteStyle 取，避免两处维护）
 static NSArray<NSArray<NSString *> *> *A2PaletteStyleOptions(void) {

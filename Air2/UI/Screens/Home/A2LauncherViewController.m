@@ -52,6 +52,8 @@
 #import "A2AccountViewController.h"
 #import "A2MultiplayerViewController.h"
 #import "A2Multiplayer.h"
+#import "A2HomeLayout.h"            // A2HomeCard / A2HomeProfile / A2HomeDocument / A2HomePacker / A2HomePlacement
+#import "A2PluginContribution.h"    // A2PluginSlotContribution / A2PluginPageDescriptor
 #import "A2SettingsViewController.h"
 #import "A2VersionListViewController.h"
 #import "A2DownloadViewController.h"
