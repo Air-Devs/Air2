@@ -25,6 +25,27 @@
 @property (nonatomic, assign) A2ResourceKind kind;
 @property (nonatomic, copy) NSArray<A2ResourceItem *> *items;
 @property (nonatomic, strong) NSMutableArray<A2ResourceRowView *> *rowViews;
+@property (nonatomic, strong, nullable) UIButton *orderButton;
+/// 排序态：尾部换成上移/下移。只影响渲染，不改数据。
+@property (nonatomic, assign, getter=isOrdering) BOOL ordering;
+
+- (void)reload;
+- (void)render;
+- (void)addEmptyState;
+- (NSArray<A2ResourceItem *> *)reorderableItems;
+- (void)refreshOrderButton;
+- (void)toggleOrderingMode;
+- (void)refreshTitle;
+- (void)applyOrderingState;
+- (void)moveItem:(A2ResourceItem *)item bySteps:(NSInteger)steps;
+- (void)handleToggleForItem:(A2ResourceItem *)item
+                        row:(A2ResourceRowView *)row
+              desiredEnabled:(BOOL)desiredEnabled;
+- (void)confirmDeleteForItem:(A2ResourceItem *)item;
+- (void)performDeleteForItem:(A2ResourceItem *)item;
+- (NSString *)emptySymbolName;
+- (NSString *)emptyTitle;
+- (NSString *)emptyMessage;
 @end
 
 @implementation A2ResourceListViewController
@@ -99,13 +120,14 @@
 
     if (self.items.count == 0) {
         [self addEmptyState];
+        [self refreshOrderButton];
         return;
     }
 
+    __weak typeof(self) weakSelf = self;
     for (A2ResourceItem *item in self.items) {
         A2ResourceRowView *row = [[A2ResourceRowView alloc] initWithItem:item];
 
-        __weak typeof(self) weakSelf = self;
         __weak typeof(row) weakRow = row;
         row.onToggle = ^(BOOL desiredEnabled) {
             __strong typeof(weakSelf) self = weakSelf;
@@ -115,6 +137,14 @@
             __strong typeof(weakSelf) self = weakSelf;
             [self confirmDeleteForItem:item];
         };
+        row.onMoveEarlier = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self moveItem:item bySteps:-1];
+        };
+        row.onMoveLater = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self moveItem:item bySteps:1];
+        };
 
         [self.contentStack addArrangedSubview:row];
         [NSLayoutConstraint activateConstraints:@[
@@ -123,6 +153,9 @@
         ]];
         [self.rowViews addObject:row];
     }
+
+    [self applyOrderingState];
+    [self refreshOrderButton];
 }
 
 - (void)addEmptyState {
@@ -134,6 +167,121 @@
         [empty.leadingAnchor constraintEqualToAnchor:self.contentStack.leadingAnchor],
         [empty.trailingAnchor constraintEqualToAnchor:self.contentStack.trailingAnchor],
     ]];
+}
+
+#pragma mark - 排序态
+
+/// 可排序的条目 = 能力位带 Reorder 的（资源包里就是「已启用」的那些），按显示顺序。
+- (NSArray<A2ResourceItem *> *)reorderableItems {
+    NSMutableArray<A2ResourceItem *> *out = [NSMutableArray array];
+    for (A2ResourceItem *item in self.items) {
+        if ((item.capabilities & A2ResourceCapabilityReorder) != 0) {
+            [out addObject:item];
+        }
+    }
+    return out;
+}
+
+/// 没有任何可排序条目时，根本不给「排序」入口 —— 不摆一个点了没用的按钮。
+- (void)refreshOrderButton {
+    BOOL needed = [self reorderableItems].count > 0;
+
+    if (!needed) {
+        self.ordering = NO;
+        if (self.orderButton != nil) {
+            self.orderButton.hidden = YES;
+        }
+        [self refreshTitle];
+        return;
+    }
+
+    if (self.orderButton == nil) {
+        __weak typeof(self) weakSelf = self;
+        self.orderButton = [self addTrailingButtonWithSymbol:@"arrow.up.arrow.down" action:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self toggleOrderingMode];
+        }];
+        self.orderButton.accessibilityLabel = @"调整顺序";
+    }
+    self.orderButton.hidden = NO;
+    [self refreshTitle];
+}
+
+- (void)toggleOrderingMode {
+    self.ordering = !self.isOrdering;
+    [self applyOrderingState];
+    [self refreshTitle];
+}
+
+- (void)refreshTitle {
+    self.pageTitle = self.isOrdering
+        ? [NSString stringWithFormat:@"%@排序", A2ResourceKindDisplayName(self.kind)]
+        : [NSString stringWithFormat:@"%@管理", A2ResourceKindDisplayName(self.kind)];
+
+    UIImage *icon = [UIImage systemImageNamed:self.isOrdering ? @"checkmark" : @"arrow.up.arrow.down"];
+    [self.orderButton setImage:icon forState:UIControlStateNormal];
+    self.orderButton.accessibilityLabel = self.isOrdering ? @"完成排序" : @"调整顺序";
+}
+
+- (void)applyOrderingState {
+    NSArray<A2ResourceItem *> *reorderable = [self reorderableItems];
+    NSMutableDictionary<NSString *, NSNumber *> *rank = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < reorderable.count; i++) {
+        rank[reorderable[i].identifier] = @(i);
+    }
+
+    for (A2ResourceRowView *row in self.rowViews) {
+        row.ordering = self.isOrdering;
+        NSNumber *index = rank[row.item.identifier];
+        if (index == nil) {
+            continue;
+        }
+        [row setCanMoveEarlier:index.integerValue > 0
+                         later:(NSUInteger)index.integerValue + 1 < reorderable.count];
+    }
+}
+
+- (void)moveItem:(A2ResourceItem *)item bySteps:(NSInteger)steps {
+    NSArray<A2ResourceItem *> *reorderable = [self reorderableItems];
+    NSUInteger from = NSNotFound;
+    for (NSUInteger i = 0; i < reorderable.count; i++) {
+        if (reorderable[i] == item) {
+            from = i;
+            break;
+        }
+    }
+    if (from == NSNotFound) {
+        return;
+    }
+    NSInteger target = (NSInteger)from + steps;
+    if (target < 0 || (NSUInteger)target >= reorderable.count) {
+        return;
+    }
+
+    id<A2ResourceProvider> provider = [self.store providerForKind:self.kind];
+    if (![provider respondsToSelector:@selector(moveItemWithIdentifier:toIndex:error:)]) {
+        [A2Toast show:@"该类型暂不支持排序" inView:self.view];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        BOOL ok = [provider moveItemWithIdentifier:item.identifier
+                                           toIndex:target
+                                             error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self == nil) {
+                return;
+            }
+            if (ok) {
+                [self reload];
+            } else {
+                [A2Toast show:A2ResourceErrorString(error) inView:self.view];
+            }
+        });
+    });
 }
 
 #pragma mark - 操作

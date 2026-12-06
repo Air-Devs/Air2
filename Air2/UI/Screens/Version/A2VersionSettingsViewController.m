@@ -135,16 +135,29 @@ static BOOL A2KindIsManageable(A2ResourceKind kind) {
     return kind == A2ResourceKindMod || kind == A2ResourceKindResourcePack;
 }
 
-/// 按类型构造 Provider。UI 只给目录，不碰文件系统。
-static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, NSString *directory) {
-    if (directory.length == 0) {
+/// 按类型构造 Provider。装配层只做「给路径 + 给门控」，不碰文件系统。
+///
+/// 资源包要写 options.txt，因此除了自己的目录还要游戏目录；
+/// 游戏在跑时那份文件会被周期性回写，此时一律只读（开关/排序不出现）。
+static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, A2Version *version) {
+    if (version == nil) {
         return nil;
     }
     switch (kind) {
-        case A2ResourceKindMod:
-            return [[A2ModResourceProvider alloc] initWithModsDirectory:directory];
-        case A2ResourceKindResourcePack:
-            return [[A2ResourcePackResourceProvider alloc] initWithResourcePacksDirectory:directory];
+        case A2ResourceKindMod: {
+            NSString *directory = [version directoryForFolder:A2VersionFolderMods];
+            return directory.length ? [[A2ModResourceProvider alloc] initWithModsDirectory:directory] : nil;
+        }
+        case A2ResourceKindResourcePack: {
+            NSString *directory = [version directoryForFolder:A2VersionFolderResourcePacks];
+            if (directory.length == 0) {
+                return nil;
+            }
+            return [[A2ResourcePackResourceProvider alloc]
+                initWithResourcePacksDirectory:directory
+                                 gameDirectory:[version gameDirectory]
+                               optionsWritable:![A2LaunchSession jvmAlreadyCreated]];
+        }
         default:
             return nil;
     }
@@ -724,11 +737,11 @@ static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, NSStrin
 /// 沿用 build 时的路径字符串就会指到旧位置（这是旧 `initWithVersion:` 写法没有的问题，
 /// 因为它把解析放在目标页 init 里；这里同样保证「谁用谁解析」）。
 - (void)openResourceListForKind:(A2ResourceKind)kind folder:(A2VersionFolder)folder {
-    NSString *directory = [self.version directoryForFolder:folder];
-    id<A2ResourceProvider> provider = A2MakeProviderForKind(kind, directory);
+    id<A2ResourceProvider> provider = A2MakeProviderForKind(kind, self.version);
     if (provider == nil) {
         [A2Log log:@"[RES] %@ 无可用 Provider，目录=%@",
-                 A2ResourceKindDisplayName(kind), directory ?: @"(空)"];
+                 A2ResourceKindDisplayName(kind),
+                 [self.version directoryForFolder:folder] ?: @"(空)"];
         [A2Toast show:@"该类型暂未接入管理页" inView:self.view];
         return;
     }

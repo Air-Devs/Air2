@@ -30,6 +30,7 @@ SOURCES = [
     "Air2/Core/Resources/A2ResourceItem.m",
     "Air2/Core/Resources/A2ResourceStore.m",
     "Air2/Core/Resources/A2OptionsFile.m",
+    "Air2/Core/Resources/A2ResourcePackSelection.m",
     "Air2/Core/Resources/Providers/A2ModResourceProvider.m",
     "Air2/Core/Resources/Providers/A2ResourcePackResourceProvider.m",
     "Air2/Core/Addons/A2ModScanner.m",

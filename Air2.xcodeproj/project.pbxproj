@@ -96,6 +96,7 @@
 		6F982FF3EB47A672FF9B4836 /* A2ResourceError.m in Sources */ = {isa = PBXBuildFile; fileRef = 9A2F3E44EDEC0693164AE8A2 /* A2ResourceError.m */; };
 		90541B6767F5B03AC86F519D /* A2ResourceItem.m in Sources */ = {isa = PBXBuildFile; fileRef = 4195ECA076E3D3536E8E831A /* A2ResourceItem.m */; };
 		13D777602443BC1FF8BDE6C9 /* A2ResourceKind.m in Sources */ = {isa = PBXBuildFile; fileRef = F57BFA92681820D0F7C8E734 /* A2ResourceKind.m */; };
+		F70F39B306D1F3200835322E /* A2ResourcePackSelection.m in Sources */ = {isa = PBXBuildFile; fileRef = A7F537A217C904EBDD3B2D28 /* A2ResourcePackSelection.m */; };
 		D7FA653E7768BFA5AD6DCA94 /* A2ResourceStore.m in Sources */ = {isa = PBXBuildFile; fileRef = C9786F2BD3324C819F9B2D8E /* A2ResourceStore.m */; };
 		8679378973CE2B7B98EE7039 /* A2ModResourceProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 81B4243E3BBB4E834BFAD35E /* A2ModResourceProvider.m */; };
 		11BE6A0C4AC2698529A1B63E /* A2ResourcePackResourceProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 75F9F783F2B08AC66E2031EA /* A2ResourcePackResourceProvider.m */; };
@@ -387,6 +388,7 @@
 		9A2F3E44EDEC0693164AE8A2 /* A2ResourceError.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourceError.m"; sourceTree = "<group>"; };
 		4195ECA076E3D3536E8E831A /* A2ResourceItem.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourceItem.m"; sourceTree = "<group>"; };
 		F57BFA92681820D0F7C8E734 /* A2ResourceKind.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourceKind.m"; sourceTree = "<group>"; };
+		A7F537A217C904EBDD3B2D28 /* A2ResourcePackSelection.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourcePackSelection.m"; sourceTree = "<group>"; };
 		C9786F2BD3324C819F9B2D8E /* A2ResourceStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourceStore.m"; sourceTree = "<group>"; };
 		81B4243E3BBB4E834BFAD35E /* A2ModResourceProvider.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ModResourceProvider.m"; sourceTree = "<group>"; };
 		75F9F783F2B08AC66E2031EA /* A2ResourcePackResourceProvider.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourcePackResourceProvider.m"; sourceTree = "<group>"; };
@@ -670,6 +672,7 @@
 		DB6BE464A9C94B439FAB2FBF /* A2ResourceError.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceError.h"; sourceTree = "<group>"; };
 		BD8756DE2390B61EAFD4AC15 /* A2ResourceItem.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceItem.h"; sourceTree = "<group>"; };
 		C67CE878E806F599FCD04101 /* A2ResourceKind.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceKind.h"; sourceTree = "<group>"; };
+		594B9AC12CC0A1EF57471558 /* A2ResourcePackSelection.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourcePackSelection.h"; sourceTree = "<group>"; };
 		D5FBB4CCE436FBE0C4195AE8 /* A2ResourceProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceProvider.h"; sourceTree = "<group>"; };
 		7AAD4FB93288F2D3D1B147C4 /* A2ResourceStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceStore.h"; sourceTree = "<group>"; };
 		FCF60C8D5E74BCB652FCC3C3 /* A2ModResourceProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ModResourceProvider.h"; sourceTree = "<group>"; };
@@ -1445,12 +1448,14 @@
 				9A2F3E44EDEC0693164AE8A2 /* A2ResourceError.m */,
 				4195ECA076E3D3536E8E831A /* A2ResourceItem.m */,
 				F57BFA92681820D0F7C8E734 /* A2ResourceKind.m */,
+				A7F537A217C904EBDD3B2D28 /* A2ResourcePackSelection.m */,
 				C9786F2BD3324C819F9B2D8E /* A2ResourceStore.m */,
 				9DF1E8B9030FBBE83C2A9122 /* A2OptionsFile.h */,
 				FD7419BBC7AADCE0C76965D4 /* A2ResourceCapabilities.h */,
 				DB6BE464A9C94B439FAB2FBF /* A2ResourceError.h */,
 				BD8756DE2390B61EAFD4AC15 /* A2ResourceItem.h */,
 				C67CE878E806F599FCD04101 /* A2ResourceKind.h */,
+				594B9AC12CC0A1EF57471558 /* A2ResourcePackSelection.h */,
 				D5FBB4CCE436FBE0C4195AE8 /* A2ResourceProvider.h */,
 				7AAD4FB93288F2D3D1B147C4 /* A2ResourceStore.h */,
 				88CA2E5616D25D1550E12233 /* Providers */,
@@ -2038,6 +2043,7 @@
 				6F982FF3EB47A672FF9B4836 /* A2ResourceError.m in Sources */,
 				90541B6767F5B03AC86F519D /* A2ResourceItem.m in Sources */,
 				13D777602443BC1FF8BDE6C9 /* A2ResourceKind.m in Sources */,
+				F70F39B306D1F3200835322E /* A2ResourcePackSelection.m in Sources */,
 				D7FA653E7768BFA5AD6DCA94 /* A2ResourceStore.m in Sources */,
 				8679378973CE2B7B98EE7039 /* A2ModResourceProvider.m in Sources */,
 				11BE6A0C4AC2698529A1B63E /* A2ResourcePackResourceProvider.m in Sources */,
@@ -2312,7 +2318,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "4feb24b";
+				CURRENT_PROJECT_VERSION = "81f4122";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2368,7 +2374,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "4feb24b";
+				CURRENT_PROJECT_VERSION = "81f4122";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";

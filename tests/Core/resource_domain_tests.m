@@ -25,6 +25,7 @@
 #import "A2OptionsFile.h"
 #import "A2ModResourceProvider.h"
 #import "A2ResourcePackResourceProvider.h"
+#import "A2ResourcePackSelection.h"
 
 static NSInteger gChecks = 0;
 static NSInteger gFailures = 0;
@@ -149,34 +150,138 @@ int main(int argc, const char *argv[]) {
             [[A2ModResourceProvider alloc] initWithModsDirectory:[dir stringByAppendingPathComponent:@"no-mods"]];
         CHECK([missingMods loadItems:&modError].count == 0, @"目录缺失应为空列表");
 
-        // ---------- ⑤ ResourcePack Provider ----------
+        // ---------- ⑤ ResourcePack Provider（P3：靠 options.txt 启停 / 排序） ----------
         NSString *packsDir = [dir stringByAppendingPathComponent:@"resourcepacks"];
+        NSString *gameDir = [dir stringByAppendingPathComponent:@"game"];
         [fm createDirectoryAtPath:packsDir withIntermediateDirectories:YES attributes:nil error:NULL];
+        [fm createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:NULL];
         [fm createDirectoryAtPath:[packsDir stringByAppendingPathComponent:@"packA"]
       withIntermediateDirectories:YES
                        attributes:nil
                             error:NULL];
+        [fm createDirectoryAtPath:[packsDir stringByAppendingPathComponent:@"packB"]
+      withIntermediateDirectories:YES
+                       attributes:nil
+                            error:NULL];
 
+        // ⑤-1 游戏运行中（不可写）：不给开关/排序入口，强行调用返回 ReadOnly。
+        A2ResourcePackResourceProvider *readOnlyProvider =
+            [[A2ResourcePackResourceProvider alloc] initWithResourcePacksDirectory:packsDir
+                                                                    gameDirectory:gameDir
+                                                                  optionsWritable:NO];
+        CHECK(readOnlyProvider.kind == A2ResourceKindResourcePack, @"Pack Provider kind");
+        CHECK((readOnlyProvider.capabilities & A2ResourceCapabilityToggle) == 0,
+              @"不可写时不应给开关");
+        CHECK((readOnlyProvider.capabilities & A2ResourceCapabilityReorder) == 0,
+              @"不可写时不应给排序");
+        CHECK((readOnlyProvider.capabilities & A2ResourceCapabilityDelete) != 0, @"资源包应有 Delete");
+
+        NSError *readOnlyError = nil;
+        CHECK(![readOnlyProvider toggleItemWithIdentifier:@"packA" enabled:YES error:&readOnlyError],
+              @"不可写时 toggle 应失败");
+        CHECK(readOnlyError.code == A2ResourceErrorReadOnly, @"应返回 ReadOnly，实际 %ld",
+              (long)readOnlyError.code);
+
+        // ⑤-2 可写：Toggle | Reorder 出现在能力位里。
         A2ResourcePackResourceProvider *packProvider =
-            [[A2ResourcePackResourceProvider alloc] initWithResourcePacksDirectory:packsDir];
-        CHECK(packProvider.kind == A2ResourceKindResourcePack, @"Pack Provider kind");
-        CHECK((packProvider.capabilities & A2ResourceCapabilityToggle) == 0, @"P1 资源包不应有 Toggle");
-        CHECK((packProvider.capabilities & A2ResourceCapabilityDelete) != 0, @"资源包应有 Delete");
+            [[A2ResourcePackResourceProvider alloc] initWithResourcePacksDirectory:packsDir
+                                                                    gameDirectory:gameDir
+                                                                  optionsWritable:YES];
+        CHECK((packProvider.capabilities & A2ResourceCapabilityToggle) != 0, @"可写时应有 Toggle");
+        CHECK((packProvider.capabilities & A2ResourceCapabilityReorder) != 0, @"可写时应有 Reorder");
 
+        NSString *optionsPath = [gameDir stringByAppendingPathComponent:@"options.txt"];
         NSError *packError = nil;
         NSArray<A2ResourceItem *> *packItems = [packProvider loadItems:&packError];
-        CHECK(packItems.count == 1, @"应列出 1 个资源包，实际 %lu", (unsigned long)packItems.count);
-        CHECK(!packItems.firstObject.isValid, @"无 pack.mcmeta 应判无效");
+        CHECK(packItems.count == 2, @"应列出 2 个资源包，实际 %lu", (unsigned long)packItems.count);
+        for (A2ResourceItem *item in packItems) {
+            CHECK(!item.isEnabled, @"没有 options.txt 时应全部未启用");
+            CHECK(!item.isValid, @"无 pack.mcmeta 应判无效");
+            CHECK((item.capabilities & A2ResourceCapabilityReorder) == 0,
+                  @"未启用的包不应提供排序（优先级对它没有意义）");
+        }
 
-        NSError *unsupportedError = nil;
-        BOOL toggled = [packProvider toggleItemWithIdentifier:@"packA" enabled:NO error:&unsupportedError];
-        CHECK(!toggled, @"资源包 P1 不应支持 Toggle");
-        CHECK(unsupportedError.code == A2ResourceErrorUnsupported, @"应返回 Unsupported");
+        // ⑤-3 启用：写进 options.txt，且首次写入要补 vanilla 基线。
+        CHECK([packProvider toggleItemWithIdentifier:@"packA" enabled:YES error:&packError],
+              @"启用 packA 失败: %@", packError);
+        A2OptionsFile *written = [A2OptionsFile optionsAtPath:optionsPath error:&packError];
+        NSArray<NSString *> *writtenList = [written stringListForKey:@"resourcePacks"];
+        CHECK(writtenList.count == 2, @"列表应有 baseline + packA，实际 %@", writtenList);
+        CHECK([writtenList[0] isEqualToString:@"vanilla"], @"应补 vanilla 基线，实际 %@", writtenList.firstObject);
+        CHECK([writtenList[1] isEqualToString:@"file/packA"], @"本地包应带 file/ 前缀");
 
-        CHECK([packProvider deleteItemWithIdentifier:@"packA" error:&packError], @"资源包删除失败: %@", packError);
-        CHECK(![fm fileExistsAtPath:[packsDir stringByAppendingPathComponent:@"packA"]], @"删除后目录应消失");
+        packItems = [packProvider loadItems:NULL];
+        CHECK(packItems.firstObject.isEnabled, @"启用后排在最前");
+        CHECK([packItems.firstObject.identifier isEqualToString:@"packA"], @"最前应是 packA");
+        CHECK((packItems.firstObject.capabilities & A2ResourceCapabilityReorder) != 0,
+              @"已启用的包应有排序能力");
 
-        // ---------- ⑥ Store ----------
+        // ⑤-4 再启用 packB：后启用 = 更高优先级 = 显示在最上面。
+        CHECK([packProvider toggleItemWithIdentifier:@"packB" enabled:YES error:&packError],
+              @"启用 packB 失败: %@", packError);
+        packItems = [packProvider loadItems:NULL];
+        CHECK([packItems.firstObject.identifier isEqualToString:@"packB"], @"后启用的应排最上，实际 %@",
+              packItems.firstObject.identifier);
+
+        // ⑤-5 排序：把 packB 下移一位 ⇒ packA 回到最上，内置锚点位置不动。
+        CHECK([packProvider moveItemWithIdentifier:@"packB" toIndex:1 error:&packError],
+              @"排序失败: %@", packError);
+        packItems = [packProvider loadItems:NULL];
+        CHECK([packItems.firstObject.identifier isEqualToString:@"packA"], @"下移后最上应是 packA，实际 %@",
+              packItems.firstObject.identifier);
+
+        written = [A2OptionsFile optionsAtPath:optionsPath error:NULL];
+        writtenList = [written stringListForKey:@"resourcePacks"];
+        CHECK(writtenList.count == 3, @"排序不应改变条目数量，实际 %@", writtenList);
+        CHECK([writtenList.firstObject isEqualToString:@"vanilla"], @"内置锚点位置必须保持原样");
+        CHECK([writtenList[2] isEqualToString:@"file/packA"], @"最后一位应是 packA（下移后成为最高优先级），实际 %@", writtenList);
+
+        // ⑤-6 禁用：从列表里移除，文件本身保留。
+        CHECK([packProvider toggleItemWithIdentifier:@"packB" enabled:NO error:&packError],
+              @"禁用 packB 失败: %@", packError);
+        written = [A2OptionsFile optionsAtPath:optionsPath error:NULL];
+        writtenList = [written stringListForKey:@"resourcePacks"];
+        CHECK(writtenList.count == 2 && ![writtenList containsObject:@"file/packB"],
+              @"禁用后应从列表移除，实际 %@", writtenList);
+        CHECK([fm fileExistsAtPath:[packsDir stringByAppendingPathComponent:@"packB"]],
+              @"禁用不是删除：文件必须还在");
+
+        // ⑤-7 删除仍然可用（真删目录）。
+        CHECK([packProvider deleteItemWithIdentifier:@"packB" error:&packError], @"资源包删除失败: %@", packError);
+        CHECK(![fm fileExistsAtPath:[packsDir stringByAppendingPathComponent:@"packB"]], @"删除后目录应消失");
+
+        // ---------- ⑥ A2ResourcePackSelection 的锚点与顺序契约 ----------
+        NSString *anchorsPath = [dir stringByAppendingPathComponent:@"anchors.txt"];
+        NSString *anchorsSeed = @"resourcePacks:[\"vanilla\",\"fabric\",\"file/a.zip\"]\npauseOnLostFocus:false\n";
+        [anchorsSeed writeToFile:anchorsPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+
+        NSError *selError = nil;
+        A2ResourcePackSelection *selection =
+            [A2ResourcePackSelection selectionAtOptionsPath:anchorsPath error:&selError];
+        CHECK(selection != nil, @"selection 读取失败: %@", selError);
+        CHECK([selection isEnabledPackNamed:@"a.zip"], @"a.zip 应判为已启用");
+        CHECK(![selection movePackNamed:@"a.zip" toDisplayIndex:1],
+              @"只有一个已启用包时排序应返回「无改动」");
+
+        CHECK([selection applyPackNamed:@"b.zip" enabled:YES], @"启用 b.zip 应产生改动");
+        CHECK([[selection enabledPackNamesByPriority] isEqualToArray:(@[@"b.zip", @"a.zip"])],
+              @"后启用的应排在显示顺序第一位，实际 %@", [selection enabledPackNamesByPriority]);
+        CHECK(![selection applyPackNamed:@"a.zip" enabled:YES], @"重复启用应返回「无改动」（不写盘）");
+
+        CHECK([selection movePackNamed:@"b.zip" toDisplayIndex:1], @"下移 b.zip 应成功");
+        CHECK([selection save:&selError], @"写回失败: %@", selError);
+
+        A2OptionsFile *afterSave = [A2OptionsFile optionsAtPath:anchorsPath error:NULL];
+        NSArray<NSString *> *afterList = [afterSave stringListForKey:@"resourcePacks"];
+        CHECK(afterList.count == 4, @"内置锚点数量不应变化，实际 %@", afterList);
+        CHECK([afterList[0] isEqualToString:@"vanilla"] && [afterList[1] isEqualToString:@"fabric"],
+              @"内置锚点位置不应变化，实际 %@", afterList);
+        CHECK([afterList[2] isEqualToString:@"file/b.zip"] && [afterList[3] isEqualToString:@"file/a.zip"],
+              @"应按「低→高优先级」写回（a.zip 在最上 = 最高），实际 %@", afterList);
+        CHECK([[afterSave stringForKey:@"pauseOnLostFocus"] isEqualToString:@"false"],
+              @"其它键必须原样保留");
+
+        // ---------- ⑦ Store ----------
         A2ResourceStore *store = [[A2ResourceStore alloc] initWithProviders:@[modProvider, packProvider]];
         CHECK([store hasProviderForKind:A2ResourceKindMod], @"Store 应装配 Mod");
         CHECK([store hasProviderForKind:A2ResourceKindResourcePack], @"Store 应装配 ResourcePack");

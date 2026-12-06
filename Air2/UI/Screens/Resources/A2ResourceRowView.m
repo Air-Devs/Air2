@@ -23,11 +23,26 @@
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic, strong) UILabel *metaLabel;
 @property (nonatomic, strong) UIStackView *textStack;
+@property (nonatomic, strong) UIStackView *trailingStack;
 @property (nonatomic, strong, nullable) A2Switch *toggle;
+@property (nonatomic, strong, nullable) UIButton *moveEarlierButton;
+@property (nonatomic, strong, nullable) UIButton *moveLaterButton;
 @property (nonatomic, strong, nullable) UIButton *deleteButton;
 @property (nonatomic, assign) BOOL canToggle;
+@property (nonatomic, assign) BOOL canReorder;
+@property (nonatomic, assign) BOOL canMoveEarlier;
+@property (nonatomic, assign) BOOL canMoveLater;
 @property (nonatomic, assign, getter=isEnabledState) BOOL enabledState;
 @property (nonatomic, strong) UISelectionFeedbackGenerator *feedback;
+
+- (void)buildSubviews;
+- (void)buildConstraints;
+- (UIButton *)makeTrailingButtonWithSymbol:(NSString *)symbol action:(SEL)action;
+- (void)refreshTrailingVisibility;
+- (void)handleRowTap;
+- (void)handleMoveEarlier;
+- (void)handleMoveLater;
+- (void)handleDelete;
 @end
 
 @implementation A2ResourceRowView
@@ -52,12 +67,16 @@
     }
     _item = item;
     _canToggle = (item.capabilities & A2ResourceCapabilityToggle) != 0;
+    _canReorder = (item.capabilities & A2ResourceCapabilityReorder) != 0;
+    _canMoveEarlier = YES;
+    _canMoveLater = YES;
     _enabledState = item.isEnabled;
     _feedback = [UISelectionFeedbackGenerator new];
     self.translatesAutoresizingMaskIntoConstraints = NO;
 
     [self buildSubviews];
     [self buildConstraints];
+    [self refreshTrailingVisibility];
     [self applyTheme];
 
     [NSNotificationCenter.defaultCenter addObserver:self
@@ -136,25 +155,50 @@
                 strongSelf.onToggle(isOn);
             }
         };
-        [self addSubview:_toggle];
+    }
+
+    if (self.canReorder) {
+        _moveEarlierButton = [self makeTrailingButtonWithSymbol:@"chevron.up"
+                                                          action:@selector(handleMoveEarlier)];
+        _moveEarlierButton.accessibilityLabel = @"上移";
+        _moveLaterButton = [self makeTrailingButtonWithSymbol:@"chevron.down"
+                                                       action:@selector(handleMoveLater)];
+        _moveLaterButton.accessibilityLabel = @"下移";
     }
 
     if ((self.item.capabilities & A2ResourceCapabilityDelete) != 0) {
-        UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
-        _deleteButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        _deleteButton.translatesAutoresizingMaskIntoConstraints = NO;
-        [_deleteButton setImage:[UIImage systemImageNamed:@"trash" withConfiguration:cfg]
-                       forState:UIControlStateNormal];
-        [_deleteButton addTarget:self action:@selector(handleDelete)
-                forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_deleteButton];
+        _deleteButton = [self makeTrailingButtonWithSymbol:@"trash" action:@selector(handleDelete)];
+        _deleteButton.accessibilityLabel = [NSString stringWithFormat:@"删除 %@", self.item.displayName];
     }
+
+    NSMutableArray<UIView *> *trailing = [NSMutableArray array];
+    if (self.toggle != nil) [trailing addObject:self.toggle];
+    if (self.moveEarlierButton != nil) [trailing addObject:self.moveEarlierButton];
+    if (self.moveLaterButton != nil) [trailing addObject:self.moveLaterButton];
+    if (self.deleteButton != nil) [trailing addObject:self.deleteButton];
+
+    _trailingStack = [[UIStackView alloc] initWithArrangedSubviews:trailing];
+    _trailingStack.translatesAutoresizingMaskIntoConstraints = NO;
+    _trailingStack.axis = UILayoutConstraintAxisHorizontal;
+    _trailingStack.alignment = UIStackViewAlignmentCenter;
+    _trailingStack.spacing = A2SpaceXS;
+    [self addSubview:_trailingStack];
 
     // 行身点按 = 拨开关（只有可开关的资源才响应；开关自身点击由 onChange 处理）。
     if (self.canToggle) {
         [self addTarget:self action:@selector(handleRowTap) forControlEvents:UIControlEventTouchUpInside];
     }
+}
+
+- (UIButton *)makeTrailingButtonWithSymbol:(NSString *)symbol action:(SEL)action {
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button setImage:[UIImage systemImageNamed:symbol withConfiguration:cfg]
+            forState:UIControlStateNormal];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
 }
 
 - (void)buildConstraints {
@@ -173,51 +217,78 @@
         [_iconBox.heightAnchor constraintEqualToConstant:36],
         [_initialLabel.centerXAnchor constraintEqualToAnchor:_iconBox.centerXAnchor],
         [_initialLabel.centerYAnchor constraintEqualToAnchor:_iconBox.centerYAnchor],
-    ]];
 
-    // 尾部视图从右往左排：删除在最右，开关在其左。
-    UIView *rightMost = nil;
-    if (self.deleteButton != nil) {
-        [constraints addObjectsFromArray:@[
-            [self.deleteButton.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-A2SpaceS],
-            [self.deleteButton.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [self.deleteButton.widthAnchor constraintEqualToConstant:A2MinTouchTarget],
-            [self.deleteButton.heightAnchor constraintEqualToConstant:A2MinTouchTarget],
-        ]];
-        rightMost = self.deleteButton;
-    }
-    if (self.toggle != nil) {
-        CGFloat trailing = rightMost ? -A2SpaceS : -A2SpaceM;
-        NSLayoutXAxisAnchor *anchor = rightMost ? rightMost.leadingAnchor : self.trailingAnchor;
-        [constraints addObjectsFromArray:@[
-            [self.toggle.trailingAnchor constraintEqualToAnchor:anchor constant:trailing],
-            [self.toggle.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        ]];
-        rightMost = self.toggle;
-    }
+        [_trailingStack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-A2SpaceS],
+        [_trailingStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
 
-    [constraints addObjectsFromArray:@[
         [_textStack.leadingAnchor constraintEqualToAnchor:_iconBox.trailingAnchor constant:A2SpaceM],
         [_textStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_trailingStack.leadingAnchor
+                                                            constant:-A2SpaceS],
     ]];
-    if (rightMost != nil) {
-        [constraints addObject:[_textStack.trailingAnchor constraintLessThanOrEqualToAnchor:rightMost.leadingAnchor
-                                                                                  constant:-A2SpaceS]];
-    } else {
-        [constraints addObject:[_textStack.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor
-                                                                                  constant:-A2SpaceM]];
+
+    // 尾部按钮统一 44×44（MD3 最小触控目标）。
+    for (UIButton *button in @[self.moveEarlierButton, self.moveLaterButton, self.deleteButton]) {
+        if (button != nil) {
+            [constraints addObjectsFromArray:@[
+                [button.widthAnchor constraintEqualToConstant:A2MinTouchTarget],
+                [button.heightAnchor constraintEqualToConstant:A2MinTouchTarget],
+            ]];
+        }
     }
 
     [NSLayoutConstraint activateConstraints:constraints];
 }
 
+#pragma mark - 状态
+
+- (void)setOrdering:(BOOL)ordering {
+    _ordering = ordering;
+    [self refreshTrailingVisibility];
+    [self applyTheme];
+}
+
+- (void)setCanMoveEarlier:(BOOL)earlier later:(BOOL)later {
+    _canMoveEarlier = earlier;
+    _canMoveLater = later;
+    self.moveEarlierButton.enabled = earlier;
+    self.moveLaterButton.enabled = later;
+    [self applyTheme];
+}
+
+/// 常规态只要开关/删除，排序态只要上下移；不可排序的条目在排序态留空。
+- (void)refreshTrailingVisibility {
+    BOOL ordering = self.isOrdering;
+    self.toggle.hidden = ordering;
+    self.deleteButton.hidden = ordering;
+    self.moveEarlierButton.hidden = !ordering;
+    self.moveLaterButton.hidden = !ordering;
+}
+
 #pragma mark - 交互
 
 - (void)handleRowTap {
+    if (self.isOrdering) {
+        return;
+    }
     BOOL desired = !self.isEnabledState;
     [self setEnabled:desired animated:YES];
     if (self.onToggle) {
         self.onToggle(desired);
+    }
+}
+
+- (void)handleMoveEarlier {
+    [self.feedback selectionChanged];
+    if (self.onMoveEarlier) {
+        self.onMoveEarlier();
+    }
+}
+
+- (void)handleMoveLater {
+    [self.feedback selectionChanged];
+    if (self.onMoveLater) {
+        self.onMoveLater();
     }
 }
 
@@ -244,9 +315,16 @@
     self.nameLabel.textColor = self.item.isValid ? t.cOnSurface : t.cOnSurfaceVariant;
     self.metaLabel.textColor = t.cOnSurfaceVariant;
     self.deleteButton.tintColor = t.cError;
+
+    UIColor *arrowColor = t.cOnSurfaceVariant;
+    self.moveEarlierButton.tintColor = self.canMoveEarlier
+        ? arrowColor : [arrowColor colorWithAlphaComponent:0.3];
+    self.moveLaterButton.tintColor = self.canMoveLater
+        ? arrowColor : [arrowColor colorWithAlphaComponent:0.3];
+
     [self.toggle applyTheme];
 
-    BOOL dimmed = self.canToggle && !self.isEnabledState;
+    BOOL dimmed = self.canToggle && !self.isEnabledState && !self.isOrdering;
     self.alpha = dimmed ? 0.55 : 1.0;
 }
 
