@@ -175,7 +175,10 @@ public final class A2IosCompatAgent implements ClassFileTransformer {
     ///   1.17+ 调用方对 getNarrator() 的 null 有防御 ⇒ 可以返回 null；
     ///   1.16 及更早没防御（1.16.5 实测：NPE this.d is null）⇒ 不能拦，让它正常创建，
     ///   而 macOS 实现类已由本 agent 改成惰性空实现。
-    private static final int A2_MC_MINOR = a2ParseMinor(System.getProperty("a2.mc.version"));
+    /// 原始版本字符串：必须能区分「MC 1.0」与「-Da2.mc.version 缺失」——
+    /// 两者的 minor 都是 0，旧闸门把 1.0 误判成“老启动 jar” ⇒ 把 1.0 的雾调用全置空。
+    private static final String A2_MC_VERSION = System.getProperty("a2.mc.version");
+    private static final int A2_MC_MINOR = a2ParseMinor(A2_MC_VERSION);
 
     private static int a2ParseMinor(String v) {
         if (v == null) return 0;
@@ -465,7 +468,14 @@ public final class A2IosCompatAgent implements ClassFileTransformer {
         if (A2_GL2_ON) {
             return false;
         }
-        return A2_MC_MINOR == 0 || A2_MC_MINOR >= 13;
+        // ★2026-12-06 lastlog-210★ MC 1.0 是合法版本，minor=0 不能当成“属性缺失”。
+        //   旧口径 `minor==0 || minor>=13` 会把 1.0 的 EntityRenderer(adt) 雾调用
+        //   全部换成 POP2 ⇒ 雾参数从未设置 ⇒ 默认浓雾。
+        //   现在只有真正 1.13–1.16 / 26.x 才置空；1.0–1.12 保留真实雾。
+        if (A2_MC_VERSION == null) {
+            return false;
+        }
+        return A2_MC_MINOR >= 13 || A2_MC_VERSION.startsWith("26.");
     }
 
     /// 哪些类允许做调用点改写：只跳过「改了自己就崩」的宿主（JDK / LWJGL / agent 自身 / ASM）。

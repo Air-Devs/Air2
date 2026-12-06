@@ -1337,6 +1337,17 @@ static void a2_gl_bridge_log_surface_probe(void *nativeView, void *layerPtr,
 /// 修正：hidden=NO、opacity=1、zPosition=1000，并把 view 提到窗口子视图最前。
 static void a2_gl_bridge_force_layer_visible(void *viewPtr, void *layerPtr) {
     if (layerPtr == NULL) return;
+    // 同上：addSubview/setFrame/bringSubviewToFront 全是主线程 API。
+    if (![NSThread isMainThread]) {
+        void *keepView = (void *)CFBridgingRetain((__bridge id)viewPtr);
+        void *keepLayer = (void *)CFBridgingRetain((__bridge id)layerPtr);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            a2_gl_bridge_force_layer_visible(keepView, keepLayer);
+            CFBridgingRelease(keepView);
+            CFBridgingRelease(keepLayer);
+        });
+        return;
+    }
     id layer = (__bridge id)layerPtr;
     id view  = (__bridge id)viewPtr;
     @try {
@@ -2944,6 +2955,15 @@ static A2GlBridgeRect a2_gl_bridge_view_bounds(void *view) {
 /// 这里把 windowLevel 抬到 UIWindowLevelStatusBar+1（1001），并在抬前后各记一行。
 static void a2_gl_bridge_raise_host_window(void *view) {
     if (view == NULL) return;
+    // ★2026-12-06 lastlog-212★ UIKit 的 windowLevel 只能在主线程改。
+    if (![NSThread isMainThread]) {
+        void *keep = (void *)CFBridgingRetain((__bridge id)view);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            a2_gl_bridge_raise_host_window(keep);
+            CFBridgingRelease(keep);
+        });
+        return;
+    }
     SEL winSel = NSSelectorFromString(@"window");
     SEL levelSel = NSSelectorFromString(@"windowLevel");
     SEL setLevelSel = NSSelectorFromString(@"setWindowLevel:");
@@ -3283,6 +3303,22 @@ int a2_gl_bridge_make_current(void) {
     a2_gl_bridge_ensure_game_view_surface();
     A2EGLBoolean ok = gEglMakeCurrent(gDpy, gSurf, gSurf, gCtx);
     a2_log_f(@"[A2-GLBRIDGE] makeCurrent -> %s", ok ? "OK" : "FAILED");
+    // ★2026-12-06 lastlog-166★ 老 Air 的 init 时点：最终游戏表面 makeCurrent 成功之后。
+    //   这里才注册解析器并 initialize_gl4es；attach 阶段的临时表面不初始化。
+    if (ok && a2_gl_bridge_is_gl4es_family()) {
+        A2PFN_set_getprocaddress setResolver =
+            (A2PFN_set_getprocaddress)dlsym(gRendererHandle, "set_getprocaddress");
+        if (setResolver != NULL) setResolver(a2_gl_bridge_gles_getprocaddress);
+        int initRC = a2_gl_bridge_krypton_initialize();
+        static int sLogged = 0;
+        if (!sLogged) {
+            sLogged = 1;
+            a2_log_criterion(@"[A2-RENDERER] NG-GL4ES 初始化 rc=%d（最终 surface=%p；context=%p 已 current）%s",
+                             initRC, (void *)gSurf, (void *)gCtx,
+                             (initRC == 0) ? " ⇒ 已在最终游戏表面上初始化"
+                                           : " ⇒ ★缺 initialize_gl4es 入口★");
+        }
+    }
     // ★MG 引导★：上下文刚在**本线程**成为 current（上面那一步若做过首次重绑，此时绑的就是游戏视图）
     //   ⇒ 与老 Air 同一时点调一次 `mg_init_gles`（内部 caps 检测必须有当前上下文）。
     //   幂等：`gMgInitGlesDone` 置位后这里就是空操作；★失败只记日志，不影响返回值★。
@@ -4711,14 +4747,17 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
             setenv("LIBGL_GL", "21", 1);
             a2_log_f(@"[A2-GL-BRIDGE] KW env LIBGL_ES=3 LIBGL_GL=21（编译期 A2_KW_ENV_HINT_DEFAULT=1）");
         }
-        int initRC = a2_gl_bridge_krypton_initialize();
-        a2_log_f(@"[A2-RENDERER] NG-GL4ES 初始化 rc=%d（backend=%s；context=%p 已 current）%s",
-                 initRC, rendererName, (void *)gCtx,
-                 (initRC == 0) ? " ⇒ 已在宿主 context 上初始化" : " ⇒ ★阻断：缺 initialize_gl4es 入口★");
-        if (initRC != 0) {
+        // ★2026-12-06 lastlog-166★ 老 Air 的 initialize_gl4es 是在**最终游戏表面**
+        //   makeCurrent 之后才调；Air2 attach 这里还绑着临时表面 0x1，初始化完才
+        //   改绑到游戏表面 0x2。gl4es 的 FPE/纹理状态可能因此落在临时表面上。
+        //   ⇒ 这里只校验符号，真正 init 延后到 a2_gl_bridge_make_current 成功之后。
+        if (dlsym(gRendererHandle, "initialize_gl4es") == NULL) {
+            a2_log_f(@"[A2-RENDERER] NG-GL4ES 初始化 rc=-1：缺 initialize_gl4es 入口 ⇒ 阻断");
             a2_gl_bridge_teardown();
             return A2GlBridgeErrLoadFailed;
         }
+        a2_log_f(@"[A2-RENDERER] NG-GL4ES 初始化延后：等首次 makeCurrent 绑到最终游戏表面（backend=%s）",
+                 rendererName);
 
         // ★函数指针取证★（真机 lastlog-83/84/86 同一个崩点：ANGLE 的 gl::GLES1State::loadMatrix）
         //   已知：不是 KW 二进制、不是全局符号、不是 KW 通过解析器索取。

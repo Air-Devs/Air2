@@ -463,6 +463,21 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
             [A2Log log:@"[A2-LAUNCH] 自研 GLFW jar 不在包内：%@（回退官方 org.lwjgl.glfw.*）", ownGlfwJar];
         }
     }
+    // ★1.6.x Display 补丁 jar★（只在启动链显式下发 A2_DISPLAY164_JAR 时加载）。
+    //   单独成 jar 的原因：1.12.2/1.20.1 必须继续用原 air2-lwjgl-patch.jar，
+    //   不能被 1.6.4 的 Display.getDisplayMode 修复污染。
+    {
+        const char *display164 = getenv("A2_DISPLAY164_JAR");
+        if (display164 != NULL && display164[0] != '\0') {
+            NSString *jar = @(display164);
+            if ([[NSFileManager defaultManager] fileExistsAtPath:jar]) {
+                [frontItems addObject:jar];
+                [A2Log log:@"[A2-LAUNCH] 1.6.x Display 补丁 jar 已加入 front：%@", jar];
+            } else {
+                [A2Log log:@"[A2-LAUNCH] 1.6.x Display 补丁 jar 不存在：%@", jar];
+            }
+        }
+    }
     // ★补丁 jar 必须排在自研 GLFW 之后★：只补非 GLFW 的 LWJGL 类；
     //   同名 GLFW/Callbacks/GLFWNativeCocoa 由 air2-ownglfw.jar 优先。
     if (patchJarPath.length > 0) [frontItems addObject:patchJarPath];

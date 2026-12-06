@@ -49,6 +49,19 @@
 #import "a2_gl2_jni_bind.h"
 #import "a2_gl_bridge.h"   // ★2026-12-05 lastlog-69★ 真实 GLES 入口解析（纹理/清屏/状态）
 
+// ★2026-12-06 lastlog-167★
+//   `bind()`（GL11）本来就按 A2_GL2_SHIM/PROBE 判据跳过；但 bindFbo/bindVbo/
+//   bindGl20/bindExtras 之前没有判据，导致 1.12.2 KW 路径上仍然注册了
+//   GL20C 93 条空实现、GL15C 10 条、GL30C 17 条…… 这些 no-op 会把
+//   KW 本应执行的着色器/缓冲/FBO 入口全部吞掉 —— 正是「纹理有数据、draw
+//   很多、RGB 全 0」的结构性原因。这里统一加上同一判据。
+static int a2_gl2_extras_enabled(void) {
+    const char *probeEnv = getenv("A2_GL2_PROBE");
+    const int probeOn = (probeEnv != NULL && probeEnv[0] != '\0' &&
+                         strcmp(probeEnv, "0") != 0);
+    return a2_gl2_shim_enabled() || probeOn;
+}
+
 // ============================================================================
 //  ① ABI 形状（本层实现 / 原实现共用一套函数指针形状）
 // ----------------------------------------------------------------------------
@@ -827,6 +840,12 @@ static A2GL2ES2 *a2gl2_es2(void) {
     for (int i = 0; i < (int)(sizeof(A2GL2ES2) / sizeof(void *)); i++) {
         if (((void **)&gA2GL2ES2)[i] != NULL) got++;
     }
+    // ★视口兜底（1.0–1.6.4）★ 第一次调用可能早于 EGL/桥 attach ⇒ 符号全 NULL；
+    // 不缓存这个失败，下一帧上下文就绪后重试。
+    if (gA2GL2ES2.viewport == NULL && gA2GL2ES2.scissor == NULL) {
+        gA2GL2ES2Tried = 0;
+        return &gA2GL2ES2;
+    }
     a2_log_criterion(@"[A2-GL2] ES2 直通入口=%d/%d（当前 EGL 上下文的 GLES；lastlog-69 的 599/600 未就绪根因）",
                      got, (int)(sizeof(A2GL2ES2) / sizeof(void *)));
     return &gA2GL2ES2;
@@ -1428,6 +1447,26 @@ int a2_gl2_jni_install(JNIEnv *env, jclass gl11, jclass gl11c) {
     const char *probeEnv = getenv("A2_GL2_PROBE");
     const int probeOn = (probeEnv != NULL && probeEnv[0] != '\0' && strcmp(probeEnv, "0") != 0);
     const int shimOn  = a2_gl2_shim_enabled();
+    // ★classic viewport-only★ 只接 glViewport/glScissor，不装固定管线/空实现。
+    const char *vpEnv = getenv("A2_GL_VP_BIND");
+    const int vpOn = (vpEnv != NULL && vpEnv[0] != '\0' && strcmp(vpEnv, "0") != 0);
+    if (vpOn && !shimOn && !probeOn) {
+        jclass cls = (gl11c != NULL) ? gl11c : gl11;
+        int n = 0;
+        const char *why = NULL;
+        if (cls == NULL) return 0;
+        if (a2gl2_register_raw(env, cls, "glViewport", "(IIII)V",
+                               (void *)a2gl2_es2_glViewport, &why)) n++;
+        else a2_log_criterion(@"[A2-GL-VP] glViewport 注册失败：%s", why ? why : "未知原因");
+        why = NULL;
+        if (a2gl2_register_raw(env, cls, "glScissor", "(IIII)V",
+                               (void *)a2gl2_es2_glScissor, &why)) n++;
+        else a2_log_criterion(@"[A2-GL-VP] glScissor 注册失败：%s", why ? why : "未知原因");
+        gInstalled = n;
+        gRealCount = n;
+        a2_log_criterion(@"[A2-GL-VP] classic viewport-only 已注册 %d/2 条", n);
+        return n;
+    }
     if (!shimOn && !probeOn) {
         a2_log_criterion(@"[A2-GL2] GL11 入口抢占=未启用（A2_GL2_SHIM 与 A2_GL2_PROBE 均未设）"
                          @"⇒ 一条都不注册，行为与接入前一致");
@@ -1727,6 +1766,11 @@ JNIEXPORT void JNICALL
 Java_dev_airdevs_air2_launch_A2Gl2Gl11Bind_bindFboNative(JNIEnv *env, jclass cls,
                                                          jclass gl30, jclass gl30c) {
     (void)cls;
+    if (!a2_gl2_extras_enabled()) {
+        a2_log_criterion(@"[A2-GL2-FBO] 未启用（A2_GL2_SHIM/A2_GL2_PROBE 均未设）⇒ 不注册，"
+                         @"GL30C 走 KW/LWJGL 原生入口");
+        return;
+    }
     a2gl2f_register(env, gl30c, "GL30C");
     a2gl2f_register(env, gl30,  "GL30");
 }
@@ -1738,6 +1782,11 @@ Java_dev_airdevs_air2_launch_A2Gl2Gl11Bind_bindFboNative(JNIEnv *env, jclass cls
 JNIEXPORT void JNICALL
 Java_dev_airdevs_air2_launch_A2Gl2Gl11Bind_bindVboNative(JNIEnv *env, jclass cls, jclass gl15c) {
     (void)cls;
+    if (!a2_gl2_extras_enabled()) {
+        a2_log_criterion(@"[A2-GL2-VBO] 未启用（A2_GL2_SHIM/A2_GL2_PROBE 均未设）⇒ 不注册，"
+                         @"GL15C 走 KW/LWJGL 原生入口");
+        return;
+    }
     if (gl15c == NULL) {
         a2_log_criterion(@"[A2-GL2-VBO] GL15C 为 NULL ⇒ 跳过");
         return;
@@ -1834,6 +1883,11 @@ static const A2GL20M kA2GL20Methods[] = {
 JNIEXPORT void JNICALL
 Java_dev_airdevs_air2_launch_A2Gl2Gl11Bind_bindGl20Native(JNIEnv *env, jclass cls, jclass gl20c) {
     (void)cls;
+    if (!a2_gl2_extras_enabled()) {
+        a2_log_criterion(@"[A2-GL2-GL20] 未启用（A2_GL2_SHIM/A2_GL2_PROBE 均未设）⇒ 不注册，"
+                         @"GL20C 走 KW 的真实着色器入口");
+        return;
+    }
     if (gl20c == NULL) { a2_log_criterion(@"[A2-GL2-GL20] GL20C 为 NULL ⇒ 跳过"); return; }
     int ok = 0, skip = 0;
     for (int i = 0; kA2GL20Methods[i].name != NULL; i++) {
@@ -2186,6 +2240,11 @@ Java_dev_airdevs_air2_launch_A2Gl2Gl11Bind_bindExtrasNative(JNIEnv *env, jclass 
                                                             jobjectArray classes,
                                                             jobjectArray names) {
     (void)cls;
+    if (!a2_gl2_extras_enabled()) {
+        a2_log_criterion(@"[A2-GL2-EXT] 未启用（A2_GL2_SHIM/A2_GL2_PROBE 均未设）⇒ "
+                         @"GL12C..GL32C 一条空实现都不注册，全部走 KW/LWJGL 原生入口");
+        return;
+    }
     if (classes == NULL || names == NULL) return;
     const jsize n = (*env)->GetArrayLength(env, classes);
     for (jsize i = 0; i < n; i++) {

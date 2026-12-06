@@ -8,6 +8,7 @@
 //
 
 #include <dlfcn.h>
+#include <math.h>
 #import "A2LaunchSession.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>   // 启动失败界面（UIAlertController / UIWindowScene）
@@ -313,6 +314,9 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     //   4 顶点 draw，整帧画不完（lastlog-134 只 swap 1 次）。
     //   老 Air 的已验证路径是 LWJGL 3.3.3 + lwjgl-lwjglx.jar + KW gl4es；
     //   1.7.10 / 1.8.9 同档。这里不再把 1.12 及以下过滤成 LWJGL 2.x。
+    // ★2026-12-06 回滚：1.0–1.5.2 仍用 333★
+    //   lastlog-209：lwjgl-2 fat jar 的 GL11.glLoadIdentity 直接进
+    //   ANGLE `gl::GLES1State::loadMatrix` ⇒ SIGBUS。lwjgl-2 不再用于游戏。
     BOOL wantsLWJGL2 = NO;
     NSMutableArray<NSString *> *preferred = [NSMutableArray array];
     for (NSString *name in dirs) {
@@ -1172,6 +1176,84 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
 
     NSMutableArray<NSString *> *jvmOptions = [[plan jvmOptionsWithMemoryMB:xmxMB
                                                            javaMajorVersion:jreMajor] mutableCopy];
+    // ★[A2-CACIO] 1.0–1.6.4 的 AWT/Applet 启动链★
+    //   1.5.2 的 Minecraft.main 会 new java.awt.Frame + MinecraftApplet；iOS 的
+    //   默认 headless AWT 必抛 HeadlessException。参考老 Air / PocketJ：
+    //   Java 8 + Caciocavallo CTC 提供虚拟 AWT 屏幕，Frame/Canvas 可构造，
+    //   游戏随后仍由 LWJGLX 的 Display 渲染。
+    if (legacyProfile != nil && legacyProfile.isClassicGeneration && jreMajor == 8) {
+        // Cacio CTCScreen.<clinit> does System.getenv("LD_LIBRARY_PATH").split(":");
+        // iOS leaves it null => NullPointerException before the virtual screen exists.
+        setenv("LD_LIBRARY_PATH", "", 1);
+        NSString *cacioDir = [[[NSBundle mainBundle] bundlePath]
+                              stringByAppendingPathComponent:@"libs_caciocavallo"];
+        NSArray<NSString *> *files =
+            [[NSFileManager defaultManager] contentsOfDirectoryAtPath:cacioDir error:nil];
+        NSMutableArray<NSString *> *jars = [NSMutableArray array];
+        for (NSString *f in files) {
+            if ([f hasSuffix:@".jar"]) {
+                [jars addObject:[cacioDir stringByAppendingPathComponent:f]];
+            }
+        }
+        if (jars.count > 0) {
+            // ★PocketJ 同口径★：Cacio 的虚拟屏幕是 AWT 坐标（点），不是 drawable 像素。
+            //   用像素值会让 Frame/Canvas 的布局坐标系与触摸/AWT 事件口径不一致。
+            CGSize a2ScreenPts = UIScreen.mainScreen.bounds.size;
+            NSString *screen = (a2ScreenPts.width > 0 && a2ScreenPts.height > 0)
+                ? [NSString stringWithFormat:@"%ldx%ld",
+                   (long) lround(a2ScreenPts.width), (long) lround(a2ScreenPts.height)]
+                : (plan.runtimeFacts.glfwWindowSizeValue ?: @"854x480");
+            [jvmOptions addObjectsFromArray:@[
+                @"-Djava.awt.headless=false",
+                @"-Dcacio.font.fontmanager=sun.awt.X11FontManager",
+                @"-Dcacio.font.fontscaler=sun.font.FreetypeFontScaler",
+                [NSString stringWithFormat:@"-Dcacio.managed.screensize=%@", screen],
+                @"-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel",
+                @"-Dawt.toolkit=net.java.openjdk.cacio.ctc.CTCToolkit",
+                @"-Djava.awt.graphicsenv=net.java.openjdk.cacio.ctc.CTCGraphicsEnvironment",
+            ]];
+            [jvmOptions addObject:[NSString stringWithFormat:@"-Xbootclasspath/p:%@",
+                                    [jars componentsJoinedByString:@":"]]];
+            [A2Log criterion:@"[A2-CACIO] Java8 classic：headless=false，cacio jars=%lu，screensize=%@",
+             (unsigned long)jars.count, screen];
+        } else {
+            [A2Log criterion:@"[A2-CACIO] 未找到 %@/*.jar ⇒ 1.5.2 仍会 HeadlessException", cacioDir];
+        }
+    }
+    // ★Classic 输入 / 视口兜底（只对 1.0–1.6.4，1.7.10+ 一字不改）★
+    //   · A2_TAP_HOLD_MS：轻点按下后延迟释放。1.5.2 的 GuiScreen 在同一帧里
+    //     连收 press+release 时二级菜单不动作；给 120ms 让 MC 先跑一次 handleMouseInput。
+    //   · A2_GL_VP_BIND：只把 GL11C.glViewport/glScissor 接到点→像素修正
+    //     （1.0–1.3/1.6.4 的 874x402 viewport 只画左下 1/3 的根因）。
+    if (legacyProfile != nil && legacyProfile.isClassicGeneration) {
+        setenv("A2_TAP_HOLD_MS", "120", 1);
+        // ★1.6.4 修 DisplayMode 的物理尺寸（Java Display.getDisplayMode 已改）★
+        //   不再走 viewport 拉伸：拉伸会导致画面比例异常、鼠标仍按 854x480 命中。
+        //   现在 d/e 直接是 2622x1206，viewport/GUI/鼠标共用同一坐标系。
+        if (a2McMajor == 1 && a2McMinor == 6) {
+            unsetenv("A2_GL_VP_BIND");
+            unsetenv("A2_GL_VP_STRETCH");
+            // ★Display 补丁独立 jar★：只给 1.6.x，避免改到 1.12.2/1.20.1 的全局 patch jar。
+            NSString *display164 = [[[NSBundle mainBundle] bundlePath]
+                                    stringByAppendingPathComponent:@"Java/air2-164-display.jar"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:display164]) {
+                setenv("A2_DISPLAY164_JAR", display164.UTF8String, 1);
+                [A2Log criterion:@"[A2-LEGACY] 1.6.4 DisplayMode 物理尺寸修复：独立 jar=%@", display164];
+            } else {
+                unsetenv("A2_DISPLAY164_JAR");
+                [A2Log criterion:@"[A2-LEGACY] 1.6.4 Display 补丁 jar 缺失：%@", display164];
+            }
+        } else {
+            unsetenv("A2_GL_VP_BIND");
+            unsetenv("A2_GL_VP_STRETCH");
+            unsetenv("A2_DISPLAY164_JAR");
+        }
+        [A2Log criterion:@"[A2-LEGACY] classic 输入兜底：A2_TAP_HOLD_MS=120"];
+    } else {
+        unsetenv("A2_TAP_HOLD_MS");
+        unsetenv("A2_GL_VP_BIND");
+        unsetenv("A2_GL_VP_STRETCH");
+    }
     // ★2026-12-05 lastlog-69/70★ 1.12 及以下把 JVM 工作目录钉在实例目录：
     //   - `logs/latest.log` 的 FileNotFoundException 根因是 user.dir=/（相对路径无法落盘）；
     //   - 资源加载期 `File.getCanonicalPath → canonicalize0` 卡 10~20s，同样与相对路径

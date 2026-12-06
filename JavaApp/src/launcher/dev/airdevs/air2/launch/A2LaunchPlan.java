@@ -65,7 +65,32 @@ final class A2LaunchPlan {
     }
 
     String[] arguments() {
-        return arguments.toArray(new String[arguments.size()]);
+        List<String> out = new ArrayList<String>(arguments);
+        // ★2026-12-06★ MC 1.12.2 的初始窗口尺寸来自 Main 的 --width/--height
+        //   （GameConfiguration.width/height），不是 Display.getWidth()。
+        //   启动计划没带这两项时 Minecraft 默认 854x480，导致 swap#1 只画左下角，
+        //   直到窗口尺寸事件才拉回全屏。用启动计划下发的物理像素补齐；只对 1.12
+        //   生效，避免影响 1.13+ 的窗口初始化路径。
+        String mcVersion = System.getProperty("a2.mc.version", "");
+        String windowSize = System.getProperty("glfw.windowSize");
+        if (mcVersion.startsWith("1.12") && windowSize != null
+                && !out.contains("--width") && !out.contains("--height")) {
+            String[] p = windowSize.split("x");
+            if (p.length == 2) {
+                try {
+                    int w = Integer.parseInt(p[0].trim());
+                    int h = Integer.parseInt(p[1].trim());
+                    if (w > 0 && h > 0) {
+                        out.add("--width");
+                        out.add(Integer.toString(w));
+                        out.add("--height");
+                        out.add(Integer.toString(h));
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return out.toArray(new String[out.size()]);
     }
 
     Map<String, String> properties() {
