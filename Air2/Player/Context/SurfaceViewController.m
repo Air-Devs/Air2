@@ -265,6 +265,10 @@ static GameSurfaceView* pojavWindow;
 @interface SurfaceViewController () <UITextFieldDelegate, UIGestureRecognizerDelegate, A2ControlInputDelegate> {
     id _resolutionObserverStorage;
 }
+/// 虚拟光标位置（绝对坐标，与 MC 的 GLFW 鼠标模型一致）
+@property (nonatomic, assign) CGPoint virtualCursor;
+/// 是否已把光标放到初始位置
+@property (nonatomic, assign) BOOL virtualCursorSeeded;
 /// 分辨率变化监听
 @property (nonatomic, strong, nullable) id resolutionObserver;
 
@@ -1124,6 +1128,15 @@ CGPoint lastVirtualMousePoint = {0, 0};
     // 上游曾临时改成裸 UIView —— 那样控件系统就没接上，
     // 这里恢复成完整实现。
     self.ctrlView = [[A2ControlRenderer alloc] initWithLayout:[A2DefaultControls makeLayout]];
+    // 立刻给尺寸：initWithLayout 用的是 CGRectZero，
+    // 若等到 loadCustomControls 才设 frame，中间这段时间控件层是零尺寸，
+    // 命中测试直接失败 —— 表现就是「游戏里点不到控件」。
+    self.ctrlView.frame = getSafeArea(self.view.frame);
+    // 多指：摇杆 + 按钮必须能同时按，默认是 NO。
+    self.ctrlView.multipleTouchEnabled = YES;
+    self.ctrlView.autoresizingMask = UIViewAutoresizingFlexibleWidth
+                                   | UIViewAutoresizingFlexibleHeight;
+    self.ctrlView.inputDelegate = self;
 
     // ---- 悬浮球（对照 ZL2 的 GameBall）----
     //   · 可拖动、松手吸附边缘
@@ -2199,6 +2212,9 @@ static NSArray<NSString *> *A2LaunchStepSymbols(void) {
     [self.ctrlView removeFromSuperview];
     self.ctrlView = [[A2ControlRenderer alloc] initWithLayout:layout];
     self.ctrlView.frame = controlFrame;
+    self.ctrlView.multipleTouchEnabled = YES;
+    self.ctrlView.autoresizingMask = UIViewAutoresizingFlexibleWidth
+                                   | UIViewAutoresizingFlexibleHeight;
     self.ctrlView.inputDelegate = self;
     [self.view insertSubview:self.ctrlView aboveSubview:self.surfaceView];
 
@@ -2229,9 +2245,25 @@ static NSArray<NSString *> *A2LaunchStepSymbols(void) {
     //
     // 为什么不用增量：MC 的鼠标事件模型就是绝对坐标（GLFW 语义），
     // 内部再做增量计算。传增量会被当成"瞬移到某个坐标"。
-    static CGPoint virtualCursor = {0, 0};
-    virtualCursor.x += delta.x;
-    virtualCursor.y += delta.y;
+    // 光标必须钳在屏幕内，且每次进入游戏从屏幕中心起步。
+    //
+    // 原来是 static 且永不重置：退出重进会从上次坐标继续累加，
+    // 几下就飘到屏幕外，之后怎么滑都回不来 —— MC 认为光标在屏外，
+    // 点什么都点不中，表现为「虚拟鼠标完全失灵」。
+    CGSize screen = self.view.bounds.size;
+    if (screen.width <= 0 || screen.height <= 0) return;
+
+    CGPoint c = self.virtualCursor;
+    if (!self.virtualCursorSeeded) {
+        c = CGPointMake(screen.width / 2.0, screen.height / 2.0);
+        self.virtualCursorSeeded = YES;
+    }
+    c.x += delta.x;
+    c.y += delta.y;
+    c.x = MAX(0, MIN(screen.width  - 1, c.x));
+    c.y = MAX(0, MIN(screen.height - 1, c.y));
+    self.virtualCursor = c;
+    CGPoint virtualCursor = c;
 
     // ACTION_MOVE 定义在 utils.h（值 2）。
     // 不要写死 0 —— 那是 ACTION_DOWN，语义完全不同。

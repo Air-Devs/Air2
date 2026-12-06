@@ -226,13 +226,40 @@ static const NSInteger kSystemicFailureLimit = 12;
     (void)weakSelf;
 }
 
+/// 用引擎报回的真实文件大小补齐分母。
+///
+/// 只补「原先未知（expectedSize<=0）」的那部分差额，已知大小的文件不重复加，
+/// 避免分母虚高把进度压到 0。
+- (void)reconcileKnownSize:(int64_t)engineTotal forRequest:(A2DownloadRequest *)req {
+    if (engineTotal <= 0) return;
+    [_lock lock];
+    int64_t declared = req.expectedSize;
+    if (declared > 0) {
+        // 调用方已经声明过大小，start 里已计入，不再补
+        [_lock unlock];
+        return;
+    }
+    int64_t already = req.resolvedSize;
+    int64_t diff = engineTotal - already;
+    if (diff > 0) {
+        req.resolvedSize = engineTotal;
+        _counterTotalBytes += diff;
+    }
+    [_lock unlock];
+}
+
 - (void)startOneRequest:(A2DownloadRequest *)req state:(A2BatchRunState *)state {
     __weak typeof(self) weakSelf = self;
 
     A2DownloadOperation *operation = [[A2DownloadEngine sharedClient] startRequest:req
-        progress:^(int64_t delta, int64_t totalIgnore) {
-            (void)totalIgnore;
-            [weakSelf addDownloadedBytes:delta];
+        progress:^(int64_t delta, int64_t totalFromEngine) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            // 分母补充：调用方没给 expectedSize 时，start 里预累加的是 0，
+            // 进度就会一直卡在 0% 直到整批结束。这里用引擎从响应头拿到的
+            // Content-Length 把差额补进分母，进度条才会真正动起来。
+            [strongSelf reconcileKnownSize:totalFromEngine forRequest:req];
+            [strongSelf addDownloadedBytes:delta];
         }
         speed:nil
         completion:^(BOOL success, NSError *error) {

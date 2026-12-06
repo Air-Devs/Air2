@@ -209,9 +209,13 @@
     _topTrailingStack.spacing = A2SpaceXS;
     [_topBar addSubview:_topTrailingStack];
 
-    // 三个入口：账户 / 下载 / 设置
+    // 四个入口：账户 / 联机 / 下载 / 设置
+    //
+    // 「联机」对齐 ZL2 主页：联机是高频入口，不该藏进设置里。
+    // openMultiplayer 早就实现了（见 -openMultiplayer），只是顶栏没挂按钮。
     NSArray<NSArray<NSString *> *> *items = @[
         @[@"person.crop.circle", @"openAccount"],
+        @[@"network",            @"openMultiplayer"],
         @[@"arrow.down.circle",  @"openDownload"],
         @[@"gearshape",          @"openSettings"],
     ];

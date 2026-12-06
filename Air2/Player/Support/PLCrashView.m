@@ -21,6 +21,7 @@
 //
 //
 #import "PLCrashView.h"
+#import "A2ThemeManager.h"
 // ★ [GLASS-LIQUID] 材质统一走风格层(AmeGlassEffect):iOS≥26 ⇒ 系统 UIGlassEffect
 #import "UIKit+GlassSurface.h"
 #import "PLLogOutputView.h"
@@ -473,7 +474,7 @@ static NSString *const kGitHubIssuesURL = @"https://github.com/herbrine8403/Amet
 - (UIButton *)createSecondaryButtonWithTitle:(NSString *)title icon:(NSString *)icon action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
-    button.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.06];
+    button.backgroundColor = [A2ThemeManager.shared.scheme.cSurfaceContainer colorWithAlphaComponent:0.55];
     button.layer.cornerRadius = 10;
     button.layer.cornerCurve = kCACornerCurveContinuous;
     button.titleLabel.font = [UIFont systemFontOfSize:13];
@@ -494,7 +495,7 @@ static NSString *const kGitHubIssuesURL = @"https://github.com/herbrine8403/Amet
 
 - (void)setupErrorCard {
     _errorCardView = [[UIView alloc] init];
-    _errorCardView.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.08];
+    _errorCardView.backgroundColor = [A2ThemeManager.shared.scheme.cErrorContainer colorWithAlphaComponent:0.30];
     _errorCardView.layer.cornerRadius = 16;
     _errorCardView.layer.cornerCurve = kCACornerCurveContinuous;
     _errorCardView.layer.borderWidth = 0.5;
@@ -630,7 +631,7 @@ static NSString *const kGitHubIssuesURL = @"https://github.com/herbrine8403/Amet
     if (suggestions.count == 0) return; // 无建议时不显示卡片
 
     _suggestionsCardView = [[UIView alloc] init];
-    _suggestionsCardView.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.06];
+    _suggestionsCardView.backgroundColor = [A2ThemeManager.shared.scheme.cSurfaceContainer colorWithAlphaComponent:0.55];
     _suggestionsCardView.layer.cornerRadius = 16;
     _suggestionsCardView.layer.cornerCurve = kCACornerCurveContinuous;
     _suggestionsCardView.layer.borderWidth = 0.5;

@@ -92,6 +92,13 @@ typedef void (^A2DownloadCompletion)(BOOL success, NSError * _Nullable error);
 /// 期望文件大小（0 表示未知）—— 用于总进度计算
 @property (nonatomic, assign) int64_t expectedSize;
 
+/// 运行期解析出的真实文件大小（来自响应头 Content-Length）。
+///
+/// expectedSize 是调用方**声明**的大小，很多路径拿不到；批量下载器靠它
+/// 预累加分母，缺了就会一直 0%。这里记录从响应头补到的值，
+/// 用于「只补差额、不重复累加」。
+@property (nonatomic, assign) int64_t resolvedSize;
+
 @end
 
 #pragma mark - 操作句柄

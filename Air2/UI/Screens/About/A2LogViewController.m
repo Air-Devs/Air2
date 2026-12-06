@@ -105,17 +105,26 @@
                 "当前还没有生成任何日志文件。";
     }
 
-    // 取最新的
+    // 选「内容最多」的日志，而不是「最新修改」的。
+    //
+    // 原来按 mtime 取最新，但每次启动都会新建一个 log_<时间>_main.log，
+    // 刚启动时它只写了几行（几 KB），于是页面永远显示这个几乎空的文件 ——
+    // 用户看到的就是「日志一直是 3KB」，真正的游戏日志反而看不到。
+    //
+    // 按字节数取最大，才能拿到真正记录了这次运行的完整日志。
     NSString *latest = nil;
-    NSDate *latestDate = nil;
+    unsigned long long bestSize = 0;
+    NSDate *bestDate = nil;
     for (NSString *f in files) {
+        if (![f hasSuffix:@".log"] && ![f hasSuffix:@".txt"]) continue;
         NSString *p = [logDir stringByAppendingPathComponent:f];
         NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:p error:nil];
+        unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
         NSDate *d = attrs[NSFileModificationDate];
-        if (!latestDate || [d compare:latestDate] == NSOrderedDescending) {
-            latestDate = d;
-            latest = f;
-        }
+        // 大小优先；大小相同（比如都是空文件）再比时间
+        BOOL better = (size > bestSize) ||
+                      (size == bestSize && bestDate && [d compare:bestDate] == NSOrderedDescending);
+        if (better) { bestSize = size; bestDate = d; latest = f; }
     }
 
     if (!latest) return @"暂无日志";

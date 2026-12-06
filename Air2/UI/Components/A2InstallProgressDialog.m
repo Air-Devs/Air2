@@ -286,6 +286,14 @@
     return self;
 }
 
+/// 卡片期望宽度 380，用 750 优先级 —— 屏幕不够宽时让位给
+/// 上面那条 required 的 <= view*0.75，不会产生约束冲突。
+- (NSLayoutConstraint *)preferredCardWidthConstraint {
+    NSLayoutConstraint *c = [_card.widthAnchor constraintEqualToConstant:380.0];
+    c.priority = UILayoutPriorityDefaultHigh;
+    return c;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
@@ -351,9 +359,19 @@
         // 卡片：居中，宽度 380~屏幕 60%
         [_card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [_card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
-        [_card.widthAnchor constraintGreaterThanOrEqualToConstant:380],
+        // 宽度：期望 380，但永远不超过屏幕的 75%。
+        //
+        // 原来同时写 >=380 与 <= view*0.75，竖屏 390 宽时前者要求 >=358、
+        // 后者要求 <=292，区间为空 —— Auto Layout 会整组丢弃约束，
+        // 卡片塌成零尺寸，屏幕上只剩半透明遮罩，表现为「一片白」。
+        //
+        // 现在用一条等式 + 低优先级打破：
+        //   width == 380（priority 750，可被打破）
+        //   width <= view*0.75（required）
+        // 宽屏取 380，窄屏自动降到 75%，任何尺寸都不会冲突。
         [_card.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor
                                                    multiplier:0.75],
+        [self preferredCardWidthConstraint],
         [_card.heightAnchor constraintLessThanOrEqualToAnchor:self.view.heightAnchor
                                                    multiplier:0.85],
 
