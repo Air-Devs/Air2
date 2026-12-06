@@ -2,6 +2,7 @@
 //  Air2 —— 极简进度 HUD
 
 #import "A2JITProgressHUD.h"
+#import "A2LaunchAlertPresenter.h"   // 场景感知的宿主窗口（不要再读 UIApplication.keyWindow）
 
 @interface A2JITProgressHUD ()
 @property (nonatomic, strong) UIView *card;
@@ -74,10 +75,7 @@
 
 - (void)attachToKeyWindow {
     if (self.superview != nil) return;
-    UIWindow *w = UIApplication.sharedApplication.keyWindow;
-    if (w == nil) {
-        for (UIWindow *cand in UIApplication.sharedApplication.windows) { w = cand; break; }
-    }
+    UIWindow *w = [A2LaunchAlertPresenter topWindow];
     if (w == nil) return;
     self.frame = w.bounds;
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

@@ -15,6 +15,7 @@
 #import "A2VersionIsolation.h"
 #import "A2VersionManager.h"
 #import "A2Logger.h"
+#import "A2Log.h"
 
 static NSString *const kModrinthIndexName = @"modrinth.index.json";
 static NSString *const kCurseForgeManifestName = @"manifest.json";
@@ -26,6 +27,23 @@ static NSString *const kMultiMCManifestName = @"mmc-pack.json";
 static void A2Main(dispatch_block_t b) {
     if ([NSThread isMainThread]) b();
     else dispatch_async(dispatch_get_main_queue(), b);
+}
+
+/// 整合包内相对路径（overrides 条目 / 下载目标）的安全判据（zip-slip）：
+/// 只允许普通包内相对路径，且标准化后的落点必须仍在 gameDir 之内。
+static const unsigned long long kA2ModPackOverrideMaxEntryBytes = 256ull * 1024ull * 1024ull;
+
+static BOOL A2ModPackRelativePathIsSafe(NSString *rel, NSString *gameDir) {
+    if (![rel isKindOfClass:NSString.class] || rel.length == 0) return NO;
+    if ([rel hasPrefix:@"/"] || [rel hasPrefix:@"\\"] || [rel containsString:@"\\"]) return NO;
+    for (NSString *segment in [rel componentsSeparatedByString:@"/"]) {
+        if (segment.length == 0) return NO;
+        if ([segment isEqualToString:@"."] || [segment isEqualToString:@".."]) return NO;
+    }
+    NSString *root = gameDir.stringByStandardizingPath;
+    NSString *rootPrefix = [root hasSuffix:@"/"] ? root : [root stringByAppendingString:@"/"];
+    NSString *target = [gameDir stringByAppendingPathComponent:rel].stringByStandardizingPath;
+    return [target hasPrefix:rootPrefix];
 }
 
 #pragma mark - 模型
@@ -370,7 +388,12 @@ static void A2Main(dispatch_block_t b) {
     return nil;
 }
 
-/// 下载所有文件
+/// 下载所有文件（PCL 式并发窗口）。
+///
+/// 旧实现是 `next()` 递归：一个文件 completion 才发下一个 ⇒ 整合包里
+/// 几百个 mod 实际只有 1 条连接在飞，前面引擎的 16 并发完全没用上。
+/// 现在改成固定窗口：同时最多 N 个文件在飞，完成一个立刻补一个；
+/// 单文件失败仍只计数，不拖死整批。N 取 `A2DownloadConcurrency`，缺省 16。
 - (void)installFiles {
     A2ModPackManifest *m = self.manifest;
     if (m.files.count == 0) {
@@ -379,75 +402,110 @@ static void A2Main(dispatch_block_t b) {
     }
 
     NSString *gameDir = [self gameDirectoryForCurrentVersion];
-
-    [self report:0.5 message:[NSString stringWithFormat:@"正在下载 %lu 个文件…",
-                              (unsigned long)m.files.count]];
-
-    __block NSUInteger index = 0;
-    __block NSUInteger failed = 0;
     NSUInteger total = m.files.count;
 
+    NSInteger concurrency = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadConcurrency"];
+    if (concurrency <= 0) concurrency = 16;
+    concurrency = MAX(1, MIN(32, concurrency));
+    if (concurrency > (NSInteger)total) concurrency = (NSInteger)total;
+
+    [A2Log log:@"[A2-DL] modpack batch 总 %lu 个文件，并发=%ld（键 A2DownloadConcurrency，缺省 16）",
+                 (unsigned long)total, (long)concurrency];
+    [self report:0.5 message:[NSString stringWithFormat:@"正在下载 %lu 个文件…",
+                              (unsigned long)total]];
+
+    // 所有状态只在这个串行队列上读写；网络回调一律先切回这里再推进窗口。
+    dispatch_queue_t q = dispatch_queue_create("dev.airdevs.air2.modpack-download",
+                                               DISPATCH_QUEUE_SERIAL);
+    __block NSUInteger index = 0;       // 下一个待发
+    __block NSUInteger done = 0;        // 已完成（含失败/跳过）
+    __block NSUInteger failed = 0;
+    __block NSUInteger inFlight = 0;
+    __block BOOL finished = NO;
+
     __weak typeof(self) weakSelf = self;
-    __block void (^next)(void) = nil;
+    __block void (^pumpLocked)(void) = nil;
 
-    next = ^{
+    pumpLocked = ^{
         __strong typeof(weakSelf) self = weakSelf;
-        if (!self) return;
+        if (!self || finished) return;
 
-        if (index >= total) {
-            [self report:0.9 message:[NSString stringWithFormat:@"文件下载完成（%lu 个失败）",
-                                      (unsigned long)failed]];
-            [self extractOverrides];
-            next = nil;
-            return;
-        }
-
-        A2ModPackFile *file = m.files[index];
-        NSString *dest = [self destinationPathForFile:file gameDir:gameDir];
-
-        // 已存在则跳过（整合包重复安装时不重下）
-        if ([NSFileManager.defaultManager fileExistsAtPath:dest]) {
+        // 补满窗口
+        while (index < total && inFlight < (NSUInteger)concurrency) {
+            A2ModPackFile *file = m.files[index];
             index++;
-            [self reportProgressForIndex:index total:total];
-            if (next) next();
-            return;
-        }
 
-        // CurseForge 的文件没有直链，要先查 API 换地址
-        if (file.urls.count == 0 && file.curseForgeProjectID > 0) {
-            [self resolveCurseForgeFile:file completion:^(NSArray<NSString *> *urls, NSString *relPath) {
-                __strong typeof(weakSelf) self = weakSelf;
-                if (!self) return;
+            NSString *dest = [self destinationPathForFile:file gameDir:gameDir];
+            if (dest.length == 0) {
+                failed++;
+                done++;
+                continue;
+            }
 
-                if (urls.count == 0) {
-                    failed++;
-                    index++;
-                    [self reportProgressForIndex:index total:total];
-                    if (next) next();
-                    return;
-                }
-                file.urls = urls;
-                if (relPath.length) file.relativePath = relPath;
-                [self downloadFile:file to:[self destinationPathForFile:file gameDir:gameDir]
-                        completion:^(BOOL ok) {
+            // 已存在则跳过（整合包重复安装时不重下）
+            if ([NSFileManager.defaultManager fileExistsAtPath:dest]) {
+                done++;
+                continue;
+            }
+
+            inFlight++;
+
+            // 单个文件的收尾：成功/失败都只推进一格，然后立刻补下一个。
+            void (^finishOne)(BOOL) = ^(BOOL ok) {
+                dispatch_async(q, ^{
+                    __strong typeof(weakSelf) self = weakSelf;
+                    if (!self || finished) return;
                     if (!ok) failed++;
-                    index++;
-                    [self reportProgressForIndex:index total:total];
-                    if (next) next();
+                    done++;
+                    if (inFlight > 0) inFlight--;
+                    [self reportProgressForIndex:done total:total];
+
+                    if (done >= total) {
+                        finished = YES;
+                        [self report:0.9
+                             message:[NSString stringWithFormat:@"文件下载完成（%lu 个失败）",
+                                      (unsigned long)failed]];
+                        [self extractOverrides];
+                        return;
+                    }
+                    pumpLocked();
+                });
+            };
+
+            // CurseForge 的文件没有直链，要先查 API 换地址
+            if (file.urls.count == 0 && file.curseForgeProjectID > 0) {
+                [self resolveCurseForgeFile:file completion:^(NSArray<NSString *> *urls, NSString *relPath) {
+                    __strong typeof(weakSelf) self = weakSelf;
+                    if (!self) return;
+                    if (urls.count == 0) {
+                        finishOne(NO);
+                        return;
+                    }
+                    file.urls = urls;
+                    if (relPath.length) file.relativePath = relPath;
+                    NSString *cfDest = [self destinationPathForFile:file gameDir:gameDir];
+                    if (cfDest.length == 0) {
+                        finishOne(NO);
+                        return;
+                    }
+                    [self downloadFile:file to:cfDest completion:finishOne];
                 }];
-            }];
-            return;
+            } else {
+                [self downloadFile:file to:dest completion:finishOne];
+            }
         }
 
-        [self downloadFile:file to:dest completion:^(BOOL ok) {
-            if (!ok) failed++;
-            index++;
-            [self reportProgressForIndex:index total:total];
-            if (next) next();
-        }];
+        // 全是「跳过/非法目标」时，窗口可能一个都没发；这里负责收尾。
+        if (done >= total && !finished) {
+            finished = YES;
+            [self report:0.9
+                 message:[NSString stringWithFormat:@"文件下载完成（%lu 个失败）",
+                          (unsigned long)failed]];
+            [self extractOverrides];
+        }
     };
 
-    next();
+    dispatch_async(q, pumpLocked);
 }
 
 - (void)reportProgressForIndex:(NSUInteger)index total:(NSUInteger)total {
@@ -457,11 +515,18 @@ static void A2Main(dispatch_block_t b) {
 }
 
 /// 文件在游戏目录里的目标路径
-- (NSString *)destinationPathForFile:(A2ModPackFile *)file gameDir:(NSString *)gameDir {
+- (nullable NSString *)destinationPathForFile:(A2ModPackFile *)file gameDir:(NSString *)gameDir {
     NSString *rel = file.relativePath ?: @"";
     // CurseForge 只给文件名，按 mods 放置（绝大多数整合包文件都是模组）
     if (![rel containsString:@"/"]) {
         rel = [@"mods" stringByAppendingPathComponent:rel];
+    }
+    // ★下载目标也走同一套 zip-slip 判据★：Modrinth index / API 给出的 path
+    // 不可信，`../` 会把文件写到游戏目录之外。
+    if (!A2ModPackRelativePathIsSafe(rel, gameDir)) {
+        [A2Logger warning:@"A2ModPackInstaller"
+                 message:[NSString stringWithFormat:@"拒绝不安全的下载目标：%@", rel]];
+        return nil;
     }
     return [gameDir stringByAppendingPathComponent:rel];
 }
@@ -548,6 +613,7 @@ static void A2Main(dispatch_block_t b) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         A2ZipReader *zip = [[A2ZipReader alloc] initWithPath:self.zipPath];
         NSUInteger extracted = 0;
+        NSUInteger skipped = 0;
 
         if (zip) {
             NSString *prefix = [overrides stringByAppendingString:@"/"];
@@ -557,14 +623,35 @@ static void A2Main(dispatch_block_t b) {
                 NSString *rel = [entry substringFromIndex:prefix.length];
                 if (rel.length == 0) continue;
 
+                // ★zip-slip 防护★：overrides/../../ 或绝对路径不能把文件写到游戏目录外。
+                if (!A2ModPackRelativePathIsSafe(rel, gameDir)) {
+                    skipped++;
+                    [A2Logger info:@"A2ModPackInstaller"
+                           message:[NSString stringWithFormat:@"跳过不安全的覆盖条目：%@", entry]];
+                    continue;
+                }
+
                 NSString *dest = [gameDir stringByAppendingPathComponent:rel];
-                if ([zip extractEntry:entry toPath:dest]) extracted++;
+                NSData *payload = [zip dataForEntry:entry maxBytes:kA2ModPackOverrideMaxEntryBytes];
+                if (payload == nil) {
+                    skipped++;
+                    [A2Logger warning:@"A2ModPackInstaller"
+                             message:[NSString stringWithFormat:@"跳过无法解压/超大小的覆盖条目：%@", entry]];
+                    continue;
+                }
+                NSString *parent = dest.stringByDeletingLastPathComponent;
+                [[NSFileManager defaultManager] createDirectoryAtPath:parent
+                                          withIntermediateDirectories:YES
+                                                           attributes:nil
+                                                                error:NULL];
+                if ([payload writeToFile:dest options:NSDataWritingAtomic error:NULL]) extracted++;
+                else skipped++;
             }
         }
 
         [A2Logger info:@"A2ModPackInstaller"
-               message:[NSString stringWithFormat:@"覆盖文件解压完成（%lu 个）",
-                        (unsigned long)extracted]];
+               message:[NSString stringWithFormat:@"覆盖文件解压完成（%lu 个，跳过 %lu 个）",
+                        (unsigned long)extracted, (unsigned long)skipped]];
 
         A2Main(^{
             [self finish];

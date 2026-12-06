@@ -68,7 +68,7 @@ typedef struct A2GlfwSurface {
 typedef enum {
     A2_GLFW_EVENT_NONE = 0,
 
-    // 光标位置：d0=x, d1=y（相对视图左上角，单位=逻辑点，对齐 GLFW 语义）
+    // 光标位置：d0=x, d1=y（相对视图左上角，单位=物理像素，与窗口尺寸同口径）
     A2_GLFW_EVENT_CURSOR_POS = 1,
     // 鼠标/触摸按键：i0=button(GLFW_MOUSE_BUTTON_*), i1=action(PRESS/RELEASE), i2=mods
     A2_GLFW_EVENT_MOUSE_BUTTON = 2,
@@ -76,7 +76,7 @@ typedef enum {
     A2_GLFW_EVENT_KEY = 3,
     // 帧缓冲尺寸：i0=w(像素), i1=h(像素)
     A2_GLFW_EVENT_FRAMEBUFFER_SIZE = 4,
-    // 窗口尺寸：i0=w(点), i1=h(点)
+    // 窗口尺寸：i0=w(像素), i1=h(像素)（老 Air 同口径：与 framebuffer 相等）
     A2_GLFW_EVENT_WINDOW_SIZE = 5,
     // 窗口焦点：i0=1(获得)/0(失去)
     A2_GLFW_EVENT_WINDOW_FOCUS = 6,

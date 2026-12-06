@@ -472,27 +472,21 @@
             [self openPluginHomePage:pages.firstObject fromView:weakButton];
             return;
         }
-        UIAlertController *sheet =
-            [UIAlertController alertControllerWithTitle:@"插件页面"
-                                                message:nil
-                                         preferredStyle:UIAlertControllerStyleActionSheet];
+        // ★用仓内 A2OptionSheet★：二级界面的系统 ActionSheet 材质不跟主题，
+        //   scripts/check_no_glass.py 也会把它判成违规。
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"插件页面" message:nil];
         for (A2PluginPageDescriptor *page in pages) {
             NSString *title = page.titleText.length ? page.titleText
                                                     : (page.titleI18n.length ? page.titleI18n : page.pageId);
             NSString *label = [NSString stringWithFormat:@"%@ · %@", title, page.pluginId];
-            [sheet addAction:[UIAlertAction actionWithTitle:label
-                                                      style:UIAlertActionStyleDefault
-                                                    handler:^(UIAlertAction *chosen) {
-                (void)chosen;
+            [sheet addOptionWithTitle:label
+                             selected:NO
+                          destructive:NO
+                              handler:^{
                 [self openPluginHomePage:page fromView:weakButton];
-            }]];
+            }];
         }
-        [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-                                                 style:UIAlertActionStyleCancel
-                                               handler:nil]];
-        sheet.popoverPresentationController.sourceView = weakButton;
-        sheet.popoverPresentationController.sourceRect = weakButton.bounds;
-        [self presentViewController:sheet animated:YES completion:nil];
+        [sheet presentFrom:self];
     }] forControlEvents:UIControlEventTouchUpInside];
     [_topTrailingStack addArrangedSubview:button];
     [_pluginInsertedViews addObject:button];
@@ -2240,6 +2234,10 @@
                    dispatch_get_main_queue(), ^{
         if (finished) return;
         [A2Log log:@"[A2-LAUNCH] ★看门狗：90 秒未返回★（最后一步见上一条 [A2-CHAIN]/[A2-LAUNCH] 判据行）"];
+        // ★必须释放 tap 闸门★：否则超时后 launchInFlight 永远是 YES，
+        //   用户再点「启动」会被当成重复点击直接忽略（只能杀进程重开）。
+        //   迟到的 completion 仍会再 finishLaunch 一次，闸门实现是幂等的。
+        [weakSelf.launchTapGate finishLaunch];
         weakSelf.launchButton.loading = NO;
         [A2Toast show:@"启动链 90 秒没有返回，已停止等待（详情见日志）" inView:weakSelf.view];
     });

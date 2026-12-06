@@ -484,14 +484,12 @@ static NSInteger A2DownloadBaseLimit(void) {
     NSTimeInterval seconds = raw.doubleValue;
     if (seconds > 0) return MIN(seconds, kMaxRetryAfterSeconds);
 
-    static NSDateFormatter *fmt = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fmt = [NSDateFormatter new];
-        fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-        fmt.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"GMT"];
-        fmt.dateFormat = @"EEE, dd MMM yyyy HH:mm:ss zzz";
-    });
+    // ★每条下载有自己的 fetcher 队列★：NSDateFormatter 不是线程安全的，
+    // 不能用一个 static 实例跨队列解析 Retry-After。
+    NSDateFormatter *fmt = [NSDateFormatter new];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"GMT"];
+    fmt.dateFormat = @"EEE, dd MMM yyyy HH:mm:ss zzz";
     NSDate *date = [fmt dateFromString:raw];
     if (!date) return 0;
     NSTimeInterval delta = date.timeIntervalSinceNow;
@@ -604,8 +602,20 @@ static NSInteger A2DownloadBaseLimit(void) {
         [self ensureFileHandleOpen];
 
         [self.writeBuffer appendData:data];
-        if (self.writeBuffer.length >= kWriteBufferSize) {
-            [self flushBuffer];
+        if (self.writeBuffer.length >= kWriteBufferSize && ![self flushBuffer]) {
+            [self discardPartialDownload];
+            // 半成品已删，续传偏移也必须归零；否则下一次 Range 会从旧偏移开始，
+            // 对着一份空文件续写 ⇒ 文件结构损坏。
+            if (self.receivedBytes > 0 && self.progressHandler) {
+                self.progressHandler(-self.receivedBytes, -1);
+            }
+            self.receivedBytes = 0;
+            self.contentLength = 0;
+            self.strongETag = nil;
+            self.lastModified = nil;
+            [self handleCandidateFailure:[self errorWithCode:A2DownloadErrorFileWriteFailure
+                                                     message:@"写下载文件失败（磁盘满 / 权限）"]];
+            return;
         }
 
         self.receivedBytes += (int64_t)data.length;
@@ -632,14 +642,19 @@ static NSInteger A2DownloadBaseLimit(void) {
     [self.fileHandle seekToEndOfFile];
 }
 
-- (void)flushBuffer {
-    if (self.writeBuffer.length == 0 || !self.fileHandle) return;
+/// @return NO = 缓冲区没有安全落盘（调用方必须按写盘失败处理，不能当成功）。
+- (BOOL)flushBuffer {
+    if (self.writeBuffer.length == 0) return YES;
+    if (!self.fileHandle) return NO;
     @try {
         [self.fileHandle writeData:self.writeBuffer];
     } @catch (NSException *e) {
-        // 磁盘写失败
+        [A2Log log:@"[A2-DL] 写盘失败：%@（目标 %@）",
+              e.reason ?: @"未知原因", self.request.destinationPath];
+        return NO;
     }
     [self.writeBuffer setLength:0];
+    return YES;
 }
 
 /// 由引擎转发（按 task 找到本 fetcher）
@@ -651,7 +666,11 @@ static NSInteger A2DownloadBaseLimit(void) {
         self.currentTask = nil;
         [self releaseTaskSlot];
         if (self.finished) return;
-        [self flushBuffer];
+        if (![self flushBuffer]) {
+            [self finishWithError:[self errorWithCode:A2DownloadErrorFileWriteFailure
+                                              message:@"收尾写盘失败（磁盘满 / 权限）"]];
+            return;
+        }
 
         if (error) {
             if (error.code == NSURLErrorCancelled) return;   // 主动取消，不处理
@@ -882,15 +901,20 @@ static NSInteger A2DownloadBaseLimit(void) {
 
 /// 逐秒采样，不平滑不外推 —— 报出来的数字永远对应真实落盘流量
 - (void)startSpeedTimer {
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        self.speedTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
-                                                          repeats:YES
-                                                            block:^(NSTimer *timer) {
-            int64_t bytes = self.bytesSinceLastTick;
-            self.bytesSinceLastTick = 0;
+        A2FileFetcher *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.finished) return;
+        strongSelf.speedTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                                repeats:YES
+                                                                  block:^(NSTimer *timer) {
+            A2FileFetcher *fetcher = weakSelf;
+            if (fetcher == nil) { [timer invalidate]; return; }
+            int64_t bytes = fetcher.bytesSinceLastTick;
+            fetcher.bytesSinceLastTick = 0;
             // ZL2 的做法：回滚增量可能让单秒采样为负，速率不应为负
             if (bytes < 0) bytes = 0;
-            if (self.speedHandler) self.speedHandler(bytes);
+            if (fetcher.speedHandler) fetcher.speedHandler(bytes);
         }];
     });
 }
@@ -1005,8 +1029,11 @@ static NSInteger A2DownloadBaseLimit(void) {
     dispatch_async(self.queue, ^{
         if (self.finished) return;
 
-        // 先落盘缓冲，保证已收数据都写进 .part 文件
-        [self flushBuffer];
+        // 先落盘缓冲，保证已收数据都写进 .part 文件；失败只记日志（暂停本身不报错）
+        if (![self flushBuffer]) {
+            [A2Log log:@"[A2-DL] 暂停时写盘失败，已收数据未能全部落盘（目标 %@）",
+                  self.request.destinationPath];
+        }
         [self closeFileHandle];
 
         // 取消当前请求。
@@ -1317,10 +1344,11 @@ didCompleteWithError:(NSError *)error {
     req.expectedSize = size;
     req.allowZipFallbackCheck = YES;
 
+    // ★每个请求一份累计值★：以前是 static，多个并发下载会共用同一个计数器。
+    __block int64_t accumulated = 0;
     [self startRequest:req
               progress:^(int64_t delta, int64_t total) {
         // 转成累计值给调用方（内部用增量是为了支持回退）
-        static int64_t accumulated = 0;
         accumulated += delta;
         if (accumulated < 0) accumulated = 0;
         if (progress) progress(accumulated, total);

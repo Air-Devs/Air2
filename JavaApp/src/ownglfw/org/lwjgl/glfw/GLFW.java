@@ -648,10 +648,12 @@ public class GLFW {
     public static void glfwSetWindowSize(long window, int width, int height) {
         Window w = state(window);
         if (w == null) return;
+        // ★老 Air 同口径★ 窗口尺寸与 framebuffer 尺寸都是物理像素，不在这里再乘 scale。
+        //   乘 scale 会把 2622 写成 7866，MC 的 viewport 直接越出 drawable。
         w.width = width;
         w.height = height;
-        w.fbWidth = (int) (width * w.scaleX);
-        w.fbHeight = (int) (height * w.scaleY);
+        w.fbWidth = width;
+        w.fbHeight = height;
     }
 
     public static int glfwGetWindowAttrib(long window, int attrib) {
@@ -872,7 +874,7 @@ public class GLFW {
     private static final int A2_EV_KEY              = 3;
     /** A2_GLFW_EVENT_FRAMEBUFFER_SIZE：i0=w(像素), i1=h(像素)。 */
     private static final int A2_EV_FRAMEBUFFER_SIZE = 4;
-    /** A2_GLFW_EVENT_WINDOW_SIZE：i0=w(点), i1=h(点)。 */
+    /** A2_GLFW_EVENT_WINDOW_SIZE：i0=w(像素), i1=h(像素)；与 framebuffer 同口径（老 Air 语义）。 */
     private static final int A2_EV_WINDOW_SIZE      = 5;
     /** A2_GLFW_EVENT_WINDOW_FOCUS：i0=1(获得)/0(失去)。 */
     private static final int A2_EV_WINDOW_FOCUS     = 6;

@@ -28,16 +28,26 @@
 //
 
 #import <UIKit/UIKit.h>
+#include <limits.h>
 #import "A2AppDelegate.h"
 #import "A2CrashGuard.h"
 #import "A2Log.h"
+#import "a2_jli_launch.h"   // ★macOS JLI 二段式：libjli 会回调宿主 main
 // Natives/Support：native 层判据行的统一出口（a2_log_criterion / a2_log_set_sink）。
 // ★App → Natives 是允许方向★（见 docs/ARCHITECTURE.md 顶层表：`Air2/` 允许依赖 `Natives`）。
 // 装配点放在这里，是因为只有 main() 同时看得到两侧：Natives 侧不认识 A2Log（它只依赖 Libraries），
 // 所以「判据行落进会话日志文件」这件事必须由这里把 A2Log 的落点注进去。
 #import "a2_log.h"
 
-int main(int argc, char *argv[]) {
+__attribute__((visibility("default"))) int main(int argc, char *argv[]) {
+    // ★macOS JLI 二段式★ libjli 第一次 JLI_Launch 会 dlsym(RTLD_DEFAULT,"main")
+    //   在 pthread 上回调宿主 main（argv 是 java 参数）。这里必须识别并再调一次
+    //   JLI_Launch；否则会把 UIApplicationMain 在后台线程再跑一遍。
+    int jliRC = a2_jli_reentry_if_pending(argc, (const char **)argv);
+    if (jliRC != INT_MIN) {
+        return jliRC;
+    }
+
     NSString *delegateName = NSStringFromClass([A2AppDelegate class]);
     @autoreleasepool {
         // 崩溃兜底要在最早时机注册 —— 之后任何一行代码崩溃都能留下线索。

@@ -41,6 +41,27 @@ static NSString *const kUserAgent = @"Air-Devs/Air2/0.1.0 (github.com/Air-Devs/A
 ///   中止整批并把可读错误往上抛。继续把剩下几百个文件挨个打一遍只会拖时间、还会让限流更糟。
 static const NSUInteger kBatchBreakAfterConsecutiveFailures = 5;
 
+/// 版本 JSON / asset index 来自网络：里面的相对路径不能把文件写出 libraries/ 或 assets/。
+static BOOL A2GameInstallerRelativePathIsSafe(NSString *rel, NSString *root) {
+    if (![rel isKindOfClass:NSString.class] || rel.length == 0) return NO;
+    if ([rel hasPrefix:@"/"] || [rel hasPrefix:@"\\"] || [rel containsString:@"\\"]) return NO;
+    for (NSString *segment in [rel componentsSeparatedByString:@"/"]) {
+        if (segment.length == 0) return NO;
+        if ([segment isEqualToString:@"."] || [segment isEqualToString:@".."]) return NO;
+    }
+    NSString *standardRoot = root.stringByStandardizingPath;
+    NSString *prefix = [standardRoot hasSuffix:@"/"] ? standardRoot
+                                                     : [standardRoot stringByAppendingString:@"/"];
+    NSString *target = [root stringByAppendingPathComponent:rel].stringByStandardizingPath;
+    return [target hasPrefix:prefix];
+}
+
+/// 资源对象的 hash 必须是纯 SHA1（40 位小写 hex）：它同时用于本地路径与下载 URL。
+static BOOL A2GameInstallerIsSHA1Hex(NSString *hash) {
+    if (hash.length != 40) return NO;
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+    return [hash rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound;
+}
 
 static void A2Main(dispatch_block_t block) {
     if ([NSThread isMainThread]) block();
@@ -325,6 +346,10 @@ static void A2Main(dispatch_block_t block) {
         NSString *relPath = artifact[@"path"];
         NSString *url = artifact[@"url"];
         if (!relPath.length || !url.length) continue;
+        if (!A2GameInstallerRelativePathIsSafe(relPath, libRoot)) {
+            [A2Log log:@"[A2-INSTALL] ★拒绝越界库路径★ %@", relPath];
+            continue;
+        }
 
         NSString *dest = [libRoot stringByAppendingPathComponent:relPath];
         if ([NSFileManager.defaultManager fileExistsAtPath:dest]) continue;   // 已有就跳过
@@ -438,7 +463,10 @@ static void A2Main(dispatch_block_t block) {
     for (NSString *key in objects) {
         NSDictionary *obj = objects[key];
         NSString *hash = obj[@"hash"];
-        if (hash.length < 2) continue;
+        if (![hash isKindOfClass:NSString.class] || !A2GameInstallerIsSHA1Hex(hash)) {
+            [A2Log log:@"[A2-INSTALL] ★拒绝非法资源 hash★ %@", hash ?: @"(空)"];
+            continue;
+        }
 
         // 对象按 hash 前两位分目录存
         NSString *sub = [hash substringToIndex:2];

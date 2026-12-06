@@ -124,6 +124,18 @@ void a2_gl_bridge_present_frame(void);
 /// ★[A2-FBO] 取前端渲染器 dylib 导出的 GL 入口（MG 的对象名必须走 MG 自己）★
 /// 仅给 1.16.5 的专用 FBO 上屏用；未加载渲染器 / 入口不存在 ⇒ NULL。
 void *a2_gl_bridge_frontend_symbol(const char *name);
+
+/// ★取当前 EGL 上下文真实 GLES 实现的入口（GL2 语义层专用）★
+/// 顺序：ANGLE eglGetProcAddress → 兼容底句柄 dlsym → 后端本体 dlsym。
+/// ★不要用 `dlsym(RTLD_DEFAULT)` 代替★：KW 后端下 ANGLE 以 RTLD_LOCAL 加载，
+/// flat namespace 可能命中系统 OpenGLES（无当前上下文）⇒ glCreateShader=0 的静默失效。
+/// 调用点：Natives/Renderer/a2_gl2_shim.m 的 `a2gl2_sym`（唯一）。
+void *a2_gl_bridge_gles_symbol(const char *name);
+
+/// 取当前绘制表面的像素尺寸（drawable 像素；未附着/未知 ⇒ 0）。
+/// 调用点：a2_gl2_jni_bind.m 的 glViewport/glScissor 直通 —— 1.12 传进来的是
+/// 窗口点尺寸（874x402），而 drawable 是 2622x1206；不缩放就只画左下角一块。
+void a2_gl_bridge_get_drawable_size(int *widthPixels, int *heightPixels);
 /// ★呈现一次当前 EGL 表面★（把当前上下文里画好的内容 swap 上屏）。
 /// 调用点：Natives/OwnGlfw/a2_own_glfw_bridge.m 的 nSwapBuffers（MC 每帧都会调）。
 /// 真机证据（6d4398c + 1.20.1 + MG）：nSwapBuffers 之前是空实现 ⇒ 游戏帧从未上屏，

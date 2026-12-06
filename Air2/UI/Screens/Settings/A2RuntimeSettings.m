@@ -296,14 +296,16 @@ static NSString *A2MGGLVersionLabel(NSInteger v) {
     if (cur.length == 0) cur = @"Vulkan";
     row.on = [cur.lowercaseString isEqualToString:@"vulkan"];
     __weak A2SettingsRow *weakRow = row;
+    __weak UIViewController *weakHost = host;   // ★不捕获 host 强引用★：row 通常由 host 持有
     row.onToggle = ^(BOOL isOn) {
         [NSUserDefaults.standardUserDefaults setObject:(isOn ? @"Vulkan" : @"DirectGLES")
                                                 forKey:@"A2MGBackend"];
         [NSUserDefaults.standardUserDefaults synchronize];
         A2SettingsRow *r = weakRow;
         r.subtitle = isOn ? @"当前：Vulkan（下次启动生效）" : @"当前：DirectGLES（下次启动生效）";
+        UIViewController *hostVC = weakHost;
         [A2Toast show:(isOn ? @"MG 后端：Vulkan（下次启动生效）" : @"MG 后端：DirectGLES（下次启动生效）")
-                inView:host.view ?: UIApplication.sharedApplication.keyWindow];
+                inView:hostVC.view];
     };
     return row;
 }
@@ -336,7 +338,7 @@ static NSString *A2ShaderpackSubtitle(BOOL isOn) {
     row.symbolName = @"folder.badge.gearshape";
     row.title = @"选择光影包";
     row.accessory = A2SettingsRowAccessoryDisclosure;
-    NSString *cur = [NSUserDefaults.standardUserDefaults stringForKey:@"A2ShaderpackPath"];
+    NSString *cur = [NSUserDefaults.standardUserDefaults stringForKey:A2ShaderpackPathPrefKey];
     row.valueText = cur.length > 0 ? cur.lastPathComponent : @"自动（第一个 zip）";
 
     __weak UIViewController *weakHost = host;
@@ -370,14 +372,14 @@ static NSString *A2ShaderpackSubtitle(BOOL isOn) {
                                                      message:(zips.count
                                                               ? dir
                                                               : @"四层目录里都没有 zip（版本隔离 / 游戏文件夹 / Documents/minecraft / Documents）")];
-        NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:@"A2ShaderpackPath"];
+        NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:A2ShaderpackPathPrefKey];
         for (NSString *f in zips) {
             NSString *full = [dir stringByAppendingPathComponent:f];
             [sheet addOptionWithTitle:f
                              selected:[selected isEqualToString:full]
                           destructive:NO
                               handler:^{
-                [NSUserDefaults.standardUserDefaults setObject:full forKey:@"A2ShaderpackPath"];
+                [NSUserDefaults.standardUserDefaults setObject:full forKey:A2ShaderpackPathPrefKey];
                 [NSUserDefaults.standardUserDefaults synchronize];
                 [A2Log log:@"[A2-SHADERPACK] 选中 %@", f];
                 [A2Toast show:[NSString stringWithFormat:@"光影包：%@（下次启动生效）", f]
@@ -385,7 +387,7 @@ static NSString *A2ShaderpackSubtitle(BOOL isOn) {
             }];
         }
         [sheet addOptionWithTitle:@"清除选择（自动取第一个）" selected:NO destructive:YES handler:^{
-            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"A2ShaderpackPath"];
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:A2ShaderpackPathPrefKey];
             [NSUserDefaults.standardUserDefaults synchronize];
             [A2Log log:@"[A2-SHADERPACK] 已清除选择"];
         }];
@@ -399,14 +401,14 @@ static NSString *A2ShaderpackSubtitle(BOOL isOn) {
     row.symbolName = @"sun.max.fill";
     row.title = @"光影包";
     row.accessory = A2SettingsRowAccessorySwitch;
-    row.on = [NSUserDefaults.standardUserDefaults boolForKey:@"A2ShaderpackEnabled"];   // 缺省 NO
+    row.on = [NSUserDefaults.standardUserDefaults boolForKey:A2ShaderpackEnabledPrefKey];   // 缺省 NO
     row.subtitle = A2ShaderpackSubtitle(row.isOn);
 
     __weak A2SettingsRow *weakRow = row;
     __weak UIViewController *weakHost = host;
     row.onToggle = ^(BOOL isOn) {
         // ★写入点唯一★（读点见上面的注释；键名与其它 A2 偏好一致，落在 NSUserDefaults）
-        [NSUserDefaults.standardUserDefaults setBool:isOn forKey:@"A2ShaderpackEnabled"];
+        [NSUserDefaults.standardUserDefaults setBool:isOn forKey:A2ShaderpackEnabledPrefKey];
         [NSUserDefaults.standardUserDefaults synchronize];
         weakRow.subtitle = A2ShaderpackSubtitle(isOn);
         [A2Log log:@"settings: 光影包 → %@（键 A2ShaderpackEnabled；下次启动生效）",

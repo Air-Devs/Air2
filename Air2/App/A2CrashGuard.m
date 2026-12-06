@@ -23,6 +23,7 @@
 #import "A2CrashGuard.h"
 #import "A2SlidePresentationAnimator.h"   // 全屏 modal 的 iOS 横向推入
 #import "A2Log.h"
+#import "A2LaunchAlertPresenter.h"   // 场景感知的宿主查找（不要再读 UIApplication.keyWindow）
 #import "A2CrashReportViewController.h"
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,9 @@ static void A2HandleException(NSException *exception);
 static char gA2CrashReportPath[1024] = {0};
 /// 最近一次崩溃信号（0 = 没崩）；主线程靠它决定是否弹崩溃页
 static volatile sig_atomic_t gA2CrashSignal = 0;
+/// 主线程轮询 timer 必须由进程持有：dispatch_source_t 是 ARC 对象，
+/// 只放局部变量会在 +install 返回时被释放（崩溃页永远不会弹）。
+static dispatch_source_t gA2CrashPollTimer = nil;
 
 static void A2SignalHandler(int sig) {
     const char *path = a2_log_current_path();
@@ -112,11 +116,16 @@ static void A2SignalHandler(int sig) {
         NSString *p = [docs stringByAppendingPathComponent:@".a2_crash_report.txt"];
         snprintf(gA2CrashReportPath, sizeof(gA2CrashReportPath), "%s", p.UTF8String ?: "");
         // 主线程每 0.4s 看一次标志；一旦置位就把崩溃页弹出来（只弹一次）
-        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                                         dispatch_get_main_queue());
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+        if (gA2CrashPollTimer != nil) {
+            dispatch_source_cancel(gA2CrashPollTimer);
+            gA2CrashPollTimer = nil;
+        }
+        gA2CrashPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                   dispatch_get_main_queue());
+        dispatch_source_set_timer(gA2CrashPollTimer,
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                                   (uint64_t)(0.4 * NSEC_PER_SEC), (uint64_t)(0.05 * NSEC_PER_SEC));
-        dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_set_event_handler(gA2CrashPollTimer, ^{
             if (gA2CrashSignal == 0) return;
             static BOOL shown = NO;
             if (shown) return;
@@ -124,8 +133,7 @@ static void A2SignalHandler(int sig) {
             NSString *path = @(gA2CrashReportPath);
             NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
             if (text.length > 4000) text = [text substringFromIndex:text.length - 4000];
-            UIViewController *top = UIApplication.sharedApplication.keyWindow.rootViewController;
-            while (top.presentedViewController) top = top.presentedViewController;
+            UIViewController *top = [A2LaunchAlertPresenter topViewController];
             // 与「上次启动异常」统一：整页崩溃报告（可滚动 + 导出日志），不用弹窗。
             // ★2026-11-01 默认不弹★（与 A2AppDelegate 同一口径；A2_CRASH_UI=on 才展示）
             const char *cv = getenv("A2_CRASH_UI");
@@ -141,7 +149,7 @@ static void A2SignalHandler(int sig) {
             UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
             [nav a2_presentFromRightFrom:top];   // ★iOS 横向推入★
         });
-        dispatch_resume(timer);
+        dispatch_resume(gA2CrashPollTimer);
     }
 
     // 2. 信号：捕获野指针访问、断言失败等

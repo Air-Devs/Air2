@@ -65,12 +65,16 @@ MBEDTLS_INCLUDE_DIR = "$(SRCROOT)/Libraries/ThirdParty/mbedtls/include"
 NATIVES_INCLUDE_DIRS = [
     "$(SRCROOT)/Natives",
     "$(SRCROOT)/Natives/Context",
+    "$(SRCROOT)/Natives/Controls",
     "$(SRCROOT)/Natives/Support",
     # Natives/Renderer：a2_renderer.h 被 Bridge 的 A2LaunchRunner.m 以裸文件名引用（[RENDER-WIRE]）。
     "$(SRCROOT)/Natives/Renderer",
     # Natives/Input：自研 GLFW 窗口/事件/输入层（[A2-OWNGLFW-NATIVE-1]）。
     # a2_own_glfw_bridge.m 以裸文件名 #include "a2_glfw_window.h"，须能被解析。
     "$(SRCROOT)/Natives/Input",
+    "$(SRCROOT)/Natives/OwnGlfw",
+    # 内建 JIT：A2StikJITProvider.m 以裸文件名 #import "A2StikJITBridge.h"。
+    "$(SRCROOT)/Natives/StikJIT",
     # [A2-INTEGRATION] 第三方 mbedTLS 头（TLS-PSK 隧道后端；<mbedtls/ssl.h> 等）。
     MBEDTLS_INCLUDE_DIR,
 ]
@@ -249,10 +253,27 @@ MBEDTLS_LDFLAGS = [
 
 def target_ldflags():
     """目标的 OTHER_LDFLAGS：
-      ① terracotta 未定义符号放行（既有）；
-      ② [A2-INTEGRATION] 第三方 mbedTLS 静态库（TLS-PSK 隧道后端）。
+      ① ★导出 main★：macOS libjli 二段式启动靠 dlsym(RTLD_DEFAULT,"main")
+         回调宿主 main；不导出则报 "could not find executable"；
+      ② terracotta 未定义符号放行（既有）；
+      ③ [A2-INTEGRATION] 第三方 mbedTLS 静态库（TLS-PSK 隧道后端）。
     """
-    items = ['"-Wl,-U,%s"' % s for s in TERRACOTTA_UNDEFINED_SYMS]
+    # ★2026-12-05 lastlog-65★：`-exported_symbol,_main` 是白名单，会把
+    #   JNI 入口（Java_org_lwjgl_glfw_GLFW_nInit / pojavInit 等）全部压成
+    #   local `t`，Java 侧表现为 UnsatisfiedLinkError: GLFW.nInit()Z。
+    #   改成 -export_dynamic 保留全部默认可见性的 native 入口；main 仍是
+    #   全局符号，JLI 二段式 dlsym(RTLD_DEFAULT,"main") 不受影响。
+    items = ['"-Wl,-export_dynamic"']
+    # 内建 JIT：Swift 桥对象 + StikJIT.framework 弱链接 + Swift 运行时搜索路径。
+    # 桥对象由构建前脚本/手工编译到 <OBJROOT>/stikjit（见 CMakeLists 的同名段落）。
+    items += [
+        '"-F$(SRCROOT)/Natives/StikJIT"',
+        '"-Wl,-weak_framework,StikJIT"',
+        '"-L$(SDKROOT)/usr/lib/swift"',
+        '"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos"',
+        '"$(OBJROOT)/stikjit/A2StikJITBridge.o"',
+    ]
+    items += ['"-Wl,-U,%s"' % s for s in TERRACOTTA_UNDEFINED_SYMS]
     items += ['"%s"' % s for s in MBEDTLS_LDFLAGS]
     return "(\n\t\t\t\t\t" + ",\n\t\t\t\t\t".join(items) + ",\n\t\t\t\t)"
 
@@ -657,6 +678,10 @@ def build():
                 #   入口整段剥掉，产物包里扫不到（「编了也不进包」）。这里关闭
                 #   dead_strip，确保原生层真正随包；待 Bridge 接线后即可恢复默认。
                 "DEAD_CODE_STRIPPING": "NO",
+                # ★ 导出宿主 main★：macOS libjli 二段式启动要 dlsym(RTLD_DEFAULT,"main")。
+                #   Xcode 默认 GCC_SYMBOLS_PRIVATE_EXTERN=YES 会把 main 变成 private extern，
+                #   dlsym 找不到 ⇒ "could not find executable ... error locating main entrypoint"。
+                "GCC_SYMBOLS_PRIVATE_EXTERN": "NO",
                 # ★ 脚本阶段要跑 make/javac 并把 jar 写进 .app ⇒ 必须关掉用户脚本沙箱，
                 #   否则 Xcode 26 默认在沙箱里执行脚本，写 $BUILT_PRODUCTS_DIR 会被拒。
                 "ENABLE_USER_SCRIPT_SANDBOXING": "NO",

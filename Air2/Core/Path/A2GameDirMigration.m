@@ -31,10 +31,17 @@
 static NSString *const kLegacyGameHomeDirName = @".minecraft";
 
 /// 目录是否为空（不存在也算空）。只看第一层，不递归统计。
+/// 读不出来且目录确实存在时按「非空」处理：迁移是破坏性操作，
+/// 不能因为一次权限/IO 失败就把旧目录当成空的删掉。
 static BOOL A2DirIsEmpty(NSString *path) {
+    NSError *error = nil;
     NSArray<NSString *> *contents =
-        [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:nil];
-    return contents.count == 0;
+        [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:&error];
+    if (contents != nil) return contents.count == 0;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return YES;
+    [A2Log log:@"gamedir-migration: 目录读不出来，按非空处理（不删除）path=%@ err=%@",
+                path, error.localizedDescription ?: @"未知原因"];
+    return NO;
 }
 
 @implementation A2GameDirMigration

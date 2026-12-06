@@ -73,3 +73,82 @@
 3. 若 1.7.10 通了：把 KW 定为 ≤1.12 默认，继续 1.12.2 / 1.13.2
 4. 并行：SWFPE G0（10 人时）作为备选/替代；EAGL P0-1 探针
 5. 1.20.1 原生 Metal 属长期项，等真机与 JIT 条件具备再排
+
+---
+
+## 6. 2026-12-05 1.12.2 + 自研 GL2（lastlog-68/69）
+
+- **lastlog-68**：SIGBUS 在 A2 自己的 swap 诊断 `glReadPixels`（ANGLE `FramebufferMtl::getImplementationColorReadFormat`）。
+  修复：三段像素采样全部只在 `A2_PX_PROBE=1` 时执行；默认一次 `glReadPixels` 都不读。
+- **lastlog-69**：无 JVM fatal / 无信号崩溃；游戏在 12:18:02 到首帧后的第二次 swap，随后
+  `[A2-GLFW] 焦点变化 focused=0` 进后台（日志正常结束，不是 SIGBUS）。
+  但同一段日志暴露真正问题：`[A2-GL2] 绘制入口 调用=600 顶点不足=0 后端未就绪=599`
+  ⇒ GL2 语义层一次都没画出去。
+- **根因**：`a2gl2_sym` 用 `dlsym(RTLD_DEFAULT)`；KW 后端下 ANGLE 自 RTLD_LOCAL 起不再进 flat
+  namespace ⇒ 命中系统 OpenGLES（无当前上下文）⇒ `glCreateShader` 返回 0 ⇒ 着色器/程序建不起来，
+  且首版 `a2gl2_ready` 一次失败就永久置 broken（静默）。
+- **修复**：`a2_gl_bridge_gles_symbol()`（ANGLE eglGetProcAddress → GLESv2 句柄 → 后端本体）
+  作为唯一解析口；`a2gl2_sym` 改走它；`a2gl2_ready` 允许重试 8 次并单独打
+  `★着色器对象创建失败★` 判据。
+- **同时补齐 GLES 纹理/状态**：lastlog-69 里 JNI 纹理接缝只走 metallum（`gM.device=nil` ⇒
+  `纹理创建失败 854x480`），而绘制走 GLES，两条链不互通。现在 `A2_GL2_BACKEND!=metallum` 时
+  `glGenTextures/glBindTexture/nglTexImage2D/nglTexSubImage2D/nglDeleteTextures` 直通 ANGLE；
+  `GL_BGRA + GL_UNSIGNED_INT_8_8_8_8_REV` 在 CPU 侧改写为 RGBA8。
+- **同时补齐 ES2 状态直通**：`glClear/glClearColor/glClearDepth/glViewport/glScissor/glBlendFunc/
+  glDepthFunc/glDepthMask/glDepthRange/glCullFace/glFrontFace/glColorMask/glPolygonOffset/
+  glPixelStorei/glLineWidth/glStencil*/glFinish/glFlush` 直通 ANGLE（metallum 模式保持原 no-op）。
+- 产物：`Air2-gles2pass-corretto8-java8-java25.ipa`（149.46MB，md5 `d5f9668e73e4cbdb5503ba36161ab64e`）。
+
+### 6.1 lastlog-70 验证（同日晚）
+
+- 新判据全部出现：
+  - `[A2-GL2] GLES3 入口解析=真上下文（eglGetProcAddress/GLESv2 句柄…）`
+  - `[A2-GL2] GLES3 资源就绪：program=3 vao=1 vbo=1`
+  - `[A2-GL2] ES2 直通入口=26/26`
+  - `[A2-GL2] 绘制 #1/#2/#3：mode=0x7 顶点=4 纹理=开`
+- 没有 `后端未就绪=599`，没有 SIGBUS / hs_err / 信号崩溃。
+- 但这次只跑到 3 次绘制（启动画面），12:32:35 就 `focused=0` 进后台；同一时刻
+  `Created: 1024x512 textures-atlas` 还没出现（lastlog-69 是启动后 ~20s 才出现）。
+  ⇒ 仍是 1.12 资源加载慢，不是新的崩溃；用户/测试者需要等 30~40s 过完加载。
+- 追加修复：1.12 及以下 JVM 增加 `-Duser.dir=<gameDir>`（修 `logs/latest.log` 相对路径；
+  期望缩短 `File.getCanonicalPath → canonicalize0` 的启动期开销）。判据行 `[A2-LEGACY] JVM user.dir=…`。
+- 产物：`Air2-gles2pass-userdir-corretto8-java8-java25.ipa`（149.46MB，md5 `d816ca01a234318a3fd0170362443b58`）。
+
+### 6.2 lastlog-71：白屏 + 左下角小块 ⇒ viewport 只用了窗口点尺寸
+
+- `user.dir` 已生效：`[A2-LEGACY] JVM user.dir=…/versions/1.12.2`；canonicalize 仍在，但图集
+  12:41:52 创建，12:41:59 已 600 次绘制（`后端未就绪=0`），说明 GL2 绘制链路完全打通。
+- 画面症状：整屏白（游戏 splash 的 clear 色），左下角一小块非白；之后白屏消失→黑屏。
+- 根因：1.12 的 `glViewport/glScissor` 传的是**窗口点尺寸**（874x402），而 drawable 是
+  **2622x1206**（scale=3）。不缩放 ⇒ 整个场景只画在屏幕左下角 874x402 区域，其余是 clear 色。
+- 修复：`a2_gl_bridge_get_drawable_size()` + `glViewport` 直通里的整数倍 Retina 缩放
+  （只对 `(0,0,w,h)` 且宽高比一致、drawable 恰为整数倍时生效）；`glScissor` 用同一 scale。
+  判据行 `[A2-GL2] glViewport 请求=(…) drawable=… ⇒ 采纳=(…)`。
+- 产物：`Air2-vpscale-corretto8-java8-java25.ipa`（149.46MB，md5 `6f0836a7b98c13ed2d2a991eff502140`）。
+
+### 6.3 lastlog-72：splash 白屏正常，splash 后主循环卡在 Snooper 内存统计
+
+- viewport 修复后：白色 splash 铺满全屏（截图里的黑块是 A2 控件面板，不是游戏视口），
+  600 次绘制 `后端未就绪=0`，第二次 swap 正常。
+- 之后主循环不再 swap；`A2-StallWatchdog` 连续 9 次都停在：
+  `Runtime.totalMemory/freeMemory ← ul.b(SourceFile:106/108) ← bib.az(SourceFile:1087)`。
+  `ul` = 1.12.2 的 `Snooper`，`b()` = `addMemoryStats`。不刷屏、不崩溃，但主菜单黑屏。
+- 处理：`patchios_agent.jar` 新增 1.12.2 专用规则 N —— 把 `ul.b*` 置空（Snooper 只是遥测）。
+  判据行 `[A2IOS-AGENT] 1.12.2 Snooper.b* 已置空（避开 Runtime.*Memory 卡死）`。
+- 产物：`Air2-snooperfix-corretto8-java8-java25.ipa`（149.45MB，md5 `64fb4ddf672ee33ebc1f90194b429600`）。
+
+### 6.4 2026-12-05 选型：1.12.2 先走 gl4es_114（不继续 KW+shim）
+
+- 外部证据：Zalith 渲染器页「Minecraft 1.21.4 and older → Try first GL4ES」；NG-GL4ES README 说明
+  Krypton Wrapper 本身就是 gl4es / gl4es-114-extra 的 fork；Pojav release 也把 NG-GL4ES 作为
+  GL4ES backend 接入。老 Air `auto → libgl4es_114.dylib`，KW 是可选支路且工作树后来整支删除。
+- lastlog-73 的 GL4ES A/B：gl4es 初始化成功（v1.1.5 / GLES 2.0 / Target OpenGL 2.1），
+  但 `glLoadIdentity` 仍崩在 ANGLE `gl::GLES1State::loadMatrix`。原因不是 gl4es，而是 bridge
+  把 ANGLE libGLESv2 以 RTLD_GLOBAL 加载，gl4es 以 RTLD_LOCAL 加载 ⇒ gl* 被 ANGLE 抢走。
+- 修复（本包）：gl4es_114 专用符号所有权：
+  - ANGLE libEGL：RTLD_GLOBAL（gl4es 要 eglGetProcAddress）
+  - ANGLE libGLESv2：RTLD_LOCAL（不让 GLES1 进 flat namespace）
+  - libgl4es_114.dylib：RTLD_GLOBAL（LWJGL 的 gl* 命中 gl4es）
+  - 其它后端（KW/MG）旗标保持原样。
+- 同时把 Snooper 补丁的 gate 从 `A2_GL2_ON` 拆开：只认 `a2.mc.version=1.12.2`，GL2 关也生效。
+- 产物：`Air2-gl4es-rtld-corretto8-java8-java25.ipa`（149.45MB，md5 `8d9280effcd8feec58fdb70a6d1bd5b9`）。

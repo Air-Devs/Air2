@@ -238,10 +238,13 @@ static const NSTimeInterval kPollInterval = 0.5;
 /// ZL2 是 8 个底层状态 → 4 个 UI 状态，这里保持一致。
 - (void)startPolling {
     [self stopPolling];
+    // NSTimer 会强持有 block；block 再强持有 self 就形成「self → timer → self」循环，
+    // 控制器退出后 timer 永远不 invalidate。weak 捕获即可。
+    __weak typeof(self) weakSelf = self;
     _pollTimer = [NSTimer scheduledTimerWithTimeInterval:kPollInterval
                                                  repeats:YES
                                                    block:^(NSTimer *timer) {
-        [self pollOnce];
+        [weakSelf pollOnce];
     }];
 }
 

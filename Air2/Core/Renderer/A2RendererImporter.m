@@ -45,6 +45,13 @@ static NSString *const A2RendererTrashDirName = @".trash";
 
 static NSString *const A2RendererImportErrorDomain = @"A2RendererImporter";
 
+/// 导入包是用户提供的 zip：先按中央目录预检，避免「声明很小、解压爆炸」的包
+/// 在写出任何文件前就把进程内存打满（与插件安装器同一套口径）。
+static const NSUInteger kA2RendererMaxZipEntries = 6000;
+static const unsigned long long kA2RendererMaxEntryBytes = 128ull * 1024ull * 1024ull;
+static const unsigned long long kA2RendererMaxTotalBytes = 512ull * 1024ull * 1024ull;
+static const unsigned long long kA2RendererMaxCompressionRatio = 100ull;
+
 typedef NS_ENUM(NSInteger, A2RendererImportErrorCode) {
     A2RendererImportErrorUnreadable = 1,          ///< 文件读不到
     A2RendererImportErrorBadZip,                  ///< 不是 zip / 解压失败
@@ -574,6 +581,53 @@ static NSError *A2ImportError(A2RendererImportErrorCode code, NSString *format, 
         if (error) *error = A2ImportError(A2RendererImportErrorBadZip, @"不是有效的 zip 文件");
         return NO;
     }
+    if (zip.hasUnsupportedFeatures || zip.hasDuplicateEntryNames) {
+        if (error) {
+            *error = A2ImportError(A2RendererImportErrorBadZip,
+                                   @"zip 用了不支持的特性（zip64 / 加密 / 非 UTF-8 文件名 / 重名条目）");
+        }
+        return NO;
+    }
+
+    // 解压前预检：条目数 / 单文件 / 总量 / 压缩比 / 符号链接。
+    // 这里不信任中央目录以外的任何东西；真正写出时仍由 A2ZipReader 按实际产出刹车。
+    NSUInteger declaredFiles = 0;
+    unsigned long long declaredTotal = 0;
+    for (A2ZipEntryInfo *info in zip.entryInfos) {
+        if (info.isDirectory) continue;
+        if (info.isSymbolicLink) {
+            if (error) {
+                *error = A2ImportError(A2RendererImportErrorUnsafeEntry,
+                                       @"包里含符号链接条目：%@", info.name);
+            }
+            return NO;
+        }
+        declaredFiles++;
+        if (declaredFiles > kA2RendererMaxZipEntries) {
+            if (error) *error = A2ImportError(A2RendererImportErrorBadZip, @"zip 条目数超过上限");
+            return NO;
+        }
+        if (info.uncompressedSize > kA2RendererMaxEntryBytes) {
+            if (error) {
+                *error = A2ImportError(A2RendererImportErrorBadZip,
+                                       @"条目「%@」解压后超过单文件上限", info.name);
+            }
+            return NO;
+        }
+        if (info.compressionMethod == 8 && info.compressedSize > 0 &&
+            info.uncompressedSize > info.compressedSize * kA2RendererMaxCompressionRatio) {
+            if (error) {
+                *error = A2ImportError(A2RendererImportErrorBadZip,
+                                       @"条目「%@」压缩比异常（压缩炸弹形态）", info.name);
+            }
+            return NO;
+        }
+        declaredTotal += info.uncompressedSize;
+        if (declaredTotal > kA2RendererMaxTotalBytes) {
+            if (error) *error = A2ImportError(A2RendererImportErrorBadZip, @"解压后总量超过上限");
+            return NO;
+        }
+    }
 
     NSUInteger extracted = 0;
     for (NSString *entry in zip.entryNames) {
@@ -592,10 +646,32 @@ static NSError *A2ImportError(A2RendererImportErrorCode code, NSString *format, 
         }
 
         NSString *dest = [destDir stringByAppendingPathComponent:entry];
-        if (![zip extractEntry:entry toPath:dest]) {
+        // ★按实际产出刹车★：中央目录声明的 uncompressedSize 可能撒谎；
+        // `dataForEntry:maxBytes:` 会在解压过程中按真实字节数截断（A2ZipReader 的契约）。
+        NSData *entryData = [zip dataForEntry:entry maxBytes:kA2RendererMaxEntryBytes];
+        if (entryData == nil) {
             if (error) {
                 *error = A2ImportError(A2RendererImportErrorBadZip,
-                                       @"zip 条目解压失败：%@", entry);
+                                       @"zip 条目解压失败或超过单文件上限：%@", entry);
+            }
+            return NO;
+        }
+        if (![[NSFileManager defaultManager] createDirectoryAtPath:dest.stringByDeletingLastPathComponent
+                                       withIntermediateDirectories:YES
+                                                        attributes:nil
+                                                             error:NULL]) {
+            if (error) {
+                *error = A2ImportError(A2RendererImportErrorInstallFailed,
+                                       @"建不出解压目录：%@", entry);
+            }
+            return NO;
+        }
+        NSError *writeError = nil;
+        if (![entryData writeToFile:dest options:NSDataWritingAtomic error:&writeError]) {
+            if (error) {
+                *error = A2ImportError(A2RendererImportErrorBadZip,
+                                       @"zip 条目写盘失败：%@（%@）", entry,
+                                       writeError.localizedDescription ?: @"未知原因");
             }
             return NO;
         }

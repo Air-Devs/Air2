@@ -47,6 +47,7 @@
 #import "a2_gl2_shim.h"
 #import "a2_gl2_jni_probe.h"
 #import "a2_gl2_jni_bind.h"
+#import "a2_gl_bridge.h"   // ★2026-12-05 lastlog-69★ 真实 GLES 入口解析（纹理/清屏/状态）
 
 // ============================================================================
 //  ① ABI 形状（本层实现 / 原实现共用一套函数指针形状）
@@ -749,10 +750,139 @@ extern void a2gl2_metallum_texture_image(unsigned name, int level, int w, int h,
                                          int format, int type, const void *pixels,
                                          int xoff, int yoff);
 
+// ----------------------------------------------------------------------------
+//  ★2026-12-05 lastlog-69★ GLES 后端（默认）的真实 ES2 入口
+// ----------------------------------------------------------------------------
+//  背景：`liblwjgl_opengl.dylib` 只通过 `dlsym(RTLD_DEFAULT)` 找 gl*（otool -L 里
+//  没有 OpenGLES/ANGLE 依赖）。KW 后端下 ANGLE 以 RTLD_LOCAL 加载 ⇒ flat 里只剩
+//  系统 OpenGLES（没有当前上下文）。所以纹理/清屏/混合/深度这些 ES2 入口不能交给
+//  LWJGL 原实现，必须由本层直接调到「当前 EGL 上下文」的 GLES（a2_gl_bridge_gles_symbol）。
+//
+//  范围：只补「1.12 主菜单/世界绘制必备」的 ES2 状态与纹理；固定管线仍由 a2_gl2_shim 承担。
+//  关掉本段：A2_GL2_BACKEND=metallum（走 Metal 接缝）或 A2_GL2_STUB=0（二分用）。
+// ----------------------------------------------------------------------------
+typedef struct {
+    void (*clear)(unsigned);
+    void (*clearColor)(float, float, float, float);
+    void (*clearDepthf)(float);
+    void (*viewport)(int, int, int, int);
+    void (*scissor)(int, int, int, int);
+    void (*blendFunc)(unsigned, unsigned);
+    void (*depthFunc)(unsigned);
+    void (*depthMask)(unsigned char);
+    void (*depthRangef)(float, float);
+    void (*cullFace)(unsigned);
+    void (*frontFace)(unsigned);
+    void (*colorMask)(unsigned char, unsigned char, unsigned char, unsigned char);
+    void (*polygonOffset)(float, float);
+    void (*pixelStorei)(unsigned, int);
+    void (*lineWidth)(float);
+    void (*stencilFunc)(unsigned, int, unsigned);
+    void (*stencilMask)(unsigned);
+    void (*stencilOp)(unsigned, unsigned, unsigned);
+    void (*genTextures)(int, unsigned *);
+    void (*deleteTextures)(int, const unsigned *);
+    void (*bindTexture)(unsigned, unsigned);
+    void (*texImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    void (*texSubImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+    void (*activeTexture)(unsigned);
+    void (*finish)(void);
+    void (*flush)(void);
+} A2GL2ES2;
+
+static A2GL2ES2 gA2GL2ES2;
+static int      gA2GL2ES2Tried = 0;
+
+static A2GL2ES2 *a2gl2_es2(void) {
+    if (gA2GL2ES2Tried) return &gA2GL2ES2;
+    gA2GL2ES2Tried = 1;
+    gA2GL2ES2.clear           = a2_gl_bridge_gles_symbol("glClear");
+    gA2GL2ES2.clearColor      = a2_gl_bridge_gles_symbol("glClearColor");
+    gA2GL2ES2.clearDepthf     = a2_gl_bridge_gles_symbol("glClearDepthf");
+    gA2GL2ES2.viewport        = a2_gl_bridge_gles_symbol("glViewport");
+    gA2GL2ES2.scissor         = a2_gl_bridge_gles_symbol("glScissor");
+    gA2GL2ES2.blendFunc       = a2_gl_bridge_gles_symbol("glBlendFunc");
+    gA2GL2ES2.depthFunc       = a2_gl_bridge_gles_symbol("glDepthFunc");
+    gA2GL2ES2.depthMask       = a2_gl_bridge_gles_symbol("glDepthMask");
+    gA2GL2ES2.depthRangef     = a2_gl_bridge_gles_symbol("glDepthRangef");
+    gA2GL2ES2.cullFace        = a2_gl_bridge_gles_symbol("glCullFace");
+    gA2GL2ES2.frontFace       = a2_gl_bridge_gles_symbol("glFrontFace");
+    gA2GL2ES2.colorMask       = a2_gl_bridge_gles_symbol("glColorMask");
+    gA2GL2ES2.polygonOffset   = a2_gl_bridge_gles_symbol("glPolygonOffset");
+    gA2GL2ES2.pixelStorei     = a2_gl_bridge_gles_symbol("glPixelStorei");
+    gA2GL2ES2.lineWidth       = a2_gl_bridge_gles_symbol("glLineWidth");
+    gA2GL2ES2.stencilFunc     = a2_gl_bridge_gles_symbol("glStencilFunc");
+    gA2GL2ES2.stencilMask     = a2_gl_bridge_gles_symbol("glStencilMask");
+    gA2GL2ES2.stencilOp       = a2_gl_bridge_gles_symbol("glStencilOp");
+    gA2GL2ES2.genTextures     = a2_gl_bridge_gles_symbol("glGenTextures");
+    gA2GL2ES2.deleteTextures  = a2_gl_bridge_gles_symbol("glDeleteTextures");
+    gA2GL2ES2.bindTexture     = a2_gl_bridge_gles_symbol("glBindTexture");
+    gA2GL2ES2.texImage2D      = a2_gl_bridge_gles_symbol("glTexImage2D");
+    gA2GL2ES2.texSubImage2D   = a2_gl_bridge_gles_symbol("glTexSubImage2D");
+    gA2GL2ES2.activeTexture   = a2_gl_bridge_gles_symbol("glActiveTexture");
+    gA2GL2ES2.finish          = a2_gl_bridge_gles_symbol("glFinish");
+    gA2GL2ES2.flush           = a2_gl_bridge_gles_symbol("glFlush");
+
+    int got = 0;
+    for (int i = 0; i < (int)(sizeof(A2GL2ES2) / sizeof(void *)); i++) {
+        if (((void **)&gA2GL2ES2)[i] != NULL) got++;
+    }
+    a2_log_criterion(@"[A2-GL2] ES2 直通入口=%d/%d（当前 EGL 上下文的 GLES；lastlog-69 的 599/600 未就绪根因）",
+                     got, (int)(sizeof(A2GL2ES2) / sizeof(void *)));
+    return &gA2GL2ES2;
+}
+
+/// 本层是否该走 ANGLE GLES 纹理：默认走；A2_GL2_BACKEND=metallum 时交给 Metal 接缝。
+static int a2gl2_tex_use_gles(void) {
+    return !a2_gl2_shim_backend_is_metallum();
+}
+
+/// MC 1.12 的纹理上载是桌面格式：GL_BGRA + GL_UNSIGNED_INT_8_8_8_8_REV(0x8367)。
+/// GLES3/ANGLE 只保证 RGBA + UNSIGNED_BYTE；这里在 CPU 侧改写成 RGBA8（仍是同一批像素）。
+static const void *a2gl2_tex_convert(const void *pixels, int w, int h,
+                                     int *format, int *type, void **outFree) {
+    *outFree = NULL;
+    const int rev = (*type == 0x8367);           // GL_UNSIGNED_INT_8_8_8_8_REV
+    const int bgra = (*format == 0x80E1);        // GL_BGRA
+    if (!rev && !bgra) return pixels;            // 已是 GLES 能吃的 RGBA/UNSIGNED_BYTE
+    if (*type != 0x1401 && !rev) return pixels;  // 其它类型暂不转换
+
+    // ★2026-12-05 lastlog-133★ 即使 pixels == NULL（glTexImage2D 只分配存储），
+    //   GLES3 也不接受 GL_BGRA / GL_UNSIGNED_INT_8_8_8_8_REV：这条调用会以
+    //   GL_INVALID_ENUM / GL_INVALID_OPERATION 失败，纹理根本没有存储，
+    //   后面的 glTexSubImage2D（已转 RGBA）全部落空 ⇒ 画面全白。
+    //   所以格式/类型必须在「是否有像素」判断之前先转成 GLES3 的组合。
+    if (bgra) *format = 0x1908;   // GL_RGBA
+    if (rev)  *type   = 0x1401;   // GL_UNSIGNED_BYTE
+
+    if (pixels == NULL || w <= 0 || h <= 0) return pixels;
+
+    const size_t n = (size_t)w * (size_t)h;
+    unsigned char *tmp = (unsigned char *)malloc(n * 4);
+    if (tmp == NULL) return pixels;
+    const unsigned char *src = (const unsigned char *)pixels;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char b0 = src[i * 4 + 0];
+        const unsigned char b1 = src[i * 4 + 1];
+        const unsigned char b2 = src[i * 4 + 2];
+        const unsigned char b3 = src[i * 4 + 3];
+        if (bgra) { tmp[i * 4 + 0] = b2; tmp[i * 4 + 1] = b1; tmp[i * 4 + 2] = b0; }
+        else      { tmp[i * 4 + 0] = b0; tmp[i * 4 + 1] = b1; tmp[i * 4 + 2] = b2; }
+        tmp[i * 4 + 3] = b3;
+    }
+    *outFree = tmp;
+    return tmp;
+}
+
 static void JNICALL a2gl2_stub_nglGenTextures(JNIEnv *env, jclass cls, jint n, jlong ptr) {
     (void)env; (void)cls;
     if (ptr == 0) return;
-    a2gl2_metallum_texture_gen((int)n, (int *)(intptr_t)ptr);
+    int *out = (int *)(intptr_t)ptr;
+    if (a2gl2_tex_use_gles()) {
+        A2GL2ES2 *e = a2gl2_es2();
+        if (e->genTextures != NULL) { e->genTextures((int)n, (unsigned *)out); return; }
+    }
+    a2gl2_metallum_texture_gen((int)n, out);
     static int logged = 0;
     if (logged++ < 3) a2_log_f(@"[A2-GL2] 纹理名已分配：n=%d", (int)n);
 }
@@ -760,13 +890,26 @@ static void JNICALL a2gl2_stub_nglGenTextures(JNIEnv *env, jclass cls, jint n, j
 static void JNICALL a2gl2_stub_nglDeleteTextures(JNIEnv *env, jclass cls, jint n, jlong ptr) {
     (void)env; (void)cls;
     if (ptr == 0) return;
-    const int *ids = (const int *)(intptr_t)ptr;
-    for (jint i = 0; i < n; i++) a2gl2_metallum_texture_delete((unsigned)ids[i]);
+    const unsigned *ids = (const unsigned *)(intptr_t)ptr;
+    if (a2gl2_tex_use_gles()) {
+        A2GL2ES2 *e = a2gl2_es2();
+        if (e->deleteTextures != NULL) { e->deleteTextures((int)n, ids); return; }
+    }
+    for (jint i = 0; i < n; i++) a2gl2_metallum_texture_delete(ids[i]);
 }
 
 static void JNICALL a2gl2_stub_glBindTexture(JNIEnv *env, jclass cls, jint target, jint texture) {
-    (void)env; (void)cls; (void)target;
+    (void)env; (void)cls;
     gA2GL2BoundTex = (unsigned)texture;
+    static int bindLog = 0;
+    if (bindLog < 8) {
+        bindLog++;
+        a2_log_f(@"[A2-GL2] glBindTexture target=0x%x texture=%d", (unsigned)target, (int)texture);
+    }
+    if (a2gl2_tex_use_gles()) {
+        A2GL2ES2 *e = a2gl2_es2();
+        if (e->bindTexture != NULL) { e->bindTexture((unsigned)target, (unsigned)texture); return; }
+    }
     a2gl2_metallum_texture_bind((unsigned)texture);
 }
 
@@ -966,12 +1109,35 @@ static void JNICALL a2gl2_stub_nglGetTexLevelParameteriv(JNIEnv *env, jclass cls
 static void JNICALL a2gl2_stub_nglTexImage2D(JNIEnv *env, jclass cls,
         jint target, jint level, jint internalFormat, jint width, jint height, jint border,
         jint format, jint type, jlong pixels) {
-    (void)env; (void)cls; (void)internalFormat; (void)border;
+    (void)env; (void)cls;
     // ★代理纹理探测★ 只记账、不真的建纹理（MC 用它问「这么大能不能分配」）
     if ((int)target == 32868) {
         gA2GL2ProxyW = (int)width;
         gA2GL2ProxyH = (int)height;
         return;
+    }
+    if (a2gl2_tex_use_gles()) {
+        A2GL2ES2 *e = a2gl2_es2();
+        if (e->texImage2D != NULL) {
+            int f = (int)format, t = (int)type;
+            void *freePx = NULL;
+            const void *src = a2gl2_tex_convert((const void *)(intptr_t)pixels,
+                                                (int)width, (int)height, &f, &t, &freePx);
+            static int texLog = 0;
+            if (texLog < 8) {
+                texLog++;
+                a2_log_f(@"[A2-GL2] TexImage2D target=0x%x level=%d internal=0x%x %dx%d "
+                         @"format=0x%x->0x%x type=0x%x->0x%x pixels=%s",
+                         (unsigned)target, (int)level, (unsigned)internalFormat,
+                         (int)width, (int)height, (unsigned)format, (unsigned)f,
+                         (unsigned)type, (unsigned)t, (pixels != 0) ? "有" : "空");
+            }
+            e->texImage2D((unsigned)target, (int)level, (int)internalFormat,
+                          (int)width, (int)height, (int)border,
+                          (unsigned)f, (unsigned)t, src);
+            free(freePx);
+            return;
+        }
     }
     a2gl2_metallum_texture_image((unsigned)gA2GL2BoundTex, (int)level, (int)width, (int)height,
                                  (int)format, (int)type, (const void *)(intptr_t)pixels, 0, 0);
@@ -980,7 +1146,29 @@ static void JNICALL a2gl2_stub_nglTexImage2D(JNIEnv *env, jclass cls,
 static void JNICALL a2gl2_stub_nglTexSubImage2D(JNIEnv *env, jclass cls,
         jint target, jint level, jint xoffset, jint yoffset, jint width, jint height,
         jint format, jint type, jlong pixels) {
-    (void)env; (void)cls; (void)target;
+    (void)env; (void)cls;
+    if (a2gl2_tex_use_gles()) {
+        A2GL2ES2 *e = a2gl2_es2();
+        if (e->texSubImage2D != NULL) {
+            int f = (int)format, t = (int)type;
+            void *freePx = NULL;
+            const void *src = a2gl2_tex_convert((const void *)(intptr_t)pixels,
+                                                (int)width, (int)height, &f, &t, &freePx);
+            static int subLog = 0;
+            if (subLog < 8) {
+                subLog++;
+                a2_log_f(@"[A2-GL2] TexSubImage2D target=0x%x level=%d %dx%d @%d,%d "
+                         @"format=0x%x->0x%x type=0x%x->0x%x pixels=%s",
+                         (unsigned)target, (int)level, (int)width, (int)height,
+                         (int)xoffset, (int)yoffset, (unsigned)format, (unsigned)f,
+                         (unsigned)type, (unsigned)t, (pixels != 0) ? "有" : "空");
+            }
+            e->texSubImage2D((unsigned)target, (int)level, (int)xoffset, (int)yoffset,
+                             (int)width, (int)height, (unsigned)f, (unsigned)t, src);
+            free(freePx);
+            return;
+        }
+    }
     a2gl2_metallum_texture_image((unsigned)gA2GL2BoundTex, (int)level, (int)width, (int)height,
                                  (int)format, (int)type, (const void *)(intptr_t)pixels,
                                  (int)xoffset, (int)yoffset);
@@ -1013,6 +1201,128 @@ static void JNICALL a2gl2_stub_nglGetIntegerv(JNIEnv *env, jclass cls, jint pnam
     }
 }
 
+// ----------------------------------------------------------------------------
+//  ★ES2 状态直通（lastlog-69：GL2 层只接管固定管线，ES2 状态不能再被 no-op 吃掉）★
+//  这些都是 ANGLE 当前上下文里真实生效的调用；metallum 模式保持 no-op（Metal 接缝未接）。
+// ----------------------------------------------------------------------------
+#define A2GL2_ES2_CALL(field, ...) do { \
+    if (!a2gl2_tex_use_gles()) return; \
+    A2GL2ES2 *e = a2gl2_es2(); \
+    if (e->field != NULL) e->field(__VA_ARGS__); \
+} while (0)
+
+static void JNICALL a2gl2_es2_glClear(JNIEnv *env, jclass cls, jint mask) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(clear, (unsigned)mask);
+}
+static void JNICALL a2gl2_es2_glClearColor(JNIEnv *env, jclass cls, jfloat r, jfloat g, jfloat b, jfloat a) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(clearColor, r, g, b, a);
+}
+// ★2026-12-05 lastlog-133★ 原来 glActiveTexture 落在通用空实现（a2gx_I_V），
+//   MC 在 atlas 与 lightmap 之间切换的纹理单元全部被折叠到 unit 0；这里把它
+//   真正转发到当前 EGL 上下文的 GLES，至少保证 atlas 留在 unit 0。
+static void JNICALL a2gl2_es2_glActiveTexture(JNIEnv *env, jclass cls, jint unit) {
+    (void)env; (void)cls;
+    static int atLog = 0;
+    if (atLog < 8) {
+        atLog++;
+        a2_log_f(@"[A2-GL2] glActiveTexture unit=%d", (int)unit);
+    }
+    A2GL2_ES2_CALL(activeTexture, (unsigned)unit);
+}
+static void JNICALL a2gl2_es2_glClearDepth(JNIEnv *env, jclass cls, jdouble depth) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(clearDepthf, (float)depth);
+}
+// ★2026-12-05 lastlog-71★ 1.12 的 viewport/scissor 传的是「窗口点尺寸」（874x402），
+//   而 drawable 是 2622x1206（scale=3）。不乘回 3 倍 ⇒ 整个游戏只画在屏幕左下角
+//   874x402 的小块里，其余是 glClear 的白/黑色。这里只做「整数倍且宽高比一致」的缩放，
+//   FBO/非 drawable 的自定义 viewport 不碰。
+static int gA2GL2ViewportScale = 1;
+
+static void JNICALL a2gl2_es2_glViewport(JNIEnv *env, jclass cls, jint x, jint y, jint w, jint h) {
+    (void)env; (void)cls;
+    int dw = 0, dh = 0;
+    a2_gl_bridge_get_drawable_size(&dw, &dh);
+    int scale = 1, ox = x, oy = y, ow = w, oh = h;
+    if (dw > 0 && dh > 0 && w > 0 && h > 0 && x == 0 && y == 0) {
+        int sx = dw / w, sy = dh / h;
+        if (sx > 1 && sx == sy && abs(dw - w * sx) <= 8 && abs(dh - h * sy) <= 8) {
+            scale = sx;
+            ox = 0; oy = 0; ow = w * sx; oh = h * sy;
+        }
+    }
+    gA2GL2ViewportScale = scale;
+    static int vpLog = 0;
+    if (vpLog < 8) {
+        vpLog++;
+        a2_log_f(@"[A2-GL2] glViewport 请求=(%d,%d,%d,%d) drawable=%dx%d ⇒ 采纳=(%d,%d,%d,%d)",
+                 (int)x, (int)y, (int)w, (int)h, dw, dh, ox, oy, ow, oh);
+    }
+    A2GL2_ES2_CALL(viewport, ox, oy, ow, oh);
+}
+
+static void JNICALL a2gl2_es2_glScissor(JNIEnv *env, jclass cls, jint x, jint y, jint w, jint h) {
+    (void)env; (void)cls;
+    int sx = x, sy = y, sw = w, sh = h;
+    const int scale = gA2GL2ViewportScale;
+    if (scale > 1) { sx *= scale; sy *= scale; sw *= scale; sh *= scale; }
+    static int scLog = 0;
+    if (scLog < 8) {
+        scLog++;
+        a2_log_f(@"[A2-GL2] glScissor 请求=(%d,%d,%d,%d) scale=%d ⇒ 采纳=(%d,%d,%d,%d)",
+                 (int)x, (int)y, (int)w, (int)h, scale, sx, sy, sw, sh);
+    }
+    A2GL2_ES2_CALL(scissor, sx, sy, sw, sh);
+}
+static void JNICALL a2gl2_es2_glBlendFunc(JNIEnv *env, jclass cls, jint sfactor, jint dfactor) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(blendFunc, (unsigned)sfactor, (unsigned)dfactor);
+}
+static void JNICALL a2gl2_es2_glDepthFunc(JNIEnv *env, jclass cls, jint func) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(depthFunc, (unsigned)func);
+}
+static void JNICALL a2gl2_es2_glDepthMask(JNIEnv *env, jclass cls, jboolean flag) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(depthMask, flag ? 1 : 0);
+}
+static void JNICALL a2gl2_es2_glDepthRange(JNIEnv *env, jclass cls, jdouble n, jdouble f) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(depthRangef, (float)n, (float)f);
+}
+static void JNICALL a2gl2_es2_glCullFace(JNIEnv *env, jclass cls, jint mode) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(cullFace, (unsigned)mode);
+}
+static void JNICALL a2gl2_es2_glFrontFace(JNIEnv *env, jclass cls, jint mode) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(frontFace, (unsigned)mode);
+}
+static void JNICALL a2gl2_es2_glColorMask(JNIEnv *env, jclass cls, jboolean r, jboolean g, jboolean b, jboolean a) {
+    (void)env; (void)cls;
+    A2GL2_ES2_CALL(colorMask, r ? 1 : 0, g ? 1 : 0, b ? 1 : 0, a ? 1 : 0);
+}
+static void JNICALL a2gl2_es2_glPolygonOffset(JNIEnv *env, jclass cls, jfloat factor, jfloat units) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(polygonOffset, factor, units);
+}
+static void JNICALL a2gl2_es2_glPixelStorei(JNIEnv *env, jclass cls, jint pname, jint param) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(pixelStorei, (unsigned)pname, param);
+}
+static void JNICALL a2gl2_es2_glLineWidth(JNIEnv *env, jclass cls, jfloat width) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(lineWidth, width);
+}
+static void JNICALL a2gl2_es2_glStencilFunc(JNIEnv *env, jclass cls, jint func, jint ref, jint mask) {
+    (void)env; (void)cls;
+    A2GL2_ES2_CALL(stencilFunc, (unsigned)func, ref, (unsigned)mask);
+}
+static void JNICALL a2gl2_es2_glStencilMask(JNIEnv *env, jclass cls, jint mask) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(stencilMask, (unsigned)mask);
+}
+static void JNICALL a2gl2_es2_glStencilOp(JNIEnv *env, jclass cls, jint sfail, jint dpfail, jint dppass) {
+    (void)env; (void)cls;
+    A2GL2_ES2_CALL(stencilOp, (unsigned)sfail, (unsigned)dpfail, (unsigned)dppass);
+}
+static void JNICALL a2gl2_es2_glFinish(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(finish);
+}
+static void JNICALL a2gl2_es2_glFlush(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls; A2GL2_ES2_CALL(flush);
+}
+#undef A2GL2_ES2_CALL
+
 typedef struct {
     int         declClass;
     const char *name;
@@ -1036,6 +1346,27 @@ static const A2GL2StubOverride kA2GL2StubOverrides[] = {
     { A2GL2_CLASS_GL11, "glEndList",     "()V",   (void *)a2gl2_stub_glEndList },
     { A2GL2_CLASS_GL11, "glCallList",    "(I)V",  (void *)a2gl2_stub_glCallList },
     { A2GL2_CLASS_GL11, "glDeleteLists", "(II)V", (void *)a2gl2_stub_glDeleteLists },
+    // ★ES2 状态直通（lastlog-69）★ 默认 GLES 后端下这些必须真的到 ANGLE，否则黑屏/无混合。
+    { A2GL2_CLASS_GL11C, "glClear",         "(I)V",     (void *)a2gl2_es2_glClear },
+    { A2GL2_CLASS_GL11C, "glClearColor",    "(FFFF)V",  (void *)a2gl2_es2_glClearColor },
+    { A2GL2_CLASS_GL11C, "glClearDepth",    "(D)V",     (void *)a2gl2_es2_glClearDepth },
+    { A2GL2_CLASS_GL11C, "glViewport",      "(IIII)V",  (void *)a2gl2_es2_glViewport },
+    { A2GL2_CLASS_GL11C, "glScissor",       "(IIII)V",  (void *)a2gl2_es2_glScissor },
+    { A2GL2_CLASS_GL11C, "glBlendFunc",     "(II)V",    (void *)a2gl2_es2_glBlendFunc },
+    { A2GL2_CLASS_GL11C, "glDepthFunc",     "(I)V",     (void *)a2gl2_es2_glDepthFunc },
+    { A2GL2_CLASS_GL11C, "glDepthMask",     "(Z)V",     (void *)a2gl2_es2_glDepthMask },
+    { A2GL2_CLASS_GL11C, "glDepthRange",    "(DD)V",    (void *)a2gl2_es2_glDepthRange },
+    { A2GL2_CLASS_GL11C, "glCullFace",      "(I)V",     (void *)a2gl2_es2_glCullFace },
+    { A2GL2_CLASS_GL11C, "glFrontFace",     "(I)V",     (void *)a2gl2_es2_glFrontFace },
+    { A2GL2_CLASS_GL11C, "glColorMask",     "(ZZZZ)V",  (void *)a2gl2_es2_glColorMask },
+    { A2GL2_CLASS_GL11C, "glPolygonOffset", "(FF)V",    (void *)a2gl2_es2_glPolygonOffset },
+    { A2GL2_CLASS_GL11C, "glPixelStorei",   "(II)V",    (void *)a2gl2_es2_glPixelStorei },
+    { A2GL2_CLASS_GL11C, "glLineWidth",     "(F)V",     (void *)a2gl2_es2_glLineWidth },
+    { A2GL2_CLASS_GL11C, "glStencilFunc",   "(III)V",   (void *)a2gl2_es2_glStencilFunc },
+    { A2GL2_CLASS_GL11C, "glStencilMask",   "(I)V",     (void *)a2gl2_es2_glStencilMask },
+    { A2GL2_CLASS_GL11C, "glStencilOp",     "(III)V",   (void *)a2gl2_es2_glStencilOp },
+    { A2GL2_CLASS_GL11C, "glFinish",        "()V",      (void *)a2gl2_es2_glFinish },
+    { A2GL2_CLASS_GL11C, "glFlush",         "()V",      (void *)a2gl2_es2_glFlush },
 };
 
 /// 取某个 stub 条目实际要注册的函数指针：覆盖表优先，否则用生成表里的 no-op。
@@ -1604,7 +1935,7 @@ static const A2GX kA2GX[] = {
     { "GL13C", "nglCompressedTexSubImage1D", "(IIIIIIJ)V", (void *)a2gx_IIIIIIJ_V },
     { "GL13C", "nglGetCompressedTexImage", "(IIJ)V", (void *)a2gx_IIJ_V },
     { "GL13C", "glSampleCoverage", "(FZ)V", (void *)a2gx_FZ_V },
-    { "GL13C", "glActiveTexture", "(I)V", (void *)a2gx_I_V },
+    { "GL13C", "glActiveTexture", "(I)V", (void *)a2gl2_es2_glActiveTexture },
     { "GL14C", "glBlendColor", "(FFFF)V", (void *)a2gx_FFFF_V },
     { "GL14C", "glBlendEquation", "(I)V", (void *)a2gx_I_V },
     { "GL14C", "nglMultiDrawArrays", "(IJJI)V", (void *)a2gx_IJJI_V },
@@ -1874,4 +2205,37 @@ Java_dev_airdevs_air2_launch_A2Gl2Gl11Bind_bindExtrasNative(JNIEnv *env, jclass 
         (*env)->DeleteLocalRef(env, js);
         (*env)->DeleteLocalRef(env, k);
     }
+}
+
+// ============================================================================
+//  ★2026-12-05 lastlog-132 / 老 Air input_bridge_v3.m:2187★
+//  LWJGL 3.3.3 的 Java 侧声明的是 ThreadLocalUtil.nsetupEnvData(int)，
+//  而随包 liblwjgl.dylib（3.5.2）导出的 C 入口是 setupEnvData（3.4.x 之后
+//  C 侧把 n 前缀去掉了）。老 Air 在主二进制里放了一个同名 JNI 桥，用
+//  dlsym(RTLD_DEFAULT) 转发到真正的 setupEnvData；Air2 之前没有这一条，
+//  所以 lwjgl-333 在 ContextGL.makeCurrent → GL.createCapabilities 阶段
+//  直接 UnsatisfiedLinkError（lastlog-132）。
+//
+//  这不是渲染器问题，也不是 native 文件缺失：老 Air 和 Air2 的
+//  liblwjgl.dylib 是同一个 3.5.2 二进制，差别只在主二进制有没有这条桥。
+//  补回后，1.12.2 才能走回老 Air 的 LWJGL 3.3.3 + KW gl4es 路径。
+// ============================================================================
+JNIEXPORT jlong JNICALL Java_org_lwjgl_system_ThreadLocalUtil_nsetupEnvData(
+    JNIEnv *env, jclass clazz, jint functionCount) {
+    typedef jlong (*SetupEnvDataFunc)(JNIEnv *, jclass, jint);
+    static SetupEnvDataFunc realFunc = NULL;
+    static int resolved = 0;
+    if (!resolved) {
+        realFunc = (SetupEnvDataFunc)dlsym(RTLD_DEFAULT,
+            "Java_org_lwjgl_system_ThreadLocalUtil_setupEnvData");
+        resolved = 1;
+        if (realFunc != NULL) {
+            a2_log_criterion(@"[A2-LWJGL] nsetupEnvData -> setupEnvData 桥接已就绪");
+        } else {
+            a2_log_criterion(@"[A2-LWJGL] ★nsetupEnvData 桥接失败★ "
+                             @"liblwjgl.dylib 未导出 setupEnvData（检查 native 是否已加载）");
+        }
+    }
+    if (realFunc != NULL) return realFunc(env, clazz, functionCount);
+    return 0;
 }

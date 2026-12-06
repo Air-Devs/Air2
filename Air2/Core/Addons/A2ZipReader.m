@@ -66,6 +66,23 @@ static NSError *ZipError(A2ZipReaderError code, NSString *reason) {
                            userInfo:@{NSLocalizedDescriptionKey: reason}];
 }
 
+/// 条目名必须是包内相对路径。解压 API 的直接兜底：即使调用方忘了校验，
+/// `../` / 绝对路径 / 反斜杠也不能把文件写到目标目录之外。
+static BOOL A2ZipEntryNameIsSafe(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || name.length == 0) return NO;
+    if ([name hasPrefix:@"/"] || [name hasPrefix:@"\\"]) return NO;
+    if ([name containsString:@"\\"]) return NO;
+    for (NSUInteger i = 0; i < name.length; i++) {
+        unichar c = [name characterAtIndex:i];
+        if (c < 0x20 || c == 0x7F) return NO;
+    }
+    for (NSString *segment in [name componentsSeparatedByString:@"/"]) {
+        if (segment.length == 0) return NO;          // "a//b" / 尾随 '/'
+        if ([segment isEqualToString:@"."] || [segment isEqualToString:@".."]) return NO;
+    }
+    return YES;
+}
+
 #pragma mark - 条目元数据
 
 @interface A2ZipEntryInfo ()
@@ -451,6 +468,7 @@ static NSError *ZipError(A2ZipReaderError code, NSString *reason) {
 #pragma mark - 解压到磁盘
 
 - (BOOL)extractEntry:(NSString *)name toPath:(NSString *)destPath {
+    if (!A2ZipEntryNameIsSafe(name) || destPath.length == 0) return NO;
     NSData *d = [self dataForEntry:name];
     if (!d) return NO;
 

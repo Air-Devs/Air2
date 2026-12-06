@@ -45,6 +45,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 当前已导入的配对文件路径（无则 nil）。★唯一来源 = A2JITPairingFileStore★。
 + (nullable NSString *)pairingFilePath;
 
+/// 本机 LocalDevVPN 的 IPv4 地址（10.7.0.0/16，优先 10.7.0.1/10.7.0.0）。
+/// 没有连接 / 探测不到返回 nil。供 DDI 重置等「需要同一 deviceAddress」的入口复用。
++ (nullable NSString *)localDevVPNADdress;
+
 /// 走内建引擎为**本进程**开 JIT。
 ///
 /// ★阻塞★：RSD 握手 + debugserver attach + 跑完脚本，真机可达数十秒 ⇒ 调用方必须在
