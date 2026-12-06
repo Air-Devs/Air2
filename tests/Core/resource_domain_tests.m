@@ -190,7 +190,7 @@ int main(int argc, const char *argv[]) {
         CHECK((packProvider.capabilities & A2ResourceCapabilityToggle) != 0, @"可写时应有 Toggle");
         CHECK((packProvider.capabilities & A2ResourceCapabilityReorder) != 0, @"可写时应有 Reorder");
 
-        NSString *optionsPath = [gameDir stringByAppendingPathComponent:@"options.txt"];
+        NSString *packOptionsPath = [gameDir stringByAppendingPathComponent:@"options.txt"];
         NSError *packError = nil;
         NSArray<A2ResourceItem *> *packItems = [packProvider loadItems:&packError];
         CHECK(packItems.count == 2, @"应列出 2 个资源包，实际 %lu", (unsigned long)packItems.count);
@@ -204,7 +204,7 @@ int main(int argc, const char *argv[]) {
         // ⑤-3 启用：写进 options.txt，且首次写入要补 vanilla 基线。
         CHECK([packProvider toggleItemWithIdentifier:@"packA" enabled:YES error:&packError],
               @"启用 packA 失败: %@", packError);
-        A2OptionsFile *written = [A2OptionsFile optionsAtPath:optionsPath error:&packError];
+        A2OptionsFile *written = [A2OptionsFile optionsAtPath:packOptionsPath error:&packError];
         NSArray<NSString *> *writtenList = [written stringListForKey:@"resourcePacks"];
         CHECK(writtenList.count == 2, @"列表应有 baseline + packA，实际 %@", writtenList);
         CHECK([writtenList[0] isEqualToString:@"vanilla"], @"应补 vanilla 基线，实际 %@", writtenList.firstObject);
@@ -230,7 +230,7 @@ int main(int argc, const char *argv[]) {
         CHECK([packItems.firstObject.identifier isEqualToString:@"packA"], @"下移后最上应是 packA，实际 %@",
               packItems.firstObject.identifier);
 
-        written = [A2OptionsFile optionsAtPath:optionsPath error:NULL];
+        written = [A2OptionsFile optionsAtPath:packOptionsPath error:NULL];
         writtenList = [written stringListForKey:@"resourcePacks"];
         CHECK(writtenList.count == 3, @"排序不应改变条目数量，实际 %@", writtenList);
         CHECK([writtenList.firstObject isEqualToString:@"vanilla"], @"内置锚点位置必须保持原样");
@@ -239,7 +239,7 @@ int main(int argc, const char *argv[]) {
         // ⑤-6 禁用：从列表里移除，文件本身保留。
         CHECK([packProvider toggleItemWithIdentifier:@"packB" enabled:NO error:&packError],
               @"禁用 packB 失败: %@", packError);
-        written = [A2OptionsFile optionsAtPath:optionsPath error:NULL];
+        written = [A2OptionsFile optionsAtPath:packOptionsPath error:NULL];
         writtenList = [written stringListForKey:@"resourcePacks"];
         CHECK(writtenList.count == 2 && ![writtenList containsObject:@"file/packB"],
               @"禁用后应从列表移除，实际 %@", writtenList);
