@@ -199,6 +199,8 @@
 		75A9D1062249E36A51116F97 /* A2HomeWidgetPickerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 6F779E86637948C72E7EF72C /* A2HomeWidgetPickerViewController.m */; };
 		F6C91785AE1F856D4C3E08BB /* A2LauncherViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C8A9221A5FAC2B9E0D63B27A /* A2LauncherViewController.m */; };
 		7957584D40DDAA933CD18846 /* A2MultiplayerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 88968B7F1E56FA0EECD12932 /* A2MultiplayerViewController.m */; };
+		3468D14B7B86AF173D75ECEA /* A2ResourceListViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 1DAD7FF793B1CB5A92DDB2D6 /* A2ResourceListViewController.m */; };
+		AADE216E307C9E0DCC6D44E3 /* A2ResourceRowView.m in Sources */ = {isa = PBXBuildFile; fileRef = 401556B7189051A0229A77A5 /* A2ResourceRowView.m */; };
 		9F8EE7E69BC7F3C10586FA6A /* A2AboutSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = 566EB440D41933073AF9B84A /* A2AboutSettings.m */; };
 		8DF920441794A778BEFD9DD0 /* A2AppearanceSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = CADC0CBFB45D64A024AAEFAA /* A2AppearanceSettings.m */; };
 		28E0E9F04A06993B01FFC1D8 /* A2BackgroundSettingsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 976C691462D45F2EB3ACE714 /* A2BackgroundSettingsViewController.m */; };
@@ -215,7 +217,6 @@
 		D8FA542F7EBB121B40454E86 /* A2RuntimeSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = A05E5FC7A4D468C3B145E7EF /* A2RuntimeSettings.m */; };
 		1D90A978EC5FA35453B44415 /* A2SettingsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 9D693E64ECB39A1EB1456F61 /* A2SettingsViewController.m */; };
 		F9011C252C6EC384CC0FA2B1 /* A2ShaderOptionsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = EB6DB0100D5BC7B457F56DF0 /* A2ShaderOptionsViewController.m */; };
-		F3A3A971AE05998E6D648440 /* A2ModListViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 86984D61C69EA55C028368AC /* A2ModListViewController.m */; };
 		9AD821240E44F6B772B2DC0D /* A2VersionExportViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = B49A0AFE2700FB02330057CC /* A2VersionExportViewController.m */; };
 		5C3C3472B73A413C081E753F /* A2VersionListViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = ACB502FD0C0D40B6EBFB8659 /* A2VersionListViewController.m */; };
 		7635F6BA870CB67CA1FBFDF4 /* A2VersionRowView.m in Sources */ = {isa = PBXBuildFile; fileRef = 8FCB2AFA4995A6C67FAF21E8 /* A2VersionRowView.m */; };
@@ -489,6 +490,8 @@
 		6F779E86637948C72E7EF72C /* A2HomeWidgetPickerViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2HomeWidgetPickerViewController.m"; sourceTree = "<group>"; };
 		C8A9221A5FAC2B9E0D63B27A /* A2LauncherViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2LauncherViewController.m"; sourceTree = "<group>"; };
 		88968B7F1E56FA0EECD12932 /* A2MultiplayerViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2MultiplayerViewController.m"; sourceTree = "<group>"; };
+		1DAD7FF793B1CB5A92DDB2D6 /* A2ResourceListViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourceListViewController.m"; sourceTree = "<group>"; };
+		401556B7189051A0229A77A5 /* A2ResourceRowView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ResourceRowView.m"; sourceTree = "<group>"; };
 		566EB440D41933073AF9B84A /* A2AboutSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2AboutSettings.m"; sourceTree = "<group>"; };
 		CADC0CBFB45D64A024AAEFAA /* A2AppearanceSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2AppearanceSettings.m"; sourceTree = "<group>"; };
 		976C691462D45F2EB3ACE714 /* A2BackgroundSettingsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackgroundSettingsViewController.m"; sourceTree = "<group>"; };
@@ -505,7 +508,6 @@
 		A05E5FC7A4D468C3B145E7EF /* A2RuntimeSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2RuntimeSettings.m"; sourceTree = "<group>"; };
 		9D693E64ECB39A1EB1456F61 /* A2SettingsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2SettingsViewController.m"; sourceTree = "<group>"; };
 		EB6DB0100D5BC7B457F56DF0 /* A2ShaderOptionsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ShaderOptionsViewController.m"; sourceTree = "<group>"; };
-		86984D61C69EA55C028368AC /* A2ModListViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ModListViewController.m"; sourceTree = "<group>"; };
 		B49A0AFE2700FB02330057CC /* A2VersionExportViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2VersionExportViewController.m"; sourceTree = "<group>"; };
 		ACB502FD0C0D40B6EBFB8659 /* A2VersionListViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2VersionListViewController.m"; sourceTree = "<group>"; };
 		8FCB2AFA4995A6C67FAF21E8 /* A2VersionRowView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2VersionRowView.m"; sourceTree = "<group>"; };
@@ -775,6 +777,8 @@
 		638656386CEAC9DD1ABA60AE /* A2HomeWidgetPickerViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2HomeWidgetPickerViewController.h"; sourceTree = "<group>"; };
 		39421C371A5FDC787D490323 /* A2LauncherViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2LauncherViewController.h"; sourceTree = "<group>"; };
 		B19946D9170DF078A49507B0 /* A2MultiplayerViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2MultiplayerViewController.h"; sourceTree = "<group>"; };
+		6FFE74DD0DCA7204E54E9A8C /* A2ResourceListViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceListViewController.h"; sourceTree = "<group>"; };
+		9CE8CD1F08DE8A379958515F /* A2ResourceRowView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ResourceRowView.h"; sourceTree = "<group>"; };
 		8A8A69E0C0117AD2228117A1 /* A2BackgroundSettingsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackgroundSettingsViewController.h"; sourceTree = "<group>"; };
 		137E26C858B461DBC6F3AB93 /* A2ColorThemeDialog.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ColorThemeDialog.h"; sourceTree = "<group>"; };
 		771440E60B41FEEC3286C32C /* A2ControlsEditorViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ControlsEditorViewController.h"; sourceTree = "<group>"; };
@@ -786,7 +790,6 @@
 		A309D45ADA810213043EDE96 /* A2SettingsSections.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2SettingsSections.h"; sourceTree = "<group>"; };
 		F75FFFC0853156E05B513D5D /* A2SettingsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2SettingsViewController.h"; sourceTree = "<group>"; };
 		36CA6BD10B0631F457CF536D /* A2ShaderOptionsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ShaderOptionsViewController.h"; sourceTree = "<group>"; };
-		C595542224E314960D0F3C02 /* A2ModListViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ModListViewController.h"; sourceTree = "<group>"; };
 		830A4845C2484A246469AEE3 /* A2VersionExportViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2VersionExportViewController.h"; sourceTree = "<group>"; };
 		271E6A92F0F655D2A7EA5627 /* A2VersionListViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2VersionListViewController.h"; sourceTree = "<group>"; };
 		EF8A5FB174D5923A21B4D162 /* A2VersionRowView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2VersionRowView.h"; sourceTree = "<group>"; };
@@ -1626,6 +1629,7 @@
 				8AE91C9F5AC2D4232C4E21E3 /* Files */,
 				C7F61C0D99C863113AC1C553 /* Home */,
 				50B8C20F74EB14B422E159A9 /* Multiplayer */,
+				00FA57328210C8AFD4C4ED74 /* Resources */,
 				C09CC792827909A5EC124675 /* Settings */,
 				940C24E13AC2B0BB0C4F8B79 /* Version */,
 			);
@@ -1775,6 +1779,18 @@
 			sourceTree = "<group>";
 		};
 
+		00FA57328210C8AFD4C4ED74 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				1DAD7FF793B1CB5A92DDB2D6 /* A2ResourceListViewController.m */,
+				401556B7189051A0229A77A5 /* A2ResourceRowView.m */,
+				6FFE74DD0DCA7204E54E9A8C /* A2ResourceListViewController.h */,
+				9CE8CD1F08DE8A379958515F /* A2ResourceRowView.h */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+
 		C09CC792827909A5EC124675 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
@@ -1813,12 +1829,10 @@
 		940C24E13AC2B0BB0C4F8B79 /* Version */ = {
 			isa = PBXGroup;
 			children = (
-				86984D61C69EA55C028368AC /* A2ModListViewController.m */,
 				B49A0AFE2700FB02330057CC /* A2VersionExportViewController.m */,
 				ACB502FD0C0D40B6EBFB8659 /* A2VersionListViewController.m */,
 				8FCB2AFA4995A6C67FAF21E8 /* A2VersionRowView.m */,
 				4BD45FCFB5E680BC2C10AF40 /* A2VersionSettingsViewController.m */,
-				C595542224E314960D0F3C02 /* A2ModListViewController.h */,
 				830A4845C2484A246469AEE3 /* A2VersionExportViewController.h */,
 				271E6A92F0F655D2A7EA5627 /* A2VersionListViewController.h */,
 				EF8A5FB174D5923A21B4D162 /* A2VersionRowView.h */,
@@ -2127,6 +2141,8 @@
 				75A9D1062249E36A51116F97 /* A2HomeWidgetPickerViewController.m in Sources */,
 				F6C91785AE1F856D4C3E08BB /* A2LauncherViewController.m in Sources */,
 				7957584D40DDAA933CD18846 /* A2MultiplayerViewController.m in Sources */,
+				3468D14B7B86AF173D75ECEA /* A2ResourceListViewController.m in Sources */,
+				AADE216E307C9E0DCC6D44E3 /* A2ResourceRowView.m in Sources */,
 				9F8EE7E69BC7F3C10586FA6A /* A2AboutSettings.m in Sources */,
 				8DF920441794A778BEFD9DD0 /* A2AppearanceSettings.m in Sources */,
 				28E0E9F04A06993B01FFC1D8 /* A2BackgroundSettingsViewController.m in Sources */,
@@ -2143,7 +2159,6 @@
 				D8FA542F7EBB121B40454E86 /* A2RuntimeSettings.m in Sources */,
 				1D90A978EC5FA35453B44415 /* A2SettingsViewController.m in Sources */,
 				F9011C252C6EC384CC0FA2B1 /* A2ShaderOptionsViewController.m in Sources */,
-				F3A3A971AE05998E6D648440 /* A2ModListViewController.m in Sources */,
 				9AD821240E44F6B772B2DC0D /* A2VersionExportViewController.m in Sources */,
 				5C3C3472B73A413C081E753F /* A2VersionListViewController.m in Sources */,
 				7635F6BA870CB67CA1FBFDF4 /* A2VersionRowView.m in Sources */,
@@ -2297,7 +2312,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "72a02de";
+				CURRENT_PROJECT_VERSION = "4feb24b";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2353,7 +2368,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "72a02de";
+				CURRENT_PROJECT_VERSION = "4feb24b";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";

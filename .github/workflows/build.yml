@@ -114,11 +114,22 @@ jobs:
           set -e
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           OBJROOT="$PWD/build/Build/Intermediates.noindex"
-          mkdir -p "$OBJROOT/stikjit"
+          MODDIR="$PWD/build/stikjit-module"
+          mkdir -p "$OBJROOT/stikjit" "$MODDIR"
+          # ① 接口桩 → .swiftmodule
+          #    框架自带的 Modules/StikJIT.swiftmodule 是旧版 Swift（6.2.x）编的，
+          #    当前 Xcode（6.3.x）import 会报 "cannot be imported by the Swift … compiler"。
+          #    StikJIT.swift 是按框架实际导出符号逐条复刻的接口桩，自编模块即可绕开版本差异；
+          #    桥对框架真实符号的引用仍由 -weak_framework StikJIT 在链接期解析。
+          xcrun -sdk iphoneos swiftc -emit-module -module-name StikJIT \
+            -target arm64-apple-ios14.0 -sdk "$SDK" \
+            Natives/StikJIT/StikJIT.swift \
+            -emit-module-path "$MODDIR/StikJIT.swiftmodule"
+          # ② 桥 → .o（-I 指向刚产出的接口桩模块）
           xcrun -sdk iphoneos swiftc \
             -emit-object -parse-as-library -module-name A2StikJITBridge \
             -target arm64-apple-ios14.0 -sdk "$SDK" \
-            -I Natives/StikJIT/StikJIT.framework/Modules \
+            -I "$MODDIR" \
             Natives/StikJIT/A2StikJITBridge.swift \
             -o "$OBJROOT/stikjit/A2StikJITBridge.o"
           ls -lh "$OBJROOT/stikjit/A2StikJITBridge.o"

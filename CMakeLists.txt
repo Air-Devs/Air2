@@ -180,13 +180,25 @@ add_custom_command(
     OUTPUT "${A2_STIKJIT_MODULE_DIR}/StikJIT.swiftmodule" "${A2_STIKJIT_OBJ}"
     # ① 接口桩 → .swiftmodule（模块名必须逐字 = StikJIT，mangled 前缀 $s7StikJIT 才对得上）
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${A2_STIKJIT_MODULE_DIR}" "${CMAKE_BINARY_DIR}/stikjit"
+    COMMAND "${A2_SWIFTC}" -emit-module -module-name StikJIT
+            -target "${A2_STIKJIT_TRIPLET}" -sdk "${CMAKE_OSX_SYSROOT}"
+            "${A2_STIKJIT_SRC_DIR}/StikJIT.swift"
+            -emit-module-path "${A2_STIKJIT_MODULE_DIR}/StikJIT.swiftmodule"
     # ② 桥 → .o（-I 指到刚产出的模块；-parse-as-library 不生成 main）
+    #
+    # ★为什么不再直接 -I <框架>/Modules★
+    #   框架自带的 .swiftmodule 是用旧版 Swift（6.2.x）编的，新版工具链 import 会直接报
+    #   "module compiled with Swift 6.2.x cannot be imported by the Swift 6.3.x compiler"。
+    #   接口桩是按框架实际导出符号逐条复刻的源码，自编模块即可跨工具链版本；
+    #   桥对框架**真实符号**的引用仍由 -weak_framework 在链接期解析，行为不变。
     COMMAND "${A2_SWIFTC}" -emit-object -parse-as-library -module-name A2StikJITBridge
             -target "${A2_STIKJIT_TRIPLET}" -sdk "${CMAKE_OSX_SYSROOT}"
-            -I "${A2_STIKJIT_FW_DIR}/Modules"
+            -I "${A2_STIKJIT_MODULE_DIR}"
             "${A2_STIKJIT_SRC_DIR}/A2StikJITBridge.swift"
             -o "${A2_STIKJIT_OBJ}"
-    DEPENDS "${A2_STIKJIT_FW_DIR}/Modules/StikJIT.swiftmodule" "${A2_STIKJIT_SRC_DIR}/A2StikJITBridge.swift"
+    DEPENDS "${A2_STIKJIT_FW_DIR}/Modules/StikJIT.swiftmodule"
+            "${A2_STIKJIT_SRC_DIR}/StikJIT.swift"
+            "${A2_STIKJIT_SRC_DIR}/A2StikJITBridge.swift"
     COMMENT "内建 JIT：编 Swift 桥（StikJIT 接口桩 → module；桥 → object）"
     VERBATIM)
 

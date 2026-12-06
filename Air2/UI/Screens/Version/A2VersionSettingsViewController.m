@@ -54,7 +54,12 @@
 #import "A2Typography.h"
 #import "A2VersionManager.h"
 #import "A2InputDialog.h"
-#import "A2ModListViewController.h"
+#import "A2ResourceKind.h"
+#import "A2ResourceStore.h"
+#import "A2ResourceProvider.h"
+#import "A2ModResourceProvider.h"
+#import "A2ResourcePackResourceProvider.h"
+#import "A2ResourceListViewController.h"
 #import "A2OptionSheet.h"          // 实例级「Java 运行时 / 渲染器」单选（MD3 弹窗）
 #import "A2JavaRuntimeCatalog.h"    // JRE 档位清单
 #import "A2RendererCatalog.h"       // 渲染器清单
@@ -109,6 +114,41 @@
 - (NSArray<UIView *> *)pluginHeaderBadges;
 @end
 
+
+#pragma mark - 资源类型映射（装配层职责：把「可隔离目录」翻成「资源类型 + Provider」）
+
+/// 目录枚举 → 资源类型。两者当前一一对应，但显式写明，不依赖枚举顺序。
+static A2ResourceKind A2KindForVersionFolder(A2VersionFolder folder) {
+    switch (folder) {
+        case A2VersionFolderMods:          return A2ResourceKindMod;
+        case A2VersionFolderResourcePacks: return A2ResourceKindResourcePack;
+        case A2VersionFolderShaderPacks:   return A2ResourceKindShaderPack;
+        case A2VersionFolderSaves:         return A2ResourceKindWorld;
+        case A2VersionFolderScreenshots:   return A2ResourceKindScreenshot;
+        case A2VersionFolderCount:         return A2ResourceKindCount;
+    }
+    return A2ResourceKindCount;
+}
+
+/// 该类型是否已接入统一列表页（P2：模组 / 资源包；其余类型在 P4 逐步接入）。
+static BOOL A2KindIsManageable(A2ResourceKind kind) {
+    return kind == A2ResourceKindMod || kind == A2ResourceKindResourcePack;
+}
+
+/// 按类型构造 Provider。UI 只给目录，不碰文件系统。
+static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, NSString *directory) {
+    if (directory.length == 0) {
+        return nil;
+    }
+    switch (kind) {
+        case A2ResourceKindMod:
+            return [[A2ModResourceProvider alloc] initWithModsDirectory:directory];
+        case A2ResourceKindResourcePack:
+            return [[A2ResourcePackResourceProvider alloc] initWithResourcePacksDirectory:directory];
+        default:
+            return nil;
+    }
+}
 
 @implementation A2VersionSettingsViewController
 
@@ -651,22 +691,22 @@
         row.title = A2VersionFolderDisplayName((A2VersionFolder)i);
         row.accessory = A2SettingsRowAccessoryDisclosure;
 
-        // 模组行进专用管理页，其余目录维持通用浏览（各管各的，不混）。
-        if ((A2VersionFolder)i == A2VersionFolderMods) {
-            __weak typeof(self) weakSelf = self;
+        // 已接入统一列表页的类型 → 进管理页；其余类型暂留路径提示（P4 逐个接入）。
+        A2VersionFolder folder = (A2VersionFolder)i;
+        A2ResourceKind kind = A2KindForVersionFolder(folder);
+        __weak typeof(self) weakSelf = self;
+        if (A2KindIsManageable(kind)) {
             row.onTap = ^{
                 __strong typeof(weakSelf) self = weakSelf;
-                A2ModListViewController *vc =
-                    [[A2ModListViewController alloc] initWithVersion:self.version];
-                [self.navigationController pushViewController:vc animated:YES];
+                [self openResourceListForKind:kind folder:folder];
             };
         } else {
-            NSString *folderName = A2VersionFolderDisplayName((A2VersionFolder)i);
-            NSString *dir = [_version directoryForFolder:(A2VersionFolder)i];
             row.onTap = ^{
-                NSURL *url = [NSURL fileURLWithPath:dir];
-                (void)url;
-                [A2Toast show:[NSString stringWithFormat:@"%@：%@", folderName, dir]
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self) return;
+                [A2Toast show:[NSString stringWithFormat:@"%@：%@",
+                                A2VersionFolderDisplayName(folder),
+                                [self.version directoryForFolder:folder]]
                        inView:self.view];
             };
         }
@@ -676,6 +716,27 @@
     }
 
     [self addSection:_folderSection];
+}
+
+/// 打开统一资源列表页。
+///
+/// 目录在**点击时**按当前生效的隔离计划现算：本页刚改过的隔离档位可能还没落盘，
+/// 沿用 build 时的路径字符串就会指到旧位置（这是旧 `initWithVersion:` 写法没有的问题，
+/// 因为它把解析放在目标页 init 里；这里同样保证「谁用谁解析」）。
+- (void)openResourceListForKind:(A2ResourceKind)kind folder:(A2VersionFolder)folder {
+    NSString *directory = [self.version directoryForFolder:folder];
+    id<A2ResourceProvider> provider = A2MakeProviderForKind(kind, directory);
+    if (provider == nil) {
+        [A2Log log:@"[RES] %@ 无可用 Provider，目录=%@",
+                 A2ResourceKindDisplayName(kind), directory ?: @"(空)"];
+        [A2Toast show:@"该类型暂未接入管理页" inView:self.view];
+        return;
+    }
+
+    A2ResourceStore *store = [[A2ResourceStore alloc] initWithProviders:@[provider]];
+    A2ResourceListViewController *vc =
+        [[A2ResourceListViewController alloc] initWithStore:store kind:kind];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 #pragma mark - 启动配置
