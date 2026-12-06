@@ -63,6 +63,7 @@ Swift ↔ Objective-C ↔ JVM 的**唯一**跨界通道。
 | `Version/` | 版本 JSON 解析、安装、隔离目录、启动参数拼装 |
 | `Download/` | 下载引擎：分片、断点续传、镜像回退、速度自适应 |
 | `Addons/` | Mod / 资源包 / 光影 / 整合包的识别、依赖解析、安装 |
+| `Resources/` | **已安装资源管理**：统一的 Kind / 能力位 / Item / Provider / Store，外加 `options.txt` 与 `level.dat` 的读取（详见下文「已安装资源管理」） |
 | `Renderer/` | 渲染后端抽象与注册表（Metal / kopper / VirGL / GL4ES…） |
 | `Plugin/` | 插件系统数据层与安装器：`manifest.json` 解析校验、`registry.json` 原子读写、`.air2plugin` 包的解压安全校验、安装 / 卸载 / 回退、启动看门狗（boot marker） |
 | `Path/` | 沙盒路径规划，所有路径只在此处拼装（含**游戏文件夹识别** `A2GameDirCatalog` 与**隔离矩阵** `A2IsolationMatrix`） |
@@ -85,6 +86,44 @@ Documents/minecraft/            ← 根；下面任意子目录都可以是一�
 | 光影链 | `A2GamePath shaderpackSearchDirectoriesForVersion:plan:` | ① 版本隔离目录 ② 游戏文件夹顶层 ③ `Documents/minecraft/shaderpacks` ④ 旧口径 `Documents/shaderpacks` |
 
 旧的三档（关闭 / 仅 Mod / 全部）在读取时自动迁移：关闭→0、全部→3、仅 Mod→4（自定义，只有 mods）。迁移只改「今后写到哪里」，不动已有文件。
+
+### 已安装资源管理（`Core/Resources/` + `UI/Screens/Resources/`）
+
+一套领域层 + 一个页面，服务全部资源类型；新增一类资源 = 多写一个 Provider，页面不改。
+
+```
+A2ResourceKind（类型）      mods / resourcepacks / shaderpacks / saves / screenshots
+A2ResourceCapabilities（能力位） Toggle Delete Rename Reorder Update Duplicate Export Preview
+A2ResourceItem（只读投影）    identifier + 三个文本位 + iconPath + enabled/valid + 能力位
+A2ResourceProvider（窄协议）  kind / capabilities / loadItems / toggle / delete（+ @optional）
+A2ResourceStore（分派）       按 kind 找 Provider，不缓存（操作后重扫语义不被缓存破坏）
+```
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 领域 | `A2ResourceKind` / `A2ResourceCapabilities` / `A2ResourceItem` / `A2ResourceError` | 类型、能力位、值对象、统一错误文案 |
+| 领域 | `A2OptionsFile` | `options.txt` 的 `key:value` 解析与原子写回（保留未知键与顺序） |
+| 领域 | `A2ResourcePackSelection` | `resourcePacks` 列表的启停与优先级（内置锚点位置不变、首次写入补 `vanilla`） |
+| 领域 | `A2NBTReader` / `A2World` / `A2WorldScanner` | `level.dat`（gzip NBT）只读解析 → 世界名 / 最后游玩 / 模式 / 版本 |
+| Provider | `Providers/A2ModResourceProvider` | 包 `A2ModScanner`；Toggle = 同目录改名 `.disabled` |
+| Provider | `Providers/A2ResourcePackResourceProvider` | 包 `A2ResourceScanner`；Toggle/Reorder 走 `options.txt`，游戏运行中自动降为只读 |
+| Provider | `Providers/A2WorldResourceProvider` | Delete / Duplicate（整目录复制、递增命名）；无 Toggle、无 Rename |
+| Provider | `Providers/A2ScreenshotResourceProvider` | Delete / Preview / Export（查看器内分享） |
+| UI | `Screens/Resources/A2ResourceListViewController` | 单一数据源 = Store；后台扫描、主线程渲染；能力位决定行内动作；排序态 |
+| UI | `Screens/Resources/A2ResourceRowView` | 一行资源；开关 / 上移下移 / 更多 / 删除只在能力位开启时出现 |
+| UI | `Screens/Resources/A2ImagePreviewViewController` | 全屏图片查看器（scrim 底 + 分享） |
+
+**三条硬规则**：
+
+1. **UI 里禁止 `if (kind == …)`**。行内显示什么一律由 `item.capabilities` 决定；
+   装配（`A2VersionSettingsViewController` 的 `A2MakeProviderForKind`）是唯一知道 kind 的地方。
+2. **能力位要说真话**。能力位随外部状态变化（游戏在跑 ⇒ 资源包没有 Toggle），
+   而不是「先给入口、点了再报错」。做不到的动作（如存档改名要写回 NBT）干脆不给能力位。
+3. **每类资源的「启用」语义不同，各写各的真实现**：模组改后缀、资源包改 `options.txt`、
+   存档与截图没有启用态 —— 不允许用一个假开关把差异糊过去。
+
+**测试**：`tests/Core/run_resource_tests.py` 用 clang 编真实实现 + 临时目录造真文件跑行为
+（改名、删文件、`options.txt` 写回、NBT 夹具），在 CI 的 macOS 作业里跑。
 
 **禁止**：`import SwiftUI`、`import UIKit`。
 

@@ -42,6 +42,7 @@
                         row:(A2ResourceRowView *)row
               desiredEnabled:(BOOL)desiredEnabled;
 - (void)presentActionsForItem:(A2ResourceItem *)item;
+- (void)presentPreviewForItem:(A2ResourceItem *)item;
 - (void)duplicateItem:(A2ResourceItem *)item;
 - (void)confirmDeleteForItem:(A2ResourceItem *)item;
 - (void)performDeleteForItem:(A2ResourceItem *)item;
@@ -146,6 +147,10 @@
         row.onMoveLater = ^{
             __strong typeof(weakSelf) self = weakSelf;
             [self moveItem:item bySteps:1];
+        };
+        row.onTap = ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            [self presentPreviewForItem:item];
         };
         row.onMore = ^{
             __strong typeof(weakSelf) self = weakSelf;
@@ -322,6 +327,13 @@
             }
         });
     });
+}
+
+- (void)presentPreviewForItem:(A2ResourceItem *)item {
+    if (self.previewHandler == nil) {
+        return;
+    }
+    self.previewHandler(self, item);
 }
 
 /// 「更多」菜单按能力位现攒：条目没有的能力不会出现在菜单里。

@@ -55,11 +55,14 @@
 #import "A2VersionManager.h"
 #import "A2InputDialog.h"
 #import "A2ResourceKind.h"
+#import "A2ResourceItem.h"
 #import "A2ResourceStore.h"
 #import "A2ResourceProvider.h"
 #import "A2ModResourceProvider.h"
 #import "A2ResourcePackResourceProvider.h"
 #import "A2WorldResourceProvider.h"
+#import "A2ScreenshotResourceProvider.h"
+#import "A2ImagePreviewViewController.h"
 #import "A2ResourceListViewController.h"
 #import "A2OptionSheet.h"          // 实例级「Java 运行时 / 渲染器」单选（MD3 弹窗）
 #import "A2JavaRuntimeCatalog.h"    // JRE 档位清单
@@ -135,7 +138,8 @@ static A2ResourceKind A2KindForVersionFolder(A2VersionFolder folder) {
 static BOOL A2KindIsManageable(A2ResourceKind kind) {
     return kind == A2ResourceKindMod
         || kind == A2ResourceKindResourcePack
-        || kind == A2ResourceKindWorld;
+        || kind == A2ResourceKindWorld
+        || kind == A2ResourceKindScreenshot;
 }
 
 /// 按类型构造 Provider。装配层只做「给路径 + 给门控」，不碰文件系统。
@@ -164,6 +168,12 @@ static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, A2Versi
         case A2ResourceKindWorld: {
             NSString *directory = [version directoryForFolder:A2VersionFolderSaves];
             return directory.length ? [[A2WorldResourceProvider alloc] initWithSavesDirectory:directory] : nil;
+        }
+        case A2ResourceKindScreenshot: {
+            NSString *directory = [version directoryForFolder:A2VersionFolderScreenshots];
+            return directory.length
+                ? [[A2ScreenshotResourceProvider alloc] initWithScreenshotsDirectory:directory]
+                : nil;
         }
         default:
             return nil;
@@ -738,6 +748,12 @@ static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, A2Versi
     [self addSection:_folderSection];
 }
 
+/// 预览入口只认图片：将来接文本/网页预览时在这里加分支，页面不用改。
+- (BOOL)isImagePath:(nullable NSString *)path {
+    NSString *ext = [path.pathExtension lowercaseString];
+    return [ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"];
+}
+
 /// 打开统一资源列表页。
 ///
 /// 目录在**点击时**按当前生效的隔离计划现算：本页刚改过的隔离档位可能还没落盘，
@@ -756,6 +772,17 @@ static id<A2ResourceProvider> A2MakeProviderForKind(A2ResourceKind kind, A2Versi
     A2ResourceStore *store = [[A2ResourceStore alloc] initWithProviders:@[provider]];
     A2ResourceListViewController *vc =
         [[A2ResourceListViewController alloc] initWithStore:store kind:kind];
+
+    // 预览出口按内容类型决定，页面只负责「点开了」。目前只有图片类有查看器。
+    vc.previewHandler = ^(UIViewController *host, A2ResourceItem *item) {
+        if (![self isImagePath:item.iconPath]) {
+            return;
+        }
+        A2ImagePreviewViewController *preview =
+            [[A2ImagePreviewViewController alloc] initWithImagePath:item.iconPath];
+        [host presentViewController:preview animated:YES completion:nil];
+    };
+
     [self.navigationController pushViewController:vc animated:YES];
 }
 

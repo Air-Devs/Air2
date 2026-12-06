@@ -42,6 +42,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 删除。
 @property (nonatomic, copy, nullable) void (^onDelete)(void);
 
+/// 行身点按（条目不可开关、但有 Preview 能力时走这里，例如打开截图）。
+@property (nonatomic, copy, nullable) void (^onTap)(void);
+
 /// 「更多」——重命名 / 复制 / 导出这类非高频动作统一收进弹出菜单。
 /// 只有条目带 Rename / Duplicate / Export 任一位时才出现该按钮。
 @property (nonatomic, copy, nullable) void (^onMore)(void);

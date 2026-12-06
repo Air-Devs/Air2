@@ -195,8 +195,9 @@
     _trailingStack.spacing = A2SpaceXS;
     [self addSubview:_trailingStack];
 
-    // 行身点按 = 拨开关（只有可开关的资源才响应；开关自身点击由 onChange 处理）。
-    if (self.canToggle) {
+    // 行身点按：可开关的拨开关；不可开关但有 Preview 的打开预览（例如截图）。
+    BOOL canPreview = (self.item.capabilities & A2ResourceCapabilityPreview) != 0;
+    if (self.canToggle || canPreview) {
         [self addTarget:self action:@selector(handleRowTap) forControlEvents:UIControlEventTouchUpInside];
     }
 }
@@ -282,6 +283,12 @@
 
 - (void)handleRowTap {
     if (self.isOrdering) {
+        return;
+    }
+    if (!self.canToggle) {
+        if (self.onTap) {
+            self.onTap();
+        }
         return;
     }
     BOOL desired = !self.isEnabledState;

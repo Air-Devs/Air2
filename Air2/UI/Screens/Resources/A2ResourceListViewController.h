@@ -25,6 +25,12 @@ NS_ASSUME_NONNULL_BEGIN
                          kind:(A2ResourceKind)kind NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
+/// 打开预览的出口。页面本身不认识「图片/文本/网页」，
+/// 由装配层决定点开后是什么（当前用于截图 → 全屏查看器）。
+/// 为 nil 时行身不响应点按（没有预览能力就不装样子）。
+@property (nonatomic, copy, nullable) void (^previewHandler)(UIViewController *host,
+                                                             A2ResourceItem *item);
+
 @end
 
 NS_ASSUME_NONNULL_END

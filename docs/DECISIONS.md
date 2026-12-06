@@ -861,3 +861,51 @@
     `Air2/UI/Plugin/A2PluginLaunchChainConfirm.[hm]`（10 次弹窗与同步桥）、
     `Air2/UI/Plugin/A2PluginListViewController.m`（导入走后台安装 + 收尾）、
     `tests/Plugin/plugin_installer_tests.m`（判据集合 / 三态闸门 / 磁盘无残留）。
+
+## ADR-026：已安装资源管理采用「统一领域层 + 能力位驱动单页」，并按资源类型各写各的启用语义
+
+- 状态：已接受
+- 日期：2026-12-06
+
+  - 背景：已安装资源的管理此前是四套互不相干的实现 —— 模组有独立页面（`A2ModListViewController`，
+    自带一份行视图、开关、删除确认），资源包只能靠下载页，存档与截图根本没有入口，
+    光影包散在设置里。每加一类资源就复制一遍列表页，行视图、开关、删除确认、空态文案
+    各写各的，改一处样式要改四处；更糟的是「资源包也照抄模组的开关」会做出一个
+    **改了不生效的开关**（游戏只认 `options.txt` 的 `resourcePacks`，不认文件名后缀）。
+  - 决策：
+    1. **一套领域层**（`Core/Resources/`）：`Kind` + `Capabilities` + `Item` + `Provider`
+       窄协议 + `Store` 分派。Provider 必需方法只有 4 个（`kind`/`capabilities`/`loadItems`/
+       `toggle`/`delete`），其余能力走 `@optional`。新增一类资源 = 多一个 Provider 实现。
+    2. **一个页面服务全部类型**（`A2ResourceListViewController`）：页面不认识「模组/资源包/存档」，
+       行内出现什么动作**只由 `item.capabilities` 决定**；★禁止在 UI 里写 `if (kind == …)`★。
+       装配（`A2MakeProviderForKind`）是全仓唯一知道 kind 的地方。
+    3. **能力位必须说真话**：能力位可以随外部状态变化 —— 游戏运行中（JVM 未退）时
+       `options.txt` 会被周期性回写，资源包 Provider 此时**根本不声明** Toggle/Reorder，
+       而不是「给了开关、点了报错」。做不到的动作（如存档改名要写回 NBT）干脆不给能力位。
+    4. **按类型各写各的启用语义**，不允许用一个假开关把差异糊过去：
+       模组 = 同目录改名 `.disabled`；资源包 = 改 `options.txt` 的 `resourcePacks` 列表；
+       存档 / 截图 = 没有启用态（`toggle` 返回 `Unsupported`）。
+    5. **`options.txt` 只有一个读写实现**（`A2OptionsFile` + `A2ResourcePackSelection`）：
+       保留未知键与原始顺序；`resourcePacks` 里的内置锚点（`vanilla` / `fabric` / …）
+       数量与位置绝不被我们的写入改动（删掉 `vanilla` 会让游戏把内置资源整个排除，
+       是用户无法自愈的坏状态）；首次写入补 `vanilla` 基线。
+       对外一律用**界面顺序**（0 = 最上 = 最高优先级），写回时翻转，调用方不必记方向。
+    6. **`level.dat` 只读不写**：存档改名要同时改目录名与 NBT 里的 `Data.LevelName`，
+       写回需要完整 NBT 序列化 + 重压缩，写错就是玩家存档报废。因此本期
+       `A2NBTReader` 只提供读取，存档 Provider 不声明 Rename —— 宁可没有入口，
+       也不给「改了启动器里显示、游戏里还是旧名」的错觉。
+    7. **测试跑真文件系统**：`tests/Core/run_resource_tests.py` 用 clang 编**仓内真实实现**
+       + 临时目录造真文件，验证改名、删文件、`options.txt` 写回、NBT（裸数据与 gzip 两条路径）。
+       源码扫描证明不了「toggle 之后磁盘上到底发生了什么」。
+  - 理由：能力位把「哪类资源能做什么」从**代码分支**变成**数据**，是这一轮唯一能阻止
+    「再加一类资源就再复制一个页面」的结构性手段；而按类型真实现启用语义，是为了不把
+    「界面上有个开关」误当成「功能已完成」。
+  - 代价：多一层 `Item` 投影（Provider 要把自己的模型翻译成统一形状）；`Item` 刻意**不携带
+    `id` payload**（曾考虑 `@property id raw`，但那会把跨层强转带回来），操作时只回传
+    `identifier` 字符串，由 Provider 内部映射回真实对象。
+  - 落地：`Air2/Core/Resources/**`、`Air2/UI/Screens/Resources/**`、
+    `Air2/UI/Screens/Version/A2VersionSettingsViewController.m`（装配层）、
+    `tests/Core/resource_domain_tests.m` + `tests/Core/run_resource_tests.py`、
+    `.github/workflows/build.yml`（单元测试作业）。
+  - 未纳入本期：在线指纹识别 / 更新检查 / 依赖图（原计划 P5），见
+    `docs/INSTALLED-RESOURCES.md` 的「后续」一节。

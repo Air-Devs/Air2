@@ -30,6 +30,7 @@
 #import "A2World.h"
 #import "A2WorldScanner.h"
 #import "A2WorldResourceProvider.h"
+#import "A2ScreenshotResourceProvider.h"
 #import <zlib.h>
 
 static NSInteger gChecks = 0;
@@ -491,7 +492,53 @@ int main(int argc, const char *argv[]) {
               @"删除后应消失");
         CHECK([fm fileExistsAtPath:worldA], @"删副本不应动到原件");
 
-        // ---------- ⑧ Store ----------
+        // ---------- ⑧ 截图：只列图片、按时间倒序、可删可预览 ----------
+        NSString *shotsDir = [dir stringByAppendingPathComponent:@"screenshots"];
+        [fm createDirectoryAtPath:shotsDir withIntermediateDirectories:YES attributes:nil error:NULL];
+
+        NSString *oldShot = [shotsDir stringByAppendingPathComponent:@"2024-01-01_10.00.00.png"];
+        NSString *newShot = [shotsDir stringByAppendingPathComponent:@"2024-02-02_11.00.00.png"];
+        [@"PNG1" writeToFile:oldShot atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [@"PNG2" writeToFile:newShot atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [@"x" writeToFile:[shotsDir stringByAppendingPathComponent:@"notes.txt"]
+               atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [fm setAttributes:@{ NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970:1700000000] }
+             ofItemAtPath:oldShot error:NULL];
+        [fm setAttributes:@{ NSFileModificationDate: [NSDate dateWithTimeIntervalSince1970:1710000000] }
+             ofItemAtPath:newShot error:NULL];
+
+        A2ScreenshotResourceProvider *shotProvider =
+            [[A2ScreenshotResourceProvider alloc] initWithScreenshotsDirectory:shotsDir];
+        CHECK(shotProvider.kind == A2ResourceKindScreenshot, @"Screenshot Provider kind");
+        CHECK((shotProvider.capabilities & A2ResourceCapabilityDelete) != 0, @"截图应可删");
+        CHECK((shotProvider.capabilities & A2ResourceCapabilityPreview) != 0, @"截图应可预览");
+        CHECK((shotProvider.capabilities & A2ResourceCapabilityToggle) == 0, @"截图不应有开关");
+
+        NSError *shotError = nil;
+        NSArray<A2ResourceItem *> *shots = [shotProvider loadItems:&shotError];
+        CHECK(shots.count == 2, @"只应列出 2 张图片（.txt 跳过），实际 %lu", (unsigned long)shots.count);
+        CHECK([shots.firstObject.identifier isEqualToString:@"2024-02-02_11.00.00.png"],
+              @"新截图应排最上，实际 %@", shots.firstObject.identifier);
+        CHECK([shots.firstObject.displayName isEqualToString:@"2024-02-02_11.00.00"],
+              @"显示名应去掉扩展名");
+        CHECK([shots.firstObject.iconPath isEqualToString:newShot], @"iconPath 应指向原图");
+        CHECK(shots.firstObject.subtitle.length > 0, @"应有大小信息");
+
+        NSError *shotToggleError = nil;
+        CHECK(![shotProvider toggleItemWithIdentifier:shots.firstObject.identifier
+                                              enabled:NO
+                                                error:&shotToggleError],
+              @"截图 toggle 应失败");
+        CHECK(shotToggleError.code == A2ResourceErrorUnsupported, @"应返回 Unsupported");
+
+        CHECK([shotProvider deleteItemWithIdentifier:shots.lastObject.identifier error:&shotError],
+              @"删除截图失败: %@", shotError);
+        CHECK(![fm fileExistsAtPath:oldShot], @"删除后文件应消失");
+        CHECK([fm fileExistsAtPath:newShot], @"不应误删另一张");
+        CHECK([fm fileExistsAtPath:[shotsDir stringByAppendingPathComponent:@"notes.txt"]],
+              @"非图片文件不应被 Provider 动到");
+
+        // ---------- ⑨ Store ----------
         A2ResourceStore *store = [[A2ResourceStore alloc] initWithProviders:@[modProvider, packProvider]];
         CHECK([store hasProviderForKind:A2ResourceKindMod], @"Store 应装配 Mod");
         CHECK([store hasProviderForKind:A2ResourceKindResourcePack], @"Store 应装配 ResourcePack");
