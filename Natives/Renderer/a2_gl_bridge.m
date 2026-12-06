@@ -3442,6 +3442,37 @@ void a2_gl_bridge_swap_buffers(void) {
     // ★2026-11-07 真机 lastlog-216★ MC 每帧 swap 时把 metallum 的帧收掉并呈现到 layer。
     //   不收帧 ⇒ 只在 offscreen colorTex 上画 ⇒ 屏幕全黑。
     a2gl2_metallum_present_now();
+    // ★2026-12-06 lastlog-165★ 读回 RGB=0、alpha 有值：先怀疑颜色写掩码。
+    //   glColorMask 曾在 KW 的 GLES1 拒绝表里被误伤（lastlog-136），若 RGB 三位
+    //   一直是 0，所有绘制都只写 alpha ⇒ 屏幕纯黑但读回 alpha 有梯度。
+    //   每帧读回 GL_COLOR_WRITEMASK；只有 RGB 全 0 时才强制恢复，并只记一次。
+    if (gGLGetIntegerv != NULL && gGlesHandle != NULL) {
+        typedef void (*A2PFN_glColorMask)(unsigned char, unsigned char,
+                                          unsigned char, unsigned char);
+        static A2PFN_glColorMask sColorMask = NULL;
+        static int sLastMask[4] = {-1, -1, -1, -1};
+        static int sForced = 0;
+        if (sColorMask == NULL) {
+            sColorMask = (A2PFN_glColorMask)dlsym(gGlesHandle, "glColorMask");
+        }
+        int mask[4] = {1, 1, 1, 1};
+        gGLGetIntegerv(0x0C23 /*GL_COLOR_WRITEMASK*/, mask);
+        if (mask[0] != sLastMask[0] || mask[1] != sLastMask[1] ||
+            mask[2] != sLastMask[2] || mask[3] != sLastMask[3]) {
+            sLastMask[0] = mask[0]; sLastMask[1] = mask[1];
+            sLastMask[2] = mask[2]; sLastMask[3] = mask[3];
+            a2_log_f(@"[A2-GL-MASK] swap#%lu 颜色写掩码 R=%d G=%d B=%d A=%d",
+                     gA2PresentSwapCalls, mask[0], mask[1], mask[2], mask[3]);
+        }
+        if (sColorMask != NULL && !mask[0] && !mask[1] && !mask[2]) {
+            sColorMask(1, 1, 1, 1);
+            if (!sForced) {
+                sForced = 1;
+                a2_log_criterion(@"[A2-GL-MASK] ★RGB 写掩码全 0 ⇒ 已强制恢复 1,1,1,1（原 A=%d）★",
+                                 mask[3]);
+            }
+        }
+    }
     // ★2026-12-05 lastlog-164★ 改成「首帧后 20~30 秒」触发，不再依赖 swap#120：
     //   这份日志只跑到 20 次 swap，按帧号永远等不到读回/品红方块。
     if (a2_gl_diag_enabled()) {
