@@ -118,3 +118,16 @@ python3 scripts/check_baseline_log.py lastlog.txt --baseline B1 \
 - 在 B-3 落地前，**不要**让两个后端在同一次进程里先后启动 —— `A2JvmHost` 已能拦住
   第二次建 VM（返回 `AlreadyCreated`），但 Pojav 的 `JLI_Launch` 绕过了 host，
   所以那条路仍会撞 `JNI_EEXIST`。这一点写进 Phase 5 的验收项。
+
+- **入口按 Java 版本分流（2026-12-07 合入主线后新增，B-3 接线前必读）**：
+  合并 `cace9bd` 后，`a2_launch.m` 的入口选择变为「`java-8` → JLI；现代 JRE
+  (17/21/25) → JNI」，由 `a2_launch_java_home_is_java8()` + 偏好键 `A2ForceJNIPath`
+  决定，二者都在 native 内部。对两条基线的影响：
+  - **B1（26.2 + java-25，自研）**：`java8=NO` ⇒ JNI，与切换前的基线**完全一致**，
+    45 条 argv 不受影响。
+  - **B2（1.20.1 + java-21，Pojav 期望 JLI）**：`java8=NO` ⇒ 默认 JNI。若 B-3 让
+    Pojav 经统一入口启动，**会从 JLI 变成 JNI** —— 21 上虽不会像 8 那样卡死，但
+    参数/线程语义可能与 Pojav 预期不符。**B-3 必须让 Pojav 显式要求 JLI**
+    （`A2ForceJNIPath=NO`，或在 request/policy 里加「强制 JLI」字段），不得依赖默认值。
+  - 当前 Phase 3 未接线，Pojav 仍走自己的 `pJLI_Launch`，**这条不影响现有行为**，
+    仅登记为接线时的硬约束。
