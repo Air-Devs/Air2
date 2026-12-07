@@ -25,6 +25,13 @@
 //   26.3 的 SDL 窗口在 Pojav 侧黑屏（未修）。「允许」是因为它在高版本上技术上能起 VM，
 //   「默认」不能拿一个已知黑屏的路径当默认。
 //
+// ★2026-12-07 修正：1.0–1.12.2 的默认从 pojav 改为 self★
+//   自研链对老版本走 LWJGL 3.3.3 + lwjglx 兼容层 + KW gl4es（见 A2LaunchSession
+//   的 1.12 分支，wantsLWJGL2=NO），实测 1.0–1.12.2 均能启动，故默认给 self；
+//   pojav 用真 lwjgl-2 fat jar，仍作为可选（allowed 里保留）。
+//   ≤1.6.4 同样改为 self 可跑（实测 1.1）；pojav 对这段未验证，暂不放开。
+//   1.13–1.16.5 仍是 self 缺口（固定管线 GL、无转译接线），只给 pojav —— 不变。
+//
 typedef struct {
     const char *rowID;
     NSInteger  minMajor, minMinor, minPatch;   // patch < 0 ⇒ 该 minor 全含
@@ -46,10 +53,11 @@ static const A2BackendMatrixRowC kA2BackendMatrix[] = {
     { "matrix.1.17-1.20",      1, 17, -1,   1, 20, -1,  17, 3, "self", "self,pojav", "1.17–1.20.x" },
     // 1.13–1.16.5：自研不支持（见文件头说明），只能 pojav。
     { "matrix.1.13-1.16",      1, 13, -1,   1, 16, -1,   8, 3, "pojav", "pojav", "1.13–1.16.5" },
-    // 1.7.10–1.12.2：LWJGL2 链路，只有 pojav 有。
-    { "matrix.1.7-1.12",       1,  7, -1,   1, 12, -1,   8, 2, "pojav", "pojav", "1.7.10–1.12.2" },
-    // ≤1.6.4：明确不支持（不静默失败）。pojav 侧也没有对 1.6 的实例配置。
-    { "matrix.legacy-1.0-1.6", 0,  0, -1,   1,  6, -1,   8, 2, "",      "",      "≤1.6.4" },
+    // 1.0–1.12.2：self 用 LWJGL 3.3.3 + lwjglx 兼容层 + KW gl4es（默认）；
+    //   pojav 用真 lwjgl-2 fat jar（可选）。二者都能跑，默认给自研。
+    { "matrix.1.7-1.12",       1,  7, -1,   1, 12, -1,   8, 2, "self", "self,pojav", "1.7.10–1.12.2" },
+    // ≤1.6.4：self 同样能跑（开发者实测 1.1）；pojav 对这段未验证，暂不放开。
+    { "matrix.legacy-1.0-1.6", 0,  0, -1,   1,  6, -1,   8, 2, "self", "self",      "≤1.6.4" },
 };
 
 static const size_t kA2BackendMatrixCount = sizeof(kA2BackendMatrix) / sizeof(kA2BackendMatrix[0]);

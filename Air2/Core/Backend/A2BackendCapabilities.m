@@ -60,14 +60,22 @@ NSString *const A2BackendIDPojav = @"pojav";
 // ---------------------------------------------------------------------------
 //
 // self 的五条事实（都能在代码里指到出处）：
-//   · java 17/21/25 —— a2_launch 走 JLI，仓内三个档位都验证过；**没有 8**：
-//     LWJGL2 链路（1.12.2 及以前）自研侧从未实现，1.16.5 以下也没跑通过。
-//   · supportsLegacyLWJGL2 = NO —— 同上，这是 1.17 成为硬下界的直接原因。
+//   · java 8/17/21/25 —— 现代档位（17/21/25）走 a2_launch 主链；java-8 用于
+//     1.12.2 及更早（与 lwjglx 兼容层配套，见 A2LaunchSession 的 1.12 分支）。
+//   · supportsLegacyLWJGL2 = YES —— self 跑 1.0~1.12.2 走 **LWJGL 3.3.3 + lwjglx
+//     兼容层 + KW gl4es**（A2LaunchSession 里 wantsLWJGL2=NO、1.12 分支选 333）。
+//     语义是「支持 legacy LWJGL2 API」，实现不是真 lwjgl-2 fat jar。
+//     ★1.13~1.16.5 仍是 self 的缺口（固定管线 GL、无 SFPEW/GL4ES 转译接线），
+//     矩阵那段仍只给 pojav —— 本行能力声明不改变那条产品事实。★
 //   · providesOwnSurface = NO —— surface 由宿主给的 A2GameHostView 提供。
 //   · experimental = NO —— 它是当前默认链路。
 //   · threadPolicy = Dedicated —— `a2_launch_jvm_with_argv` 不要求调用方在主线程，
 //     自研链的线程模型是「`a2_vmloader` 内部起 8MB 大栈线程建 VM」。把它改成 Main
 //     等于改启动链行为，不是能力声明能决定的事。
+//
+// ★2026-12-07 修正★：此前本表写「self 无 java-8 / 不支持 LWJGL2、1.17 是硬下界」，
+//   与 A2LaunchRunner/A2LaunchSession 的实际老版本路径（lwjglx 兼容层）矛盾。
+//   据自研后端实测（1.0~1.12.2、1.17~26.2 均可启动），此处改正。
 //
 // pojav 的五条事实（来源：fix/logging-pojav-renderer @ 1a6deae 的代码）：
 //   · java 8/17/21/25 —— 四档 JRE 都在 CI 产物里；JavaLauncher 侧按版本 JSON 取档。
@@ -82,8 +90,8 @@ NSString *const A2BackendIDPojav = @"pojav";
 //
 static A2BackendCapabilities *A2MakeSelfCapabilities(void) {
     return [[A2BackendCapabilities alloc] initWithBackendID:A2BackendIDSelf
-                                                 javaMajors:[NSSet setWithArray:@[ @17, @21, @25 ]]
-                                      supportsLegacyLWJGL2:NO
+                                                 javaMajors:[NSSet setWithArray:@[ @8, @17, @21, @25 ]]
+                                      supportsLegacyLWJGL2:YES
                                          providesOwnSurface:NO
                                                experimental:NO
                                                threadPolicy:A2JvmThreadPolicyDedicated];

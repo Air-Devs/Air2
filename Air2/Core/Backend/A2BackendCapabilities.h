@@ -38,9 +38,10 @@
 //
 //  ## 这些字段各自作用在哪
 //
-//  · `javaMajors`         —— 与矩阵给出的目标 Java 档求交。1.17 以下不会出现 `self`，
-//                            不是 UI 隐藏，是这里根本不含 8。
-//  · `supportsLegacyLWJGL2` —— 1.12.2 及以前的 LWJGL2 链路。自研侧没有这条路。
+//  · `javaMajors`         —— 与矩阵给出的目标 Java 档求交。self 现含 8（1.12.2 及更早），
+//                            但仍不含其他老档；1.13~1.16.5 的缺口由矩阵（只给 pojav）表达。
+//  · `supportsLegacyLWJGL2` —— 1.12.2 及以前的 legacy LWJGL2 API。self 走 LWJGL3+lwjglx
+//                            兼容层，pojav 走真 lwjgl-2 fat jar，两者均为 YES。
 //  · `providesOwnSurface` —— 是否需要 coordinator 注入 surface（Pojav 自己建 surface，
 //                            self 由宿主给 A2GameHostView）。
 //  · `experimental`       —— UI 上标「实验」。它不参与选择，只影响展示与默认推荐。

@@ -11,8 +11,9 @@
 //    Air2/Core/Backend/A2BackendPolicy.m
 //
 //  为什么这层必须被锁死：
-//    「1.12.2 只能走 pojav」「1.17 以下不出现 self」「JRE 由版本推导」这三条
-//    是本轮改造的产品事实。它们一旦被改错，表现是「用户点启动 → 黑屏」，
+//    「1.0~1.12.2 默认 self（lwjglx 兼容层）」「1.13~1.16.5 只能 pojav」
+//    「JRE 由版本推导」这三条是本轮改造的产品事实。它们一旦被改错，
+//    表现是「用户点启动 → 黑屏」，
 //    而真机复现一次要装包、传 JRE、等 JVM 起来；这一层是**唯一**能在没有设备、
 //    没有 JRE 的情况下把这三条变成红绿灯的地方。
 //
@@ -79,11 +80,11 @@ static void testCapabilities(void) {
     eqStr(selfCaps.backendID, A2BackendIDSelf, @"self 能力表的 backendID 与常量一致");
     eqStr(pojavCaps.backendID, A2BackendIDPojav, @"pojav 能力表的 backendID 与常量一致");
 
-    ok(![selfCaps.javaMajors containsObject:@8], @"★self 不支持 java-8（1.17 是硬下界）");
+    ok([selfCaps.javaMajors containsObject:@8], @"★self 支持 java-8（1.12.2 及更早走 lwjglx）");
     ok([selfCaps.javaMajors containsObject:@17] &&
        [selfCaps.javaMajors containsObject:@21] &&
        [selfCaps.javaMajors containsObject:@25], @"self 支持 java 17/21/25");
-    ok(selfCaps.supportsLegacyLWJGL2 == NO, @"self 不支持 LWJGL2");
+    ok(selfCaps.supportsLegacyLWJGL2 == YES, @"self 支持 legacy LWJGL2（LWJGL3+lwjglx 兼容层）");
     ok(selfCaps.providesOwnSurface == NO, @"self 不自带 surface（由宿主注入）");
 
     ok([pojavCaps.javaMajors containsObject:@8], @"pojav 支持 java-8");
@@ -150,9 +151,9 @@ static void testPolicyGolden(void) {
         { "26.2",   25, "self",  "matrix.modern-26"   },
         { "1.21.1", 21, "self",  "matrix.1.21"        },
         { "1.20.1", 17, "self",  "matrix.1.17-1.20"   },
-        { "1.12.2",  8, "pojav", "matrix.1.7-1.12"    },
+        { "1.12.2",  8, "self",  "matrix.1.7-1.12"    },
         { "1.16.5",  8, "pojav", "matrix.1.13-1.16"   },
-        { "1.7.10",  8, "pojav", "matrix.1.7-1.12"    },
+        { "1.7.10",  8, "self",  "matrix.1.7-1.12"    },
     };
     for (size_t i = 0; i < sizeof(golden) / sizeof(golden[0]); i++) {
         NSString *v = @(golden[i].version);
@@ -176,12 +177,15 @@ static void testPolicyGolden(void) {
             expected == A2JvmThreadPolicyMain ? @"main" : @"dedicated"]);
     }
 
-    // --- 1.12.2 的 allowed 里绝不能出现 self ---
+    // --- 1.12.2 的 allowed 应含 self 且默认 self（自研 lwjglx 兼容层）---
     A2BackendDecision *legacy = [A2BackendPolicy decideWithFacts:Facts(@"1.12.2", 8, 2)
                                                     capabilities:caps];
-    ok(![legacy.allowedBackendIDs containsObject:A2BackendIDSelf],
-       @"★1.12.2 的允许集不含 self（硬下界 1.17）");
-    eqInt((NSInteger)legacy.allowedBackendIDs.count, 1, @"1.12.2 只有一个可用后端");
+    ok([legacy.allowedBackendIDs containsObject:A2BackendIDSelf],
+       @"1.12.2 允许 self（lwjglx 兼容层）");
+    ok([legacy.allowedBackendIDs containsObject:A2BackendIDPojav],
+       @"1.12.2 也允许 pojav（真 lwjgl-2 fat jar）");
+    eqInt((NSInteger)legacy.allowedBackendIDs.count, 2, @"1.12.2 有 self / pojav 两个可用后端");
+    eqStr(legacy.chosenBackendID, A2BackendIDSelf, @"1.12.2 默认 self");
 
     // --- 26.2 允许 pojav 但默认仍是 self ---
     A2BackendDecision *modern = [A2BackendPolicy decideWithFacts:Facts(@"26.2", 25, 3)
@@ -193,12 +197,13 @@ static void testPolicyGolden(void) {
 static void testPolicyRejections(void) {
     NSDictionary<NSString *, A2BackendCapabilities *> *caps = [A2BackendCapabilities registry];
 
-    // ≤1.6.4：明确不支持，不是「静默失败」
+    // ≤1.6.4：self 可跑（实测 1.1），默认 self；pojav 对这段未验证，不放开
     A2BackendDecision *tooOld = [A2BackendPolicy decideWithFacts:Facts(@"1.6.4", 8, 2)
                                                     capabilities:caps];
-    eqStr(tooOld.chosenBackendID, nil, @"1.6.4 不可启动");
-    eqStr(tooOld.reasonCode, A2BackendReasonUnsupported, @"1.6.4 的理由是 matrix.unsupported");
-    ok(!tooOld.isLaunchable, @"1.6.4 isLaunchable = NO");
+    eqStr(tooOld.chosenBackendID, A2BackendIDSelf, @"1.6.4 可启动，默认 self");
+    eqStr(tooOld.reasonCode, @"matrix.legacy-1.0-1.6", @"1.6.4 的理由是 matrix.legacy-1.0-1.6");
+    ok(tooOld.isLaunchable, @"1.6.4 isLaunchable = YES");
+    eqInt((NSInteger)tooOld.allowedBackendIDs.count, 1, @"1.6.4 只允许 self（pojav 未验证）");
 
     // JRE 未安装
     A2BackendFacts *noJre = Facts(@"1.12.2", 8, 2);
@@ -259,12 +264,20 @@ static void testPolicyOverride(void) {
     eqStr(d1.reasonCode, A2BackendReasonUserOverride, @"覆盖生效的理由是 user.override");
 
     // 覆盖到不允许的后端 ⇒ 明确拒绝，仍按默认启动（不静默忽略，也不变成不可启动）
-    A2BackendFacts *f2 = Facts(@"1.12.2", 8, 2);
+    // 1.16.5 段自研不支持（固定管线 GL），只允许 pojav；此处指定 self 应被拒。
+    A2BackendFacts *f2 = Facts(@"1.16.5", 8, 3);
     f2.userOverrideBackendID = A2BackendIDSelf;
     A2BackendDecision *d2 = [A2BackendPolicy decideWithFacts:f2 capabilities:caps];
-    eqStr(d2.chosenBackendID, A2BackendIDPojav, @"1.12.2 指定 self 被拒 ⇒ 仍按 pojav 启动");
+    eqStr(d2.chosenBackendID, A2BackendIDPojav, @"1.16.5 指定 self 被拒 ⇒ 仍按 pojav 启动");
     eqStr(d2.reasonCode, A2BackendReasonUserOverrideRejected,
           @"覆盖被拒的理由是 user.override-rejected");
+
+    // 1.12.2 现在 self 可跑 ⇒ 指定 self 应生效（改动前是拒绝）
+    A2BackendFacts *f2b = Facts(@"1.12.2", 8, 2);
+    f2b.userOverrideBackendID = A2BackendIDSelf;
+    A2BackendDecision *d2b = [A2BackendPolicy decideWithFacts:f2b capabilities:caps];
+    eqStr(d2b.chosenBackendID, A2BackendIDSelf, @"1.12.2 指定 self ⇒ 生效");
+    eqStr(d2b.reasonCode, A2BackendReasonUserOverride, @"生效理由是 user.override");
 
     // 覆盖到根本不存在的后端 ⇒ 同样拒绝
     A2BackendFacts *f3 = Facts(@"26.2", 25, 3);
@@ -276,7 +289,7 @@ static void testPolicyOverride(void) {
     // 判据行：必须带 chosen 与 reason，供真机排障
     A2BackendDecision *d4 = [A2BackendPolicy decideWithFacts:Facts(@"1.12.2", 8, 2)
                                                 capabilities:caps];
-    ok([d4.criterionLine containsString:@"chosen=pojav"], @"判据行含 chosen=pojav");
+    ok([d4.criterionLine containsString:@"chosen=self"], @"判据行含 chosen=self");
     ok([d4.criterionLine containsString:@"reason=matrix.1.7-1.12"], @"判据行含 reason=rowID");
 }
 

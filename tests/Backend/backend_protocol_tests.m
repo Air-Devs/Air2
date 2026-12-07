@@ -120,8 +120,8 @@ static void TestCapabilitiesIsPureData(void) {
 
     A2FailingBackend *p = [A2FailingBackend new];
     ok([[p.capabilities backendID] isEqualToString:A2BackendIDPojav], @"pojav 后端报的 backendID 是 pojav");
-    ok(p.capabilities.supportsLegacyLWJGL2, @"pojav 支持 LWJGL2（1.12.2 的前提）");
-    ok(!a.supportsLegacyLWJGL2, @"self 不支持 LWJGL2 —— 这条要是翻了，1.12.2 会走错后端");
+    ok(p.capabilities.supportsLegacyLWJGL2, @"pojav 支持 LWJGL2（真 lwjgl-2 fat jar）");
+    ok(a.supportsLegacyLWJGL2, @"self 也支持 legacy LWJGL2（LWJGL3+lwjglx 兼容层）");
 }
 
 // ---------------------------------------------------------------------------
