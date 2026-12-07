@@ -272,15 +272,15 @@ def target_ldflags():
     #   改成 -export_dynamic 保留全部默认可见性的 native 入口；main 仍是
     #   全局符号，JLI 二段式 dlsym(RTLD_DEFAULT,"main") 不受影响。
     items = ['"-Wl,-export_dynamic"']
-    # 内建 JIT：Swift 桥对象 + StikJIT.framework 弱链接 + Swift 运行时搜索路径。
-    # 桥对象由构建前脚本/手工编译到 <OBJROOT>/stikjit（见 CMakeLists 的同名段落）。
-    items += [
-        '"-F$(SRCROOT)/Natives/StikJIT"',
-        '"-Wl,-weak_framework,StikJIT"',
-        '"-L$(SDKROOT)/usr/lib/swift"',
-        '"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos"',
-        '"$(OBJROOT)/stikjit/A2StikJITBridge.o"',
-    ]
+    # 内建 JIT 的 Swift 桥（A2StikJITBridge.swift）当前**不参与构建**：
+    #   · 全仓无任何代码直接调用 a2_stikjit_*（A2StikJITProvider 走运行时 dlopen
+    #     加载 StikJIT.framework；A2StikJITBridge.h 仅声明，只依赖 stdint/stddef）；
+    #   · 主线 cace9bd 在生成器里加了 `$(OBJROOT)/stikjit/A2StikJITBridge.o`，却
+    #     没有任何步骤生成它（注释所指的 CMakeLists 段落并不存在）⇒ 链接期直接
+    #     "clang: error: no such file or directory: ...A2StikJITBridge.o"，构建必红。
+    # 故这里不链接桥对象 / framework：构建行为回到基线（基线无这些 flag 且 CI 绿）。
+    # ★将来接线时★：先补一个 Run Script / swiftc 步骤把 A2StikJITBridge.swift 编到
+    #   $(OBJROOT)/stikjit/，再在此恢复 -F / -weak_framework / .o 三项。
     items += ['"-Wl,-U,%s"' % s for s in TERRACOTTA_UNDEFINED_SYMS]
     items += ['"%s"' % s for s in MBEDTLS_LDFLAGS]
     return "(\n\t\t\t\t\t" + ",\n\t\t\t\t\t".join(items) + ",\n\t\t\t\t)"
