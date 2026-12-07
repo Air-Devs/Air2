@@ -1208,4 +1208,36 @@ find Air2 -name '*.m' -o -name '*.h' | xargs wc -l | tail -1
       但按 CONTRIBUTING「行数不作为拆分依据」保留（单一职责：搜索页 + 其私有结果 cell）。
 - 未做：真机端到端验证（本机无 Xcode）；CurseForge `categoryIds` 多选需真机联调确认是否收敛。
 
+---
+
+## 第十一章 2026-12-07：feat/dual-backend 合并主线 cace9bd
+
+> 本节记录双后端分支与主线的合并结果与当前冻结边界，供上下文重置后快速接续。
+
+**合并内容**：`feat/dual-backend` 合入 `origin/merge14-mainline @ cace9bd`（4 个提交：
+legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
+
+**CI**：run `47823337900`（commit `9355fc4`）全绿 —— 规范检查 / 单元测试 /
+编译打包（IPA 212MB）。
+
+**合并时处理的两个问题**：
+1. `A2LauncherViewController.m` 唯一冲突：两边都在把系统 ActionSheet 换成
+   `A2OptionSheet`（同一重构），保留本分支的 weak 提升版 handler（防成环）。
+2. 主线 `gen_xcodeproj.py` 引入了 `$(OBJROOT)/stikjit/A2StikJITBridge.o` 链接项，
+   却没有任何步骤生成它（注释所指 CMakeLists 段落不存在，主线 checked-in 的
+   pbxproj 里也没这项）⇒ CI 链接必红。已移除该项：全仓无代码直接调用
+   `a2_stikjit_*`，A2StikJITProvider 走运行时 dlopen 加载 framework。将来真正
+   接线 StikJIT 时，补一个 swiftc Run Script 生成 `.o` 再恢复链接项。
+
+**JVM 入口现状（防踩坑）**：
+- 自研（B1，java-25）默认 **JNI**（`a2ForceJNI` 默认 YES），与合并前一致。
+- Pojav（B2，java-21）原本走 **JLI**（`pJLI_Launch`）。合并后 native 入口按
+  Java 版本分流：java-8→JLI、现代→JNI。**B2 若经统一入口启动会变成 JNI** ——
+  B-3 接线时必须让 Pojav 显式要求 JLI（`A2ForceJNIPath=NO` 或 request 加字段），
+  不得依赖默认值。详见 `docs/PHASE2-CUTOVER.md` 第六节。
+
+**当前冻结边界（2026-12-07 ~ 12-11 无测试设备）**：
+- ❄️ Phase 2（自研链切到 `A2JvmHost`）与 Phase 3（Pojav 接线）：需真机验证，**冻结**。
+- ✅ 可安全推进：纯逻辑 + 单测 + CI 可证明的部分（不碰 native / 启动链 / UI 运行时）。
+
 
