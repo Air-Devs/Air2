@@ -24,6 +24,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <string.h>
+#include <stdlib.h>
 
 // 鼠标左键（官方 glfw3.h：GLFW_MOUSE_BUTTON_LEFT = GLFW_MOUSE_BUTTON_1 = 0）
 #define A2_GLFW_MOUSE_BUTTON_LEFT 0
@@ -131,6 +132,8 @@ static int a2_glfw_mods_from_flags(UIKeyModifierFlags flags) {
 @implementation A2GlfwView
 {
     NSTimer *_a2HoldTimer;
+    NSTimer *_a2TapReleaseTimer;
+    BOOL     _a2TapReleasePending;
     BOOL     _a2LeftPressed;
     CGPoint  _a2DownPoint;
     NSTimeInterval _a2DownTime;
@@ -309,6 +312,18 @@ static int a2_glfw_mods_from_flags(UIKeyModifierFlags flags) {
 static const CGFloat kA2TapSlop = 8.0;
 static const NSTimeInterval kA2HoldDelay = 0.25;
 
+// ★Classic 轻点保持★ 给 press/release 之间留时间（默认 0 = 原行为）。
+static int a2_tap_hold_ms(void) {
+    static int ms = -1;
+    if (ms < 0) {
+        const char *v = getenv("A2_TAP_HOLD_MS");
+        ms = (v != NULL) ? atoi(v) : 0;
+        if (ms < 0) ms = 0;
+        if (ms > 1000) ms = 1000;
+    }
+    return ms;
+}
+
 - (void)noteFirstTouch:(CGPoint)p {
     if (!self.touchLogged) {
         self.touchLogged = YES;
@@ -336,6 +351,14 @@ static const NSTimeInterval kA2HoldDelay = 0.25;
     }
     if (t == nil) {
         return;
+    }
+    if (_a2TapReleaseTimer != nil) {
+        [_a2TapReleaseTimer invalidate];
+        _a2TapReleaseTimer = nil;
+        if (_a2TapReleasePending) {
+            _a2TapReleasePending = NO;
+            [self postButton:A2_GLFW_MOUSE_BUTTON_LEFT action:A2_GLFW_RELEASE mods:0];
+        }
     }
     CGPoint p = [t locationInView:self];
     BOOL wasIdle = (self.activeTouches == 0);
@@ -437,8 +460,26 @@ static const NSTimeInterval kA2HoldDelay = 0.25;
             extern int a2_glfw_input_is_grabbing(void);
             if (!a2_glfw_input_is_grabbing()) [self postCursor:up];
             [self postButton:A2_GLFW_MOUSE_BUTTON_LEFT action:A2_GLFW_PRESS mods:0];
-            [self postButton:A2_GLFW_MOUSE_BUTTON_LEFT action:A2_GLFW_RELEASE mods:0];
-            a2_log_f(@"[A2-GLFW] 轻点 ⇒ 合成一次左键点击 (%.0f,%.0f)", up.x, up.y);
+            int holdMs = a2_tap_hold_ms();
+            if (holdMs > 0) {
+                _a2TapReleasePending = YES;
+                __weak typeof(self) weakSelf2 = self;
+                _a2TapReleaseTimer = [NSTimer scheduledTimerWithTimeInterval:(holdMs / 1000.0)
+                                                                    repeats:NO
+                                                                      block:^(NSTimer *tm) {
+                    A2GlfwView *s2 = weakSelf2;
+                    if (s2 == nil) return;
+                    s2->_a2TapReleaseTimer = nil;
+                    if (s2->_a2TapReleasePending) {
+                        s2->_a2TapReleasePending = NO;
+                        [s2 postButton:A2_GLFW_MOUSE_BUTTON_LEFT action:A2_GLFW_RELEASE mods:0];
+                    }
+                }];
+                a2_log_f(@"[A2-GLFW] 轻点 ⇒ 左键按下 (%.0f,%.0f)，%dms 后释放", up.x, up.y, holdMs);
+            } else {
+                [self postButton:A2_GLFW_MOUSE_BUTTON_LEFT action:A2_GLFW_RELEASE mods:0];
+                a2_log_f(@"[A2-GLFW] 轻点 ⇒ 合成一次左键点击 (%.0f,%.0f)", up.x, up.y);
+            }
         }
 
         if (_a2LeftPressed) {
@@ -511,20 +552,27 @@ static const NSTimeInterval kA2HoldDelay = 0.25;
 // ============================================================================
 //  合成输入投递口（旧路径；改造后由 A2InputRouter 转调）
 // ============================================================================
-/// ★光标位置★（★单位 = 逻辑点，不要乘屏幕缩放★）。
-/// ★2026-10-18 实测★ 单点触控坐标本来就是准的（用户验证），乘 screen scale 会变成 3 倍偏移；
-///   （老 Air 的 touchHotbar 那处乘 scale 是热点条的另一条通道，与光标位置不同源。）
+/// ★光标位置★（输出单位 = 物理像素，与 glfwGetWindowSize 同口径）。
+/// ★2026-12-05 lastlog-160★ 窗口尺寸改回老 Air 的像素口径后，光标也必须
+///   乘 contentsScale：否则 MC 的窗口是 2622x1206、鼠标只报到 874x402，
+///   点击会全部挤到左上 1/3。触摸源仍是 UIView 逻辑点，这里做唯一一次换算。
 /// 实现只有这一份：A2GlfwView 的 -postCursor:、A2GameHostView 的 sink、路由器退化路径都调它。
 /// 调用点：见上（三处），没有第四处。
 void a2_glfw_input_post_cursor(long window, double x, double y) {
+    double px = x, py = y;
+    A2GlfwSurface surf;
+    if (a2_glfw_window_surface(window, &surf)) {
+        if (surf.contentScaleX > 0.0f) px = x * (double)surf.contentScaleX;
+        if (surf.contentScaleY > 0.0f) py = y * (double)surf.contentScaleY;
+    }
     A2GlfwEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.window = window;
     ev.type = A2_GLFW_EVENT_CURSOR_POS;
-    ev.d0 = x;
-    ev.d1 = y;
+    ev.d0 = px;
+    ev.d1 = py;
     // ★26.3★ 指针位置同步进 SDL（SdlInputBridge 用 lastX/lastY 给按键事件定位）
-    a2_sdl_input_cursor(x, y);
+    a2_sdl_input_cursor(px, py);
     a2_glfw_event_post(&ev);
 }
 

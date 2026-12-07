@@ -2328,17 +2328,21 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "93f73e8";
+				CURRENT_PROJECT_VERSION = "8209005";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
+				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/Natives",
 					"$(SRCROOT)/Natives/Context",
+					"$(SRCROOT)/Natives/Controls",
 					"$(SRCROOT)/Natives/Support",
 					"$(SRCROOT)/Natives/Renderer",
 					"$(SRCROOT)/Natives/Input",
+					"$(SRCROOT)/Natives/OwnGlfw",
+					"$(SRCROOT)/Natives/StikJIT",
 					"$(SRCROOT)/Libraries/ThirdParty/mbedtls/include",
 				);
 				INFOPLIST_FILE = "Air2/Info.plist";
@@ -2348,6 +2352,12 @@
 				);
 				MARKETING_VERSION = "0.1.0";
 				OTHER_LDFLAGS = (
+					"-Wl,-export_dynamic",
+					"-F$(SRCROOT)/Natives/StikJIT",
+					"-Wl,-weak_framework,StikJIT",
+					"-L$(SDKROOT)/usr/lib/swift",
+					"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos",
+					"$(OBJROOT)/stikjit/A2StikJITBridge.o",
 					"-Wl,-U,_terracotta_ios_start",
 					"-Wl,-U,_terracotta_ios_get_state",
 					"-Wl,-U,_terracotta_ios_set_waiting",
@@ -2374,17 +2384,21 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "93f73e8";
+				CURRENT_PROJECT_VERSION = "8209005";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
+				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
 				GENERATE_INFOPLIST_FILE = "NO";
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/Natives",
 					"$(SRCROOT)/Natives/Context",
+					"$(SRCROOT)/Natives/Controls",
 					"$(SRCROOT)/Natives/Support",
 					"$(SRCROOT)/Natives/Renderer",
 					"$(SRCROOT)/Natives/Input",
+					"$(SRCROOT)/Natives/OwnGlfw",
+					"$(SRCROOT)/Natives/StikJIT",
 					"$(SRCROOT)/Libraries/ThirdParty/mbedtls/include",
 				);
 				INFOPLIST_FILE = "Air2/Info.plist";
@@ -2394,6 +2408,12 @@
 				);
 				MARKETING_VERSION = "0.1.0";
 				OTHER_LDFLAGS = (
+					"-Wl,-export_dynamic",
+					"-F$(SRCROOT)/Natives/StikJIT",
+					"-Wl,-weak_framework,StikJIT",
+					"-L$(SDKROOT)/usr/lib/swift",
+					"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos",
+					"$(OBJROOT)/stikjit/A2StikJITBridge.o",
 					"-Wl,-U,_terracotta_ios_start",
 					"-Wl,-U,_terracotta_ios_get_state",
 					"-Wl,-U,_terracotta_ios_set_waiting",

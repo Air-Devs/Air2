@@ -44,7 +44,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface A2LaunchAlertPresenter : NSObject
 
-/// 可承载模态的顶层控制器（key window 根 → 沿 presentedViewController 逐层下钻）。
+/// 当前应挂载 UI 的窗口（优先前台 scene 的 keyWindow，其次该 scene 的首个窗口）。
+/// ★不要再用 `UIApplication.keyWindow`★：iOS 13 起窗口归 scene 管理，多 scene 下它常为 nil。
++ (nullable UIWindow *)topWindow;
+
+/// 可承载模态的顶层控制器（topWindow 根 → 沿 presentedViewController 逐层下钻）。
 /// 无可用窗口 / 根控制器为空 ⇒ nil（调用方须按「呈现不了」处理，不许静默当成已确认）。
 + (nullable UIViewController *)topViewController;
 

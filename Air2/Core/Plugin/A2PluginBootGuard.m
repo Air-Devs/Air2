@@ -132,6 +132,12 @@ static NSDictionary<NSString *, id> *_Nullable A2BootGuardReadMarker(NSString *p
     return guard;
 }
 
+/// 头文件标了 NS_UNAVAILABLE；实现保留只为满足声明/实现一致性检查，
+/// 同时避免 NSObject 的 init 绕过目录初始化留下空路径。
+- (instancetype)init {
+    return [self initWithPluginsDirectory:nil];
+}
+
 - (instancetype)initWithPluginsDirectory:(nullable NSString *)pluginsDirectory {
     self = [super init];
     if (self) {

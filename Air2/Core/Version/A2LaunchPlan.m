@@ -507,21 +507,17 @@ static NSString *A2PlanMavenRelativePath(NSString *mavenName) {
     BOOL a2useMirror = (a2mirrorVal == nil) ? YES : [NSUserDefaults.standardUserDefaults boolForKey:@"A2UseMirrorCodeCache"];
     [A2Log criterion:@"[A2JIT] MirrorMappedCodeCache=%d（键 A2UseMirrorCodeCache 未设 ⇒ 默认开；设 NO 可关）",
           (int)a2useMirror];
-    //   ★java-8 也必须给★（真机：同包 26.2 能开、1.7.10/1.12.2 建 VM 崩，
-    //     因为 java-8 的 libjvm 同样需要走「调试器 JIT 映射」这条路；缺这个 flag 时
-    //     JNI_CreateJavaVM 直接 rc=-1、崩在 InstanceKlass::initialize）。
-    //     显式偏好键 A2UseMirrorCodeCache=NO 仍可关掉做对照。
-    // ★2026-11-08 对齐老 Air [ISSUE-FIX] #70★
-    //   老 Air 原文：Java 8 runtime -> skip -XX:+MirrorMappedCodeCache。
-    //   它靠「预先下发的 UniversalJIT26Extension.js」让 brk #0x69 有人服务，
-    //   代码缓存走普通映射 ⇒ 没有 RX/RW 双别名 ⇒ CodeHeap 记账不会乱。
-    //   我们之前不开 Mirror 卡死，是因为探针跑在 Extension 下发之前（顺序反了），
-    //   现在 A2LegacyJITGate 已改成先下发 Extension 再探。
-    if (javaMajorVersion == 8) {
-        [A2Log criterion:@"[A2-JIT] java-8 跳过 -XX:+MirrorMappedCodeCache（老 Air #70 同款）"];
-    } else if (a2useMirror && javaMajorVersion >= 17) {
+    // ★2026-12-05 真机结论（lastlog-64）★
+    //   java-8 的 Corretto 8u472 同样必须走 MirrorMappedCodeCache：
+    //   · 缺 flag / 缺 XNU_HAS_TXM ⇒ 退回普通 mmap，call_stub 卡在 code cache +0xc0；
+    //   · 默认下发 + XNU_HAS_TXM=1 ⇒ [JIT26] Requesting 64MB → Got JIT mapping → VM 通过。
+    //   因此 java-8 也默认加；要回退做对照，设偏好键 A2UseMirrorCodeCache=NO。
+    //   注意：Pojav 1.8.0 的 libjvm 不认识该 flag；本包固定 Corretto 8u472。
+    if (a2useMirror && (javaMajorVersion == 8 || javaMajorVersion >= 17)) {
         [options addObject:@"-XX:+MirrorMappedCodeCache"];
-        [A2Log criterion:@"[A2-JIT] 下发 -XX:+MirrorMappedCodeCache（java-%ld）", (long)javaMajorVersion];
+        [A2Log criterion:@"[A2-JIT] 下发 -XX:+MirrorMappedCodeCache（java-%ld；默认开）", (long)javaMajorVersion];
+    } else if (javaMajorVersion == 8) {
+        [A2Log criterion:@"[A2-JIT] java-8 跳过 -XX:+MirrorMappedCodeCache（A2UseMirrorCodeCache=NO）"];
     }
 
     // ---- ③‴ 建 VM 卡死诊断（★临时★）----
@@ -574,11 +570,29 @@ static NSString *A2PlanMavenRelativePath(NSString *mavenName) {
     //   （module java.base does not "opens java.net"）——Java 9+ 用反射 addURL 已不可行。
     //   ⇒ 默认开；要退回反射路径可置 A2UseSystemClassLoader = NO。
     {
+        // ★Java 8 默认不用自定义系统类加载器★：A2GameClassLoader 在 JLI/JNI 的
+        //   Threads::create_vm 阶段会参与 System/ClassLoader 的早期初始化，真机
+        //   lastlog-59 的 JavaMain 栈停在 InstanceKlass::call_class_initializer_impl。
+        //   A2Entry 对 Java 8 有「反射 URLClassLoader.addURL」兜底；1.12.2 原版
+        //   不需要自定义加载器。Java 9+ 仍默认开（模块系统下反射 addURL 不可行）。
+        BOOL java8 = (javaMajorVersion == 8);
         id sclVal = [NSUserDefaults.standardUserDefaults objectForKey:@"A2UseSystemClassLoader"];
-        BOOL useScl = (sclVal == nil) ? YES : [NSUserDefaults.standardUserDefaults boolForKey:@"A2UseSystemClassLoader"];
+        BOOL useScl = (sclVal == nil) ? !java8
+                                      : [NSUserDefaults.standardUserDefaults boolForKey:@"A2UseSystemClassLoader"];
         if (useScl) {
             [options addObject:[NSString stringWithFormat:@"-Djava.system.class.loader=%@", A2LaunchGameClassLoaderName]];
+        } else {
+            [A2Log criterion:@"[A2-JRE] java-8 跳过 -Djava.system.class.loader（A2Entry 走反射 addURL 兜底）"];
         }
+    }
+
+    // ★Java 8 类初始化卡死诊断★：-verbose:class 是 Java 8 支持的语法；
+    //   输出走 stdout，由 a2_jli_launch_raw 在第二次 JLI 前把 stdout dup 到 stderr。
+    if (javaMajorVersion == 8) {
+        [options addObject:@"-verbose:class"];
+        // ★2026-12-05★ TraceClassInitialization 是 develop-only 旗标，product VM 会直接
+        //   报 "develop and is available only in debug version of VM" 并拒绝建 VM；
+        //   PrintCompilation 也没必要常驻。保留 -verbose:class 即可。
     }
 
     // ---- ★模块开放（Java 17+ 必需）★ ----

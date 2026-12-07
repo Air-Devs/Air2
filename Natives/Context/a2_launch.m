@@ -310,6 +310,20 @@ static int a2_run_main(JNIEnv *env, NSString *mainClass, NSArray<NSString *> *ar
     return 0;
 }
 
+/// 所选 javaHome 是否为 Java 8（决定入口：Java 8 必须走 JLI；JNI 会在
+/// InstanceKlass::call_class_initializer_impl 卡死）。先看目录名，再读 release 兜底。
+static BOOL a2_launch_java_home_is_java8(NSString *javaHome) {
+    if (javaHome.length == 0) return NO;
+    if ([javaHome.lastPathComponent containsString:@"java-8"]) return YES;
+    NSString *releasePath = [javaHome stringByAppendingPathComponent:@"release"];
+    NSString *release = [NSString stringWithContentsOfFile:releasePath
+                                                 encoding:NSUTF8StringEncoding
+                                                    error:NULL];
+    if (release.length == 0) return NO;
+    return [release containsString:@"JAVA_VERSION=\"1.8"] ||
+           [release containsString:@"JAVA_VERSION=\"8"];
+}
+
 // ============================================================================
 // 启动编排
 // ============================================================================
@@ -478,51 +492,58 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
     //   JNI_CreateJavaVM 路径 —— 该路径保留但不再默认。
     // ============================================================================
     {
-        // ★诊断开关★ A2ForceJNIPath=YES ⇒ 跳过 JLI，强制走下面的 JNI_CreateJavaVM 路径。
-        // ★默认走 JNI★（JLI 版真机一启动就闪退，先以 JNI 为准做诊断）；
-        //   要试 JLI 就把偏好键 A2ForceJNIPath 显式置 NO。
+        // ★入口选择★ 老 Air 的 Java 8 走 libjli；只有 JLI 不可用才回退 JNI_CreateJavaVM。
+        //   真机证据：java-8 上 JNI_CreateJavaVM 会停在
+        //   InstanceKlass::call_class_initializer_impl 永不返回（见 a2_jli_entry.h 文件头）。
+        //   现代 JRE（17/21/25）保持 m14 现状：默认 JNI。
+        //   诊断覆盖：偏好键 A2ForceJNIPath=YES/NO 显式指定时优先。
         id a2ForceJNIVal = [NSUserDefaults.standardUserDefaults objectForKey:@"A2ForceJNIPath"];
-        // ★2026-11-07 老 Air 对照★ 它走 libjli；我们一直强制 JNI 直连。
-    //   默认改为 NO（走 JLI），与老 Air 一致。
-    BOOL a2ForceJNI = (a2ForceJNIVal == nil) ? YES : [NSUserDefaults.standardUserDefaults boolForKey:@"A2ForceJNIPath"];
+        BOOL java8 = a2_launch_java_home_is_java8(input.javaHome);
+        BOOL a2ForceJNI = (a2ForceJNIVal == nil)
+            ? !java8
+            : [NSUserDefaults.standardUserDefaults boolForKey:@"A2ForceJNIPath"];
         if (a2ForceJNI) {
-            a2_log_f(@"[RT-P1] ★A2ForceJNIPath=YES ⇒ 跳过 JLI，强制走 JNI_CreateJavaVM★");
+            a2_log_f(@"[RT-P1] ★A2ForceJNIPath=YES ⇒ 跳过 JLI，强制走 JNI_CreateJavaVM★（java8=%d）",
+                     java8 ? 1 : 0);
+        } else {
+            a2_log_f(@"[RT-P1] 入口=JLI（java8=%d；老 Air 同款；JNI 在 java-8 上会卡死 VM 初始化）",
+                     java8 ? 1 : 0);
         }
         if (!a2ForceJNI) {
-        NSArray<NSString *> *jliArgv = a2_jli_build_argv(input.javaHome, [builder rawOptions],
-                                                         builder.classpath, builder.mainClass,
-                                                         builder.programArgs);
-        a2_progress_enter(A2StageJVMStarting);   // 阶段6：JLI 即将接管（建 VM 在它内部完成）
-        // 阶段7 与老线同款语义：JLI_Launch 起 JVM 后本线程就阻塞在这个调用里，
-        // 直到主类 main 结束（老线把「等待首帧」压在这里，遮罩由 Java 侧首帧回调撤）。
-        a2_progress_enter(A2StageWaitingFirstFrame);
-        int jliRC = 0;
-        // JLI_Launch 内部建 VM；调用前先置位：即使随后失败回退 JNI，本进程也已经
-        // 尝试过 VM 创建，App 层再点启动时按「需要重启」处理，避免第二次建 VM。
-        gA2JvmCreated = 1;
-        int lrc = a2_vm_launch_with_jli(input.javaHome, jliArgv, builder.classpath,
-                                        builder.mainClass, &jliRC);
-        if (lrc == A2JLIRCCalled) {
-            // JLI 已经把主类 main 跑完（建 VM 也由它完成）⇒ 绝不再走 a2_run_main（会二次派发）
-            if (jliRC == 0) {
-                a2_progress_enter(A2StageCompleted);
-                a2_log_f(@"[RT-P1] JLI 入口：主类 main 正常结束、JLI_Launch 返回 rc=0（本次启动收尾）");
-                return 0;
+            NSArray<NSString *> *jliArgv = a2_jli_build_argv(input.javaHome, [builder rawOptions],
+                                                             builder.classpath, builder.mainClass,
+                                                             builder.programArgs);
+            a2_progress_enter(A2StageJVMStarting);   // 阶段6：JLI 即将接管（建 VM 在它内部完成）
+            // 阶段7 与老线同款语义：JLI_Launch 起 JVM 后本线程就阻塞在这个调用里，
+            // 直到主类 main 结束（老线把「等待首帧」压在这里，遮罩由 Java 侧首帧回调撤）。
+            a2_progress_enter(A2StageWaitingFirstFrame);
+            int jliRC = 0;
+            // JLI_Launch 内部建 VM；调用前先置位：即使随后失败回退 JNI，本进程也已经
+            // 尝试过 VM 创建，App 层再点启动时按「需要重启」处理，避免第二次建 VM。
+            gA2JvmCreated = 1;
+            int lrc = a2_vm_launch_with_jli(input.javaHome, jliArgv, builder.classpath,
+                                            builder.mainClass, &jliRC);
+            if (lrc == A2JLIRCCalled) {
+                // JLI 已经把主类 main 跑完（建 VM 也由它完成）⇒ 绝不再走 a2_run_main（会二次派发）
+                if (jliRC == 0) {
+                    a2_progress_enter(A2StageCompleted);
+                    a2_log_f(@"[RT-P1] JLI 入口：主类 main 正常结束、JLI_Launch 返回 rc=0（本次启动收尾）");
+                    return 0;
+                }
+                a2_progress_fail(A2StageWaitingFirstFrame, [NSString stringWithFormat:@"JLI rc=%d", jliRC]);
+                a2_log_fatal(@"[RT-P1] JLI 入口：主类 main 结束但 JLI_Launch 返回 rc=%d（非 0 ⇒ 启动器/主类异常退出）", jliRC);
+                return -13;
             }
-            a2_progress_fail(A2StageWaitingFirstFrame, [NSString stringWithFormat:@"JLI rc=%d", jliRC]);
-            a2_log_fatal(@"[RT-P1] JLI 入口：主类 main 结束但 JLI_Launch 返回 rc=%d（非 0 ⇒ 启动器/主类异常退出）", jliRC);
-            return -13;
-        }
-        if (!a2_jli_should_fallback(lrc)) {
-            // 入参非法（javaHome/主类/argv 空）：不靠回退掩盖 —— 同一份错参数换条路只会再错一次
-            a2_progress_fail(A2StageJVMStarting, [NSString stringWithFormat:@"JLI 入参非法 rc=%d", lrc]);
-            a2_log_fatal(@"[RT-P1] JLI 入口入参非法 rc=%d（javaHome/主类/argv 为空）⇒ 不启动，也不回退", lrc);
-            return -14;
-        }
-        // JLI 不可用 ⇒ 保留的 JNI_CreateJavaVM 路径（异常安全网；默认已不是主路）
-        a2_log_f(@"[RT-P1] JLI 入口不可用 rc=%d（libjli 打不开或缺 JLI_Launch）⇒ 回退 JNI_CreateJavaVM 路径", lrc);
-    }
+            if (!a2_jli_should_fallback(lrc)) {
+                // 入参非法（javaHome/主类/argv 空）：不靠回退掩盖 —— 同一份错参数换条路只会再错一次
+                a2_progress_fail(A2StageJVMStarting, [NSString stringWithFormat:@"JLI 入参非法 rc=%d", lrc]);
+                a2_log_fatal(@"[RT-P1] JLI 入口入参非法 rc=%d（javaHome/主类/argv 为空）⇒ 不启动，也不回退", lrc);
+                return -14;
+            }
+            // JLI 不可用 ⇒ 保留的 JNI_CreateJavaVM 路径（异常安全网；默认已不是主路）
+            a2_log_f(@"[RT-P1] JLI 入口不可用 rc=%d（libjli 打不开或缺 JLI_Launch）⇒ 回退 JNI_CreateJavaVM 路径", lrc);
         }   // if (!a2ForceJNI)
+    }
 
     // ---- R2：定位 libjvm + 建 VM ----
     NSString *libjvm = a2_vm_resolve_libjvm(input.javaHome);

@@ -43,6 +43,10 @@ int a2_gl2_shim_enabled(void);
 /// 未启用 / 未实现的名字都返回 NULL ⇒ 调用方行为与接入前完全一致。
 void *a2_gl2_shim_lookup(const char *name);
 
+/// 当前配置是否走 metallum 后端（只读环境变量，不触发安装）。
+/// 调用点：a2_gl2_jni_bind.m 的纹理接缝 —— metallum 用 Metal 纹理，其余走 ANGLE GLES。
+int a2_gl2_shim_backend_is_metallum(void);
+
 #ifdef __cplusplus
 }
 #endif

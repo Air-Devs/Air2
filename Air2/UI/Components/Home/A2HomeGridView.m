@@ -43,6 +43,9 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
 @property (nonatomic, strong) UILongPressGestureRecognizer *dragGesture;
 /// 浏览态长按卡片 → 进编辑；与拖动长按分开，避免一上来就浮卡。
 @property (nonatomic, strong) UILongPressGestureRecognizer *editLongPress;
+/// 拖拽触觉：浮起=中impact，落下=轻选择。生成器复用，避免每次现建导致延迟。
+@property (nonatomic, strong) UIImpactFeedbackGenerator *liftFeedback;
+@property (nonatomic, strong) UISelectionFeedbackGenerator *dropFeedback;
 
 @property (nonatomic, strong, nullable) NSArray<A2HomePlacement *> *lastPlacements;
 @property (nonatomic, assign, readwrite) NSInteger currentColumnCount;
@@ -88,6 +91,8 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
 
 - (void)setupSubviews {
     _cardViews = [NSMutableArray array];
+    _liftFeedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    _dropFeedback = [UISelectionFeedbackGenerator new];
 
     _scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     _scrollView.alwaysBounceVertical = YES;
@@ -402,9 +407,8 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
 - (void)liftCardView:(A2HomeCardView *)cardView {
     cardView.layer.zPosition = 1000;
     // 触觉：M3 / iOS 惯例的「浮起」反馈（air2-ui §五：中=impact）。
-    UIImpactFeedbackGenerator *feedback =
-        [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    [feedback impactOccurred];
+    [_liftFeedback prepare];
+    [_liftFeedback impactOccurred];
     // 浮起只抬 elevation 档 + state layer（M3），不自己编阴影/缩放数值。
     [cardView setLifted:YES];
 }
@@ -414,6 +418,8 @@ static CGFloat const A2HomeGridBannerHeight = 34.0;
     _scrollView.scrollEnabled = YES;
     cardView.layer.zPosition = 0;
     [cardView setLifted:NO];
+    // 落下给一个轻反馈，闭环「浮起 → 吸附」的手感。
+    [_dropFeedback selectionChanged];
 
     if (self.profile.layout == A2HomeLayoutModeFree) {
         [self commitFreePositionForCardView:cardView atPoint:point];

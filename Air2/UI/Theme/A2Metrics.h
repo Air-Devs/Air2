@@ -111,6 +111,12 @@ UIKIT_EXTERN const NSTimeInterval A2CardStaggerDelay;
 
 #pragma mark - 动画器
 
+/// 系统「减弱动态效果」是否开启。
+///
+/// 开启后弹簧动画器退化为瞬时切换，卡片入场只保留淡入，
+/// 按压反馈只保留 state layer，不再做缩放 / 位移。
+BOOL A2ReduceMotionEnabled(void);
+
 UIViewPropertyAnimator *A2SpringAnimator(NSTimeInterval duration);
 UIViewPropertyAnimator *A2StandardSpring(void);
 /// 更"软"的弹簧，适合大面积元素

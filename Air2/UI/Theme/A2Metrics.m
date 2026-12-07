@@ -90,7 +90,26 @@ const NSUInteger A2CardStaggerLimit = 6;
 
 #pragma mark - 动画器
 
+BOOL A2ReduceMotionEnabled(void) {
+    return UIAccessibilityIsReduceMotionEnabled();
+}
+
+/// 线性/缓出动画器：给「减弱动态效果」的瞬时切换和纯淡入使用。
+/// UIViewPropertyAnimator 没有裸的 initWithDuration:，必须带 timingParameters。
+static UIViewPropertyAnimator *A2EaseOutAnimator(NSTimeInterval duration) {
+    UICubicTimingParameters *params =
+        [[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveEaseOut];
+    return [[UIViewPropertyAnimator alloc] initWithDuration:duration timingParameters:params];
+}
+
+/// 「减弱动态效果」下的瞬时动画器：保留 UIViewPropertyAnimator 的
+/// completion 语义，但不再有可见的弹簧 / 位移。
+static UIViewPropertyAnimator *A2InstantAnimator(void) {
+    return A2EaseOutAnimator(0.01);
+}
+
 UIViewPropertyAnimator *A2SpringAnimator(NSTimeInterval duration) {
+    if (A2ReduceMotionEnabled()) return A2InstantAnimator();
     UISpringTimingParameters *params =
         [[UISpringTimingParameters alloc] initWithDampingRatio:A2SpringDamping
                                               initialVelocity:CGVectorMake(0, A2SpringVelocity)];
@@ -103,6 +122,7 @@ UIViewPropertyAnimator *A2StandardSpring(void) {
 
 /// 更软的弹簧：damping 高、初速低，适合大面积元素（背景、抽屉）
 UIViewPropertyAnimator *A2SoftSpring(NSTimeInterval duration) {
+    if (A2ReduceMotionEnabled()) return A2InstantAnimator();
     UISpringTimingParameters *params =
         [[UISpringTimingParameters alloc] initWithDampingRatio:0.88
                                               initialVelocity:CGVectorMake(0, 0.1)];
@@ -112,6 +132,7 @@ UIViewPropertyAnimator *A2SoftSpring(NSTimeInterval duration) {
 /// MD3 Expressive 风格：回弹更强，用于「启动游戏」这类强调操作。
 /// 系统自带的 damping 在 0.7 附近会明显「弹一下」，正是 expressive 的观感。
 UIViewPropertyAnimator *A2ExpressiveSpring(NSTimeInterval duration) {
+    if (A2ReduceMotionEnabled()) return A2InstantAnimator();
     UISpringTimingParameters *params =
         [[UISpringTimingParameters alloc] initWithDampingRatio:0.72
                                               initialVelocity:CGVectorMake(0, 0.5)];
@@ -128,6 +149,23 @@ UIViewPropertyAnimator *A2AnimateCardEntrance(NSArray<UIView *> *views,
                                               CGFloat staggerDelay,
                                               void (^completion)(void)) {
     if (views.count == 0) return nil;
+
+    // 减弱动态效果：去掉上浮与逐个延迟，只做一次短淡入。
+    if (A2ReduceMotionEnabled()) {
+        for (UIView *v in views) {
+            v.alpha = 0;
+            v.transform = CGAffineTransformIdentity;
+        }
+        UIViewPropertyAnimator *a = A2EaseOutAnimator(0.15);
+        [a addAnimations:^{
+            for (UIView *v in views) v.alpha = 1;
+        }];
+        if (completion) {
+            [a addCompletion:^(UIViewAnimatingPosition pos) { completion(); }];
+        }
+        [a startAnimation];
+        return a;
+    }
 
     __block UIViewPropertyAnimator *firstAnimator = nil;
 

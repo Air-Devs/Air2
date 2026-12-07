@@ -476,6 +476,7 @@
         }
         // 二级选择界面统一走自研 MD3 选项面板（ADR-010）：系统 ActionSheet 是玻璃材质，
         // 横屏下与主题割裂，且 iPad 上必须锚 popover 源视图否则抛异常。
+        // （主线并发做了同一处替换，注释合并，handler 保留 weak 提升版防成环。）
         A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"插件页面" message:nil];
         for (A2PluginPageDescriptor *page in pages) {
             NSString *title = page.titleText.length ? page.titleText
@@ -2236,6 +2237,10 @@
                    dispatch_get_main_queue(), ^{
         if (finished) return;
         [A2Log log:@"[A2-LAUNCH] ★看门狗：90 秒未返回★（最后一步见上一条 [A2-CHAIN]/[A2-LAUNCH] 判据行）"];
+        // ★必须释放 tap 闸门★：否则超时后 launchInFlight 永远是 YES，
+        //   用户再点「启动」会被当成重复点击直接忽略（只能杀进程重开）。
+        //   迟到的 completion 仍会再 finishLaunch 一次，闸门实现是幂等的。
+        [weakSelf.launchTapGate finishLaunch];
         weakSelf.launchButton.loading = NO;
         [A2Toast show:@"启动链 90 秒没有返回，已停止等待（详情见日志）" inView:weakSelf.view];
     });

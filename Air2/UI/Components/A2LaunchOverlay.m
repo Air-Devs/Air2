@@ -6,6 +6,7 @@
 #import "A2LaunchOverlay.h"
 #import "A2PluginBootGuard.h"   // ★插件 P1 第⑤块★ 首帧到达 ⇒ 清 boot marker（接线点 B）
 #import "A2PluginContributionHost.h"   // ★插件 P2 插入点 ⑦★ launch.overlay
+#import "A2LaunchAlertPresenter.h"     // 场景感知的宿主窗口（不要再读 UIApplication.keyWindow）
 #import "A2Log.h"
 #import "A2PluginContribution.h"   // 显式依赖：用到该头文件里的类型（原来靠传递引入）
 
@@ -56,9 +57,9 @@ static UIProgressView *gProgress = nil;
     if (gOverlayView != nil) {
         return;   // 幂等
     }
-    UIWindow *win = UIApplication.sharedApplication.keyWindow;
+    UIWindow *win = [A2LaunchAlertPresenter topWindow];
     if (win == nil) {
-        // 场景启动早期 keyWindow 可能还没就绪：稍后重试一次，不递归
+        // 场景启动早期窗口可能还没就绪：稍后重试（窗口一出现就停，不会无限创建）。
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ [self show]; });
         return;

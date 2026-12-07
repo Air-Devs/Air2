@@ -510,3 +510,21 @@ Air2 的 KW = **ES2 config + ES3 context + DEFAULT_ES=3 + 无 LIBGL_ES + makeCur
 | | 646-657 | surface（先带尺寸，失败退 `NULL`） |
 | | 682-698 | `initialize_gl4es`（makeCurrent 之后） |
 | **Air2** `Air2/Player/A2LaunchSession.m` | 83-91 / 309-321 / 703-709 | ≤1.12 默认 KW / 缺失回退 gl4es / `libname=nggl4es_kw` |
+
+---
+
+## 5. 2026-12-04 落地记录（照老 Air 口径）
+
+已对齐：
+
+- **P0**：`a2_gl_bridge.m` 的 KW config 已是 `EGL_OPENGL_ES3_BIT (0x40)`，surface 对 KW 传 `NULL` 且先于 context 创建。
+- **P1**：`LIBGL_NOINTOVLHACK=1` / `LIBGL_NORMALIZE=1` 在 `a2_gl_bridge.m` 进入 EGL/GL 层时设置；KW 分支补 `NGG_DIR_PATH=<Documents>/ngg`（目录自动创建）。
+- **P2**：KW 的 resolver 改为 `eglGetProcAddress` 优先 → `dlsym(libGLESv2)` → `dlsym(libEGL)`；其它后端保持原顺序。
+- **固定管线归属**：`A2LaunchSession.m` 不再给 KW/gl4es 默认叠 `A2_GL2_SHIM`；只有实例显式打开 `gl2FixedPipeline` 才启用自研 GL2。非 FPE 后端（metallum/MG）仍按原逻辑自动开。
+- **诊断**：移除启动链默认的 `A2_GL2_PROBE=1`；需要取证时显式设置。
+
+未照搬：
+
+- 老 Air 的 `auto` 渲染器逻辑（对 1.7.10 是死路）。
+- 老 Air 的 `LIBGL_ES` / `LIBGL_GL`（老 Air 从不设；KW 靠编译期 `DEFAULT_ES=3`）。
+- 老 Air 的 1.12.2 成功样本不存在：JRE/JIT 与 LWJGL2/GL11 JNI 绑定仍是独立问题。

@@ -252,8 +252,11 @@ didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id> *
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 // ★不是弹窗★：整页崩溃报告（可滚动 + 导出日志），照老 Air 的做法。
-                UIViewController *top = UIApplication.sharedApplication.keyWindow.rootViewController;
-                while (top.presentedViewController) top = top.presentedViewController;
+                UIViewController *top = [A2LaunchAlertPresenter topViewController];
+                if (top == nil) {
+                    [A2Log log:@"[A2-CRASH-UI] 没有可承载崩溃摘要的宿主控制器，跳过本次展示"];
+                    return;
+                }
                 A2CrashReportViewController *vc =
                     [[A2CrashReportViewController alloc] initWithReport:msg logPath:oldLog];
                 UINavigationController *nav =

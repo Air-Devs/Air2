@@ -77,6 +77,7 @@ public final class A2Entry {
         System.out.println("[A2-JAVA] 即将派发主类（若无下一条日志 ⇒ 卡在主类静态初始化/GLFW/LWJGL 初始化）");
         System.out.println("[A2-TIME] 即将派发主类 +" + (System.currentTimeMillis()-a2T0) + "ms");
         startStallWatchdog();
+        startStartupProfiler();
         A2MainDispatcher.dispatch(plan.mainClass(), plan.arguments(), loader);
         System.out.println("[A2-JAVA] 主类正常返回");
     }
@@ -87,6 +88,93 @@ public final class A2Entry {
      * <p>为什么需要它：真机 1.12.2 出现过「主类派发后一条日志都没有、进程还活着」的情形，
      * 光看 lastlog 分不清是等锁、等 GL、还是死循环。栈是唯一能直接指认的方法。
      */
+    /**
+     * ★启动期采样★：每 500ms 抓一次 Client thread 的栈，聚合前 3 帧。
+     * 用来回答「sound engine 到 textures-atlas 的 16 秒到底花在哪」。
+     */
+    private static void startStartupProfiler() {
+        Thread p = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.util.HashMap<String, Integer> hist = new java.util.HashMap<String, Integer>();
+                long t0 = System.currentTimeMillis();
+                for (int i = 0; i < 80; i++) {
+                    try {
+                        Thread.sleep(500L);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    Thread client = findClientThread();
+                    if (client == null) continue;
+                    StackTraceElement[] st;
+                    try {
+                        st = client.getStackTrace();
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    if (st.length == 0) continue;
+                    StringBuilder sb = new StringBuilder();
+                    int n = Math.min(3, st.length);
+                    for (int k = 0; k < n; k++) {
+                        if (k > 0) sb.append(" <- ");
+                        sb.append(st[k]);
+                    }
+                    String key = sb.toString();
+                    Integer c = hist.get(key);
+                    hist.put(key, c == null ? Integer.valueOf(1)
+                                            : Integer.valueOf(c.intValue() + 1));
+                    if (i % 2 == 0) {
+                        System.out.println("[A2-PROF] t="
+                            + ((System.currentTimeMillis() - t0) / 1000)
+                            + "s " + client.getState() + " " + key);
+                    }
+                    if (i == 39) dumpProfilerHistogram(hist, "20s");
+                }
+                dumpProfilerHistogram(hist, "40s");
+            }
+        }, "A2-StartupProfiler");
+        p.setDaemon(true);
+        p.start();
+    }
+
+    private static Thread findClientThread() {
+        ThreadGroup g = Thread.currentThread().getThreadGroup();
+        while (g.getParent() != null) g = g.getParent();
+        int size = g.activeCount() + 32;
+        for (int tries = 0; tries < 4; tries++) {
+            Thread[] ts = new Thread[size];
+            int n = g.enumerate(ts, true);
+            for (int i = 0; i < n; i++) {
+                if (ts[i] != null && "Client thread".equals(ts[i].getName())) {
+                    return ts[i];
+                }
+            }
+            if (n < size) return null;
+            size *= 2;
+        }
+        return null;
+    }
+
+    private static void dumpProfilerHistogram(
+            java.util.HashMap<String, Integer> hist, String tag) {
+        java.util.ArrayList<java.util.Map.Entry<String, Integer>> list =
+            new java.util.ArrayList<java.util.Map.Entry<String, Integer>>(hist.entrySet());
+        java.util.Collections.sort(list,
+            new java.util.Comparator<java.util.Map.Entry<String, Integer>>() {
+                @Override
+                public int compare(java.util.Map.Entry<String, Integer> a,
+                                   java.util.Map.Entry<String, Integer> b) {
+                    return b.getValue().intValue() - a.getValue().intValue();
+                }
+            });
+        System.out.println("[A2-PROF] ===== " + tag + " histogram ("
+            + hist.size() + " keys) =====");
+        for (int i = 0; i < Math.min(25, list.size()); i++) {
+            System.out.println("[A2-PROF] " + list.get(i).getValue()
+                + "x " + list.get(i).getKey());
+        }
+    }
+
     private static void startStallWatchdog() {
         Thread wd = new Thread(new Runnable() {
             @Override
@@ -107,7 +195,8 @@ public final class A2Entry {
                         for (java.lang.management.MemoryPoolMXBean mp :
                                 java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) {
                             String n = mp.getName();
-                            if (n != null && n.startsWith("CodeHeap")) {
+                            if (n != null && (n.startsWith("CodeHeap")
+                                    || n.equals("Code Cache"))) {
                                 ccUsed += mp.getUsage().getUsed();
                                 ccMax  += mp.getUsage().getMax();
                                 System.out.println("[A2-TIME] 池 " + n + " used="

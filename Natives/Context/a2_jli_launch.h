@@ -47,3 +47,10 @@ int a2_vm_launch_with_jli(NSString *javaHome,
 
 /// macOS JLI 二段式：宿主 main 被 libjli 回调时，用回调进来的 argv 再调一次。
 int a2_jli_launch_raw(const char *javaHomePath, int argc, const char **argv);
+
+/// 宿主 main 最前面的二段式钩子：
+///   · 没处于「JLI 第一次调用」窗口 ⇒ 返回 INT_MIN（main 继续正常 UI 启动）；
+///   · 处于窗口内 ⇒ 用已记录的 javaHome + 本次回调 argv 再调 JLI_Launch，
+///     返回值即第二次 JLI_Launch 的 rc（main 直接 return 它）。
+/// ★必须早于 UIApplicationMain 调用★，否则 libjli 会把 UI 在 pthread 上再起一遍。
+int a2_jli_reentry_if_pending(int argc, const char **argv);

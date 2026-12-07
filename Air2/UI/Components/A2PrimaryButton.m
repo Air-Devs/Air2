@@ -163,9 +163,11 @@
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (self.isLoading) return;
     [_impact prepare];
+    // 减弱动态效果：保留触觉反馈，不做缩放下沉。
+    if (A2ReduceMotionEnabled()) return;
     UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDurationFast);
     [a addAnimations:^{
-        self.transform = CGAffineTransformMakeScale(0.97, 0.97);
+        self.transform = CGAffineTransformMakeScale(0.96, 0.96);
         self.alpha = 0.9;
     }];
     [a startAnimation];
@@ -173,7 +175,12 @@
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     if (self.isLoading) return;
-    [_impact impactOccurred];
+
+    // 判断是否仍在按钮内：只有真正的点击才给触觉，拖出去取消不震。
+    CGPoint p = [touches.anyObject locationInView:self];
+    BOOL inside = CGRectContainsPoint(self.bounds, p);
+    if (inside) [_impact impactOccurred];
+
     UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDurationFast);
     [a addAnimations:^{
         self.transform = CGAffineTransformIdentity;
@@ -181,16 +188,18 @@
     }];
     [a startAnimation];
 
-    // 判断是否仍在按钮内
-    CGPoint p = [touches.anyObject locationInView:self];
-    if (CGRectContainsPoint(self.bounds, p)) {
+    if (inside) {
         [self sendActionsForControlEvents:UIControlEventTouchUpInside];
     }
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    self.transform = CGAffineTransformIdentity;
-    self.alpha = 1.0;
+    UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDurationFast);
+    [a addAnimations:^{
+        self.transform = CGAffineTransformIdentity;
+        self.alpha = 1.0;
+    }];
+    [a startAnimation];
 }
 
 #pragma mark - 主题

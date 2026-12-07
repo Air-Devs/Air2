@@ -55,6 +55,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 @property (nonatomic, strong) CAShapeLayer *editBorderLayer;
 @property (nonatomic, assign, getter=isLifted) BOOL lifted;
 @property (nonatomic, assign, getter=isPressed) BOOL pressed;
+@property (nonatomic, strong) UISelectionFeedbackGenerator *selectionFeedback;
 /// 与 contentContainer.subviews 一一对应的「期望行高」；0 表示吃掉剩余高度。
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *contentHeights;
 
@@ -76,6 +77,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 - (void)handleTap:(UITapGestureRecognizer *)recognizer;
 - (void)handleMenuTap;
 - (void)setPressed:(BOOL)pressed;
+- (void)animatePressedScale:(BOOL)pressed;
 - (void)updateStateLayerAnimated:(BOOL)animated;
 - (void)applyCardVisualOptions;
 - (UIFont *)styledFontForBaseFont:(UIFont *)base;
@@ -174,6 +176,15 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     [self applyTheme];
     [self applyCardVisualOptions];
     return self;
+}
+
+#pragma mark - 触觉
+
+- (UISelectionFeedbackGenerator *)selectionFeedback {
+    if (!_selectionFeedback) {
+        _selectionFeedback = [UISelectionFeedbackGenerator new];
+    }
+    return _selectionFeedback;
 }
 
 #pragma mark - 对外
@@ -451,6 +462,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
         __strong typeof(weakSelf) self = weakSelf;
         __strong typeof(weakVersion) strongVersion = weakVersion;
         if (!self || !strongVersion) return;
+        [self.selectionFeedback selectionChanged];
         [self.delegate homeCardView:self didActivateVersion:strongVersion];
     }] forControlEvents:UIControlEventTouchUpInside];
 }
@@ -721,6 +733,7 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 
 - (void)handleTap:(UITapGestureRecognizer *)recognizer {
     if (self.editing || recognizer.state != UIGestureRecognizerStateEnded) return;
+    [self.selectionFeedback selectionChanged];
     [self setPressed:NO];
     if (A2HomeKindRequiresTarget(self.card.kind)) {
         A2HomeCardTarget *target = self.card.target;
@@ -747,17 +760,23 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesBegan:touches withEvent:event];
-    if (!self.editing) [self setPressed:YES];
+    if (!self.editing) {
+        [self setPressed:YES];
+        [self.selectionFeedback prepare];
+        [self animatePressedScale:YES];
+    }
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesEnded:touches withEvent:event];
     [self setPressed:NO];
+    [self animatePressedScale:NO];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesCancelled:touches withEvent:event];
     [self setPressed:NO];
+    [self animatePressedScale:NO];
 }
 
 #pragma mark - M3 state layer
@@ -765,6 +784,21 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 - (void)setPressed:(BOOL)pressed {
     _pressed = pressed;
     [self updateStateLayerAnimated:YES];
+}
+
+/// 按压缩放：卡片整体 0.97，和 A2GlassCard / 设计规范一致。
+/// 「减弱动态效果」下只保留 state layer，不做缩放。
+- (void)animatePressedScale:(BOOL)pressed {
+    if (A2ReduceMotionEnabled()) {
+        self.transform = CGAffineTransformIdentity;
+        return;
+    }
+    UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDurationFast);
+    [a addAnimations:^{
+        self.transform = pressed ? CGAffineTransformMakeScale(0.97, 0.97)
+                                 : CGAffineTransformIdentity;
+    }];
+    [a startAnimation];
 }
 
 - (void)updateStateLayerAnimated:(BOOL)animated {

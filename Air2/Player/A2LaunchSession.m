@@ -8,6 +8,7 @@
 //
 
 #include <dlfcn.h>
+#include <math.h>
 #import "A2LaunchSession.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>   // 启动失败界面（UIAlertController / UIWindowScene）
@@ -47,6 +48,7 @@
 #import "A2PluginLaunchStateStore.h" // ★P3c-1★ launchStateSink 快照 + 启用/权限资格过滤
 #import "A2PluginInstaller.h"       // P3c-3 agent / classpath 文件按已装 manifest 复核
 #import "A2PluginRegistry.h"        // 启动时重新读一次启用集（禁用/卸载/撤权立即排除）
+#import "A2ShaderpackPrefs.h"       // 光影包偏好键（与设置页共用同一常量，避免字符串副本）
 #import "A2Log.h"
 
 // ② 的判据 / 闰门全部落在 Natives/Support/A2LegacyJITGate（老 Air 原样移植）：
@@ -72,6 +74,38 @@
 //        1.21.8+ 的 inactivityFpsLimit 默认 afk，不操作即降到 30。
 //   调用点：与 pauseOnLostFocus 同一处（启动前写 options.txt）。
 // ---------------------------------------------------------------------------
+/**
+ 修复 shaderpack 首选路径。
+
+ iOS 每次重装/覆盖安装后 App 容器 UUID 会变，`A2ShaderpackPath` 里存的是
+ 绝对路径；旧路径失效时，旧逻辑会静默回退到「搜索目录里排序第一个 zip」——
+ 用户明明选了 Complementary，实际加载的却是 Bliss。
+
+ 规则：
+ - 存路径仍存在 ⇒ 原样返回；
+ - 否则按 lastPathComponent 在当前搜索目录里找同名 zip（容器 UUID 变了也能找回）；
+ - 找不到 ⇒ nil，由调用方决定是否回退第一个 zip。
+ */
+static NSString *A2ResolveStaleShaderpackPath(NSString *storedPath,
+                                              NSArray<NSString *> *dirs)
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (storedPath.length > 0 && [fm fileExistsAtPath:storedPath]) {
+        return storedPath;
+    }
+    NSString *name = storedPath.lastPathComponent;
+    if (name.length == 0) {
+        return nil;
+    }
+    for (NSString *dir in dirs) {
+        NSString *candidate = [dir stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:candidate]) {
+            return candidate;
+        }
+    }
+    return nil;
+}
+
 static void A2ApplyFramerateUnlockAtPath(NSString *optPath)
 {
     if (optPath.length == 0) return;
@@ -275,7 +309,15 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     }
     if (dirs.count == 0) return nil;
 
-    BOOL wantsLWJGL2 = (mcMajor == 1 && mcMinor > 0 && mcMinor <= 12);
+    // ★2026-12-05 lastlog-134 / 老 Air latestlog-9★
+    //   1.12.2 不能再用 lwjgl-2 + a2_gl2_shim：shim 把世界帧拆成几十万次
+    //   4 顶点 draw，整帧画不完（lastlog-134 只 swap 1 次）。
+    //   老 Air 的已验证路径是 LWJGL 3.3.3 + lwjgl-lwjglx.jar + KW gl4es；
+    //   1.7.10 / 1.8.9 同档。这里不再把 1.12 及以下过滤成 LWJGL 2.x。
+    // ★2026-12-06 回滚：1.0–1.5.2 仍用 333★
+    //   lastlog-209：lwjgl-2 fat jar 的 GL11.glLoadIdentity 直接进
+    //   ANGLE `gl::GLES1State::loadMatrix` ⇒ SIGBUS。lwjgl-2 不再用于游戏。
+    BOOL wantsLWJGL2 = NO;
     NSMutableArray<NSString *> *preferred = [NSMutableArray array];
     for (NSString *name in dirs) {
         NSInteger v = A2LwjglVersionNumber(name);
@@ -301,6 +343,11 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         wantedVer = (mcMinor >= 4) ? 343 : 341;
     } else if (mcMajor == 1 && mcMinor >= 21) {
         wantedVer = 341;
+    } else if (mcMajor == 1 && mcMinor <= 12) {
+        // 老 Air 同款：1.12.2 / 1.7.10 / 1.8.9 都走 LWJGL 3.3.3 + LWJGLX。
+        // 配套的主二进制 JNI 桥（ThreadLocalUtil.nsetupEnvData）见
+        // Natives/Renderer/a2_gl2_jni_bind.m 末尾。
+        wantedVer = 333;
     } else if (mcMajor == 1 && mcMinor >= 13) {
         // ★2026-11-01 1.19.2 真机证据★ 这些版本按 LWJGL 3.3.1 声明并调用
         //   STBIIOCallbacks.mallocStack(MemoryStack)，3.4.1 已删掉该方法 ⇒
@@ -384,11 +431,8 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         setenv("ALSOFT_LOGFILE", alLog.UTF8String, 1);
         [A2Log criterion:@"[A2-AUDIO] openal 日志已开启 path=%@", alLog];
 
-        // ★2026-11-01 临时测试版★ 默认打开 GL2 探针（只注册+转发原实现、不改行为），
-        //   用来确认 1.12.2 的 GL11 入口到底是 JNI 中继还是 dlsym 直取。
-        //   取证完成后这行删除。
-        setenv("A2_GL2_PROBE", "1", 1);
-        [A2Log criterion:@"[A2-GL2] 探针默认开启（临时测试版）"];
+        // ★老 Air 口径★：不默认打开 GL2 探针/接管；KW 自己的 FPE 负责固定管线。
+        //   需要取证时显式设 A2_GL2_PROBE=1 / A2_GL2_SHIM=1。
     }
 
     void (^finish)(BOOL, NSInteger, NSString *) = ^(BOOL started, NSInteger rc, NSString *message) {
@@ -464,7 +508,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 ? @"正在等待 JIT：内建引擎正在开启，完成后会自动继续"
                 : @"正在等待 JIT：请保持 StikDebug 在前台并完成授权，之后会自动继续";
             [A2Toast show:hint
-                    inView:top.view ?: UIApplication.sharedApplication.keyWindow];
+                    inView:top.view ?: [A2LaunchAlertPresenter topWindow]];
         });
         sWaitingForJIT = YES;
         __block BOOL resumed = NO;   // ★重入护栏★：同一次等待只认第一次回调
@@ -528,20 +572,28 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     NSInteger a2McMajor = 0, a2McMinor = 0;
     [A2LegacyProfile parseNumericVersionID:version.name major:&a2McMajor minor:&a2McMinor];
 
-    // ★[A2-GL2] 固定管线层：1.13–1.16 仍大量使用客户端顶点数组/立即模式★
-    //   判据：实例显式开关优先；未设置时 1.16 及以下默认开（1.12 及以下原本就开）。
-    //   为什么必须有：MG 的 glVertexPointer/glEnableClientState 是空桩，
-    //   MC 的最终 blitToScreen 走 Tesselator 客户端数组 ⇒ 默认 FBO 恒黑。
+    // ★[A2-GL2] 固定管线层：只处理 1.12 及以下的客户端数组/立即模式★
+    //   ★2026-12-05 lastlog-66★：KW/gl4es 的固定管线在这条 iOS 链路上并不完整：
+    //   GL11.glLoadIdentity 走 liblwjgl_opengl 的 JNI 中继（不经过任何按名解析器），
+    //   最终落到 ANGLE 的 GLES1State::loadMatrix / ContextPrivateLoadIdentity ⇒ SIGBUS。
+    //   因此 1.12 及以下默认启用自研 GL2 JNI 抢占（A2Gl2Gl11Bind → a2_gl2_shim），
+    //   把 7 个固定管线入口在 native 入口层换掉。
+    //   实例 gl2FixedPipeline 显式设置仍优先；显式关可回退 KW 自带 FPE 做对照。
     //   只设环境变量，不改 libname；GL2 层通过 JNI 抢占 org.lwjgl.opengl.GL11。
     // 1.16.5 明确不走固定管线：只允许 1.12 及以下（且尊重实例关闭）。
     BOOL a2GL2Eligible = (a2McMajor == 1 && a2McMinor > 0 && a2McMinor <= 12);
-    BOOL a2WantGL2 = a2GL2Eligible &&
-        (!version.isolation.gl2FixedPipelineSet || version.isolation.gl2FixedPipeline);
+
+    // ★2026-12-05 lastlog-134★ 1.12 改回老 Air 的 LWJGL333+KW 后，GL2 shim
+    //   必须关：它只接管 lwjgl-2 的 GL11/GL11C 入口；而且世界帧会被拆成
+    //   几十万次 4 顶点 draw（lastlog-134 只 swap 1 次）。实例里的旧开关
+    //   保留但不再对 1.12 生效，避免把这次 KW 对照又带回 shim。
+    BOOL a2WantGL2 = NO;
+    if (a2GL2Eligible && version.isolation.gl2FixedPipelineSet) {
+        [A2Log criterion:@"[A2-GL2] 实例固定管线层=开，但 1.12 已切回 LWJGL333+KW，忽略该开关"];
+    }
     NSString *a2GL2Source = !a2GL2Eligible
         ? @"1.16 专用 FBO 上屏（GL2 关闭）"
-        : (version.isolation.gl2FixedPipelineSet
-            ? @"实例设置"
-            : @"1.12 及以下自动");
+        : @"1.12 及以下走老 Air LWJGL333+KW（GL2 强制关）";
     if (a2WantGL2) {
         setenv("A2_GL2_SHIM", "1", 1);
         [A2Log criterion:@"[A2-GL2] 固定管线层=开（MC %ld.%ld，来源=%@）",
@@ -550,6 +602,24 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         unsetenv("A2_GL2_SHIM");
         [A2Log criterion:@"[A2-GL2] 固定管线层=关（MC %ld.%ld，来源=%@）",
          (long)a2McMajor, (long)a2McMinor, a2GL2Source];
+    }
+
+    // ★2026-12-05 lastlog-136/137★ 1.12 暂不启用 A2InputRouter=1：
+    //   用户实测 GL2=关（LWJGL333+KW）时旧直投路径触摸是好的；新路由
+    //   只在 GL2 开的老包上出问题。这里保持旧路径，避免为了查黑屏
+    //   又把触摸弄坏。需要 A/B 时再用环境变量显式开。
+    //
+    // ★2026-12-05 lastlog-144★ KW 的 FPE 用 glVertexAttribPointer 传客户端
+    //   堆指针（buf=0、stride/type 都合法），但 ES3 下 ANGLE 仍以
+    //   0x502 拒绝整次 draw。老 Air 的 egl_bridge 走的是 ES2 客户端数组；
+    //   这里对 1.12 强制 A2KWContextMode=es2 做一次对照（键由
+    //   a2_gl_bridge.m 的 ⑥ 读取；不在设置页暴露，测完可删）。
+    if (a2McMajor == 1 && a2McMinor > 0 && a2McMinor <= 12) {
+        // raw resolver 对照：回到老 Air 的 ES3 config/context。
+        // 注意：上一版把 NSUserDefaults 写成 es2 会持久化，这里必须显式改回 es3。
+        [NSUserDefaults.standardUserDefaults setObject:@"es3" forKey:@"A2KWContextMode"];
+        [NSUserDefaults.standardUserDefaults synchronize];
+        [A2Log criterion:@"[A2-KW] 1.12 raw 对照：A2KWContextMode=es3（老 Air 同档）"];
     }
 
     NSString *libsRoot = [bundle stringByAppendingPathComponent:@"libs"];
@@ -1106,6 +1176,93 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
 
     NSMutableArray<NSString *> *jvmOptions = [[plan jvmOptionsWithMemoryMB:xmxMB
                                                            javaMajorVersion:jreMajor] mutableCopy];
+    // ★[A2-CACIO] 1.0–1.6.4 的 AWT/Applet 启动链★
+    //   1.5.2 的 Minecraft.main 会 new java.awt.Frame + MinecraftApplet；iOS 的
+    //   默认 headless AWT 必抛 HeadlessException。参考老 Air / PocketJ：
+    //   Java 8 + Caciocavallo CTC 提供虚拟 AWT 屏幕，Frame/Canvas 可构造，
+    //   游戏随后仍由 LWJGLX 的 Display 渲染。
+    if (legacyProfile != nil && legacyProfile.isClassicGeneration && jreMajor == 8) {
+        // Cacio CTCScreen.<clinit> does System.getenv("LD_LIBRARY_PATH").split(":");
+        // iOS leaves it null => NullPointerException before the virtual screen exists.
+        setenv("LD_LIBRARY_PATH", "", 1);
+        NSString *cacioDir = [[[NSBundle mainBundle] bundlePath]
+                              stringByAppendingPathComponent:@"libs_caciocavallo"];
+        NSArray<NSString *> *files =
+            [[NSFileManager defaultManager] contentsOfDirectoryAtPath:cacioDir error:nil];
+        NSMutableArray<NSString *> *jars = [NSMutableArray array];
+        for (NSString *f in files) {
+            if ([f hasSuffix:@".jar"]) {
+                [jars addObject:[cacioDir stringByAppendingPathComponent:f]];
+            }
+        }
+        if (jars.count > 0) {
+            // ★PocketJ 同口径★：Cacio 的虚拟屏幕是 AWT 坐标（点），不是 drawable 像素。
+            //   用像素值会让 Frame/Canvas 的布局坐标系与触摸/AWT 事件口径不一致。
+            CGSize a2ScreenPts = UIScreen.mainScreen.bounds.size;
+            NSString *screen = (a2ScreenPts.width > 0 && a2ScreenPts.height > 0)
+                ? [NSString stringWithFormat:@"%ldx%ld",
+                   (long) lround(a2ScreenPts.width), (long) lround(a2ScreenPts.height)]
+                : (plan.runtimeFacts.glfwWindowSizeValue ?: @"854x480");
+            [jvmOptions addObjectsFromArray:@[
+                @"-Djava.awt.headless=false",
+                @"-Dcacio.font.fontmanager=sun.awt.X11FontManager",
+                @"-Dcacio.font.fontscaler=sun.font.FreetypeFontScaler",
+                [NSString stringWithFormat:@"-Dcacio.managed.screensize=%@", screen],
+                @"-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel",
+                @"-Dawt.toolkit=net.java.openjdk.cacio.ctc.CTCToolkit",
+                @"-Djava.awt.graphicsenv=net.java.openjdk.cacio.ctc.CTCGraphicsEnvironment",
+            ]];
+            [jvmOptions addObject:[NSString stringWithFormat:@"-Xbootclasspath/p:%@",
+                                    [jars componentsJoinedByString:@":"]]];
+            [A2Log criterion:@"[A2-CACIO] Java8 classic：headless=false，cacio jars=%lu，screensize=%@",
+             (unsigned long)jars.count, screen];
+        } else {
+            [A2Log criterion:@"[A2-CACIO] 未找到 %@/*.jar ⇒ 1.5.2 仍会 HeadlessException", cacioDir];
+        }
+    }
+    // ★Classic 输入 / 视口兜底（只对 1.0–1.6.4，1.7.10+ 一字不改）★
+    //   · A2_TAP_HOLD_MS：轻点按下后延迟释放。1.5.2 的 GuiScreen 在同一帧里
+    //     连收 press+release 时二级菜单不动作；给 120ms 让 MC 先跑一次 handleMouseInput。
+    //   · A2_GL_VP_BIND：只把 GL11C.glViewport/glScissor 接到点→像素修正
+    //     （1.0–1.3/1.6.4 的 874x402 viewport 只画左下 1/3 的根因）。
+    if (legacyProfile != nil && legacyProfile.isClassicGeneration) {
+        setenv("A2_TAP_HOLD_MS", "120", 1);
+        // ★1.6.4 修 DisplayMode 的物理尺寸（Java Display.getDisplayMode 已改）★
+        //   不再走 viewport 拉伸：拉伸会导致画面比例异常、鼠标仍按 854x480 命中。
+        //   现在 d/e 直接是 2622x1206，viewport/GUI/鼠标共用同一坐标系。
+        if (a2McMajor == 1 && a2McMinor == 6) {
+            unsetenv("A2_GL_VP_BIND");
+            unsetenv("A2_GL_VP_STRETCH");
+            // ★Display 补丁独立 jar★：只给 1.6.x，避免改到 1.12.2/1.20.1 的全局 patch jar。
+            NSString *display164 = [[[NSBundle mainBundle] bundlePath]
+                                    stringByAppendingPathComponent:@"Java/air2-164-display.jar"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:display164]) {
+                setenv("A2_DISPLAY164_JAR", display164.UTF8String, 1);
+                [A2Log criterion:@"[A2-LEGACY] 1.6.4 DisplayMode 物理尺寸修复：独立 jar=%@", display164];
+            } else {
+                unsetenv("A2_DISPLAY164_JAR");
+                [A2Log criterion:@"[A2-LEGACY] 1.6.4 Display 补丁 jar 缺失：%@", display164];
+            }
+        } else {
+            unsetenv("A2_GL_VP_BIND");
+            unsetenv("A2_GL_VP_STRETCH");
+            unsetenv("A2_DISPLAY164_JAR");
+        }
+        [A2Log criterion:@"[A2-LEGACY] classic 输入兜底：A2_TAP_HOLD_MS=120"];
+    } else {
+        unsetenv("A2_TAP_HOLD_MS");
+        unsetenv("A2_GL_VP_BIND");
+        unsetenv("A2_GL_VP_STRETCH");
+    }
+    // ★2026-12-05 lastlog-69/70★ 1.12 及以下把 JVM 工作目录钉在实例目录：
+    //   - `logs/latest.log` 的 FileNotFoundException 根因是 user.dir=/（相对路径无法落盘）；
+    //   - 资源加载期 `File.getCanonicalPath → canonicalize0` 卡 10~20s，同样与相对路径
+    //     被解析到根目录有关。只改 1.12 及以下，不触碰 26.x / 现代版本基线。
+    if (a2GL2Eligible && gameDir.length > 0) {
+        [jvmOptions addObject:[NSString stringWithFormat:@"-Duser.dir=%@", gameDir]];
+        [A2Log criterion:@"[A2-LEGACY] JVM user.dir=%@（1.12 及以下；修 logs/latest.log 与 canonicalize 慢）",
+         gameDir];
+    }
     // 远古轨道额外参数（Xms / CodeCache 预算）：紧跟在计划的 VM 选项之后，
     // 不覆盖、不重排 —— 计划那组仍是唯一产处。
     // ★[A2-GL2] Java agent 侧开关★：native 的 A2_GL2_SHIM 只让 JNI 入口生效；
@@ -1261,40 +1418,46 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             //   agent 侧路由：-DA2ShaderpackEnabled=1 ⇒ 26.2 用 classes262iris 类集。
             //   渲染层：-Dmetallum.iris.pack=<zip> 才是真正装包入口（只认这一个键）。
             NSUserDefaults *jitDefaults = NSUserDefaults.standardUserDefaults;
-            if ([jitDefaults boolForKey:@"A2ShaderpackEnabled"]) {
+            if ([jitDefaults boolForKey:A2ShaderpackEnabledPrefKey]) {
                 [jvmOptions addObject:@"-DA2ShaderpackEnabled=1"];
-                NSString *packPath = [jitDefaults stringForKey:@"A2ShaderpackPath"];
-                if (packPath.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:packPath]) {
-                    // ★搜索链（与隔离矩阵联动，SPEC §4）★
-                    //   ① versions/<版本id>/shaderpacks   （shaderpacks 这一类被隔离时）
-                    //   ② <游戏文件夹>/shaderpacks        （未隔离 ⇒ 顶层共享）
-                    //   ③ Documents/minecraft/shaderpacks （全局回落）
-                    //   ④ Documents/shaderpacks           （旧口径，兼容保留）
-                    // 链由 A2GamePath 给出 —— 这里不再自己拼目录名（与设置页选包同一份口径）。
-                    NSMutableArray<NSString *> *candidates =
-                        [[canonicalPath shaderpackSearchDirectoriesForVersion:version.name
-                                                                        plan:version.isolationPlan] mutableCopy];
-                    // 老机制：实例独立目录（instances/<实例>/shaderpacks）插在最前，行为不变。
-                    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-                    NSString *mcDir = [docs stringByAppendingPathComponent:@"minecraft"];
-                    NSString *legacyInstance = [mcDir stringByAppendingPathComponent:
-                                       [NSString stringWithFormat:@"instances/%@/shaderpacks", version.name]];
-                    if (![candidates containsObject:legacyInstance]) {
-                        [candidates insertObject:legacyInstance atIndex:0];
+                NSString *storedPath = [jitDefaults stringForKey:A2ShaderpackPathPrefKey];
+                // ★搜索链（与隔离矩阵联动，SPEC §4）★
+                //   ① versions/<版本id>/shaderpacks   （shaderpacks 这一类被隔离时）
+                //   ② <游戏文件夹>/shaderpacks        （未隔离 ⇒ 顶层共享）
+                //   ③ Documents/minecraft/shaderpacks （全局回落）
+                //   ④ Documents/shaderpacks           （旧口径，兼容保留）
+                // 链由 A2GamePath 给出 —— 这里不再自己拼目录名（与设置页选包同一份口径）。
+                NSMutableArray<NSString *> *candidates =
+                    [[canonicalPath shaderpackSearchDirectoriesForVersion:version.name
+                                                                    plan:version.isolationPlan] mutableCopy];
+                // 老机制：实例独立目录（instances/<实例>/shaderpacks）插在最前，行为不变。
+                NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                NSString *mcDir = [docs stringByAppendingPathComponent:@"minecraft"];
+                NSString *legacyInstance = [mcDir stringByAppendingPathComponent:
+                                   [NSString stringWithFormat:@"instances/%@/shaderpacks", version.name]];
+                if (![candidates containsObject:legacyInstance]) {
+                    [candidates insertObject:legacyInstance atIndex:0];
+                }
+                // ★第一顺位 = 真实 gameDir（fab20 真机证据）★
+                //   游戏真实目录就取自启动链自己的 gameDir（= version.gameDirectory ?: gameHome，
+                //   与 --gameDir / -Duser.dir 同一处取值）—— 不硬编码任何目录名。
+                if (gameDir.length > 0) {
+                    NSString *realGameDirPacks = [gameDir stringByAppendingPathComponent:@"shaderpacks"];
+                    if (![candidates containsObject:realGameDirPacks]) {
+                        [candidates insertObject:realGameDirPacks atIndex:0];
                     }
-                    // ★第一顺位 = 真实 gameDir（fab20 真机证据）★
-                    //   游戏真实目录就取自启动链自己的 gameDir（= version.gameDirectory ?: gameHome，
-                    //   与 --gameDir / -Duser.dir 同一处取值）—— 不硬编码任何目录名。
-                    //   旧链首层是硬编码 instances/<实例名>/shaderpacks ⇒ 版本隔离/自定义实例下恒扑空，
-                    //   只剩 Documents/shaderpacks 兜底命中（fab20 日志原文：
-                    //   pack=/…/Documents/shaderpacks/ComplementaryReimagined_r5.9.3.zip）。
-                    if (gameDir.length > 0) {
-                        NSString *realGameDirPacks = [gameDir stringByAppendingPathComponent:@"shaderpacks"];
-                        if (![candidates containsObject:realGameDirPacks]) {
-                            [candidates insertObject:realGameDirPacks atIndex:0];
-                        }
-                    }
-                    packPath = nil;
+                }
+
+                // 重装后 App 容器 UUID 会变，首选路径可能失效。先按文件名找回，
+                // 避免「设置页显示 Complementary、实际却回退加载第一个 zip（Bliss）」。
+                NSString *packPath = A2ResolveStaleShaderpackPath(storedPath, candidates);
+                if (packPath.length > 0 && ![packPath isEqualToString:storedPath]) {
+                    [jitDefaults setObject:packPath forKey:A2ShaderpackPathPrefKey];
+                    [jitDefaults synchronize];
+                    [A2Log log:@"[A2-SHADERPACK] 首选路径已失效，按文件名恢复：%@ -> %@",
+                            storedPath ?: @"(空)", packPath];
+                }
+                if (packPath.length == 0) {
                     for (NSUInteger ci = 0; ci < candidates.count; ci++) {
                         NSString *dir = candidates[ci];
                         NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:NULL];
@@ -1312,6 +1475,10 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                     [version.isolationPlan summaryText], gameDir ?: @"(空)"];
                             break;
                         }
+                    }
+                    if (packPath.length > 0) {
+                        [A2Log log:@"[A2-SHADERPACK] 首选包缺失（%@），回退第一个 zip=%@",
+                                storedPath.length > 0 ? storedPath : @"(未选择)", packPath];
                     }
                 }
                 if (packPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:packPath]) {

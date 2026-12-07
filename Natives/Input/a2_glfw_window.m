@@ -237,8 +237,12 @@ static void a2_glfw_emit_size(long handle, int wp, int hp, int wpx, int hpx) {
     memset(&ev, 0, sizeof(ev));
     ev.window = handle;
 
+    // ★2026-12-05 lastlog-160★ 老 Air 同口径：glfwGetWindowSize 与
+    //   glfwGetFramebufferSize 都返回物理像素。GLFW 路径下 MC 的 GUI 布局、
+    //   glViewport、输入坐标因此共用同一坐标系；若这里回点尺寸，MC 会用
+    //   874x402 布局却画进 2622x1206 的 drawable（1.12.2 黑屏/只画左下角）。
     ev.type = A2_GLFW_EVENT_WINDOW_SIZE;
-    ev.i0 = wp; ev.i1 = hp;
+    ev.i0 = wpx; ev.i1 = hpx;
     a2_glfw_event_post(&ev);
 
     ev.type = A2_GLFW_EVENT_FRAMEBUFFER_SIZE;

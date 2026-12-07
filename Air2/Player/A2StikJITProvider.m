@@ -19,6 +19,7 @@
 //
 
 #include <sys/socket.h>
+#include <errno.h>
 #include <dlfcn.h>
 #import "A2JITProgressHUD.h"
 #include <netinet/in.h>
@@ -48,6 +49,77 @@ static void a2jit_log(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static const NSTimeInterval kA2StikJITDiscoveryCap = 8.0;
 /// 发现失败时的日志去重标记（同一进程内只打一次「没发现端点」的完整解释）。
 static BOOL gA2StikJITLoggedNoEndpoint = NO;
+
+/**
+ LocalDevVPN 的本机 IPv4 地址（10.7.0.0/16）。
+
+ 不再限制接口名必须叫 `utun`、也不再要求 `IFF_UP`：LocalDevVPN 的新旧版本
+ 对 device/tunnel 的 10.7.0.0 / 10.7.0.1 标注曾经反过来
+ （jkcoxson/LocalDevVPN#24），而且 packet tunnel 的接口名/flag 在不同 iOS
+ 版本上不完全一致。判据只认「任意接口上存在 10.7/16 的 IPv4 地址」。
+
+ - 返回 nil 且 detail 以 `getifaddrs` 开头：系统调用失败，调用方应 fail-open；
+ - 返回 nil 且 detail 是接口清单：确实没找到 10.7/16。
+ */
+static NSString *_Nullable A2LocalDevVPNADdress(NSString *_Nullable *_Nullable detailOut) {
+    if (detailOut) *detailOut = nil;
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) {
+        if (detailOut) {
+            *detailOut = [NSString stringWithFormat:@"getifaddrs errno=%d", errno];
+        }
+        return nil;
+    }
+    NSString *preferredOne = nil;    // 10.7.0.1：LocalDevVPN 默认的 device 地址
+    NSString *preferredZero = nil;   // 10.7.0.0：旧版本 device/tunnel 反过来时的地址
+    NSString *firstMatch = nil;
+    NSMutableString *seen = [NSMutableString string];
+    for (struct ifaddrs *p = list; p != NULL; p = p->ifa_next) {
+        if (p->ifa_addr == NULL || p->ifa_addr->sa_family != AF_INET) continue;
+        uint32_t ip = ntohl(((struct sockaddr_in *)p->ifa_addr)->sin_addr.s_addr);
+        char text[INET_ADDRSTRLEN] = {0};
+        if (inet_ntop(AF_INET, &((struct sockaddr_in *)p->ifa_addr)->sin_addr,
+                      text, sizeof(text)) == NULL) {
+            continue;
+        }
+        const char *name = p->ifa_name ?: "?";
+        [seen appendFormat:@"%s=%s ", name, text];
+        if ((ip & 0xFFFF0000u) != 0x0A070000u) continue;
+        NSString *address = [NSString stringWithUTF8String:text];
+        if ([address isEqualToString:@"10.7.0.1"]) {
+            preferredOne = address;
+        } else if ([address isEqualToString:@"10.7.0.0"]) {
+            preferredZero = address;
+        } else if (firstMatch == nil) {
+            firstMatch = address;
+        }
+    }
+    freeifaddrs(list);
+    NSString *found = preferredOne ?: preferredZero ?: firstMatch;
+    if (found.length == 0 && detailOut) {
+        *detailOut = seen.length > 0 ? seen : @"(no AF_INET interface)";
+    }
+    return found;
+}
+
+/// 拉起 LocalDevVPN（主线程 UIKit；后台队列会同步切主线程）。
+static BOOL A2OpenLocalDevVPN(void) {
+    NSURL *vpn = [NSURL URLWithString:@"localdevvpn://enable?scheme=air2"];
+    if (vpn == nil) return NO;
+    __block BOOL canOpen = NO;
+    void (^open)(void) = ^{
+        canOpen = [[UIApplication sharedApplication] canOpenURL:vpn];
+        if (canOpen) {
+            [[UIApplication sharedApplication] openURL:vpn options:@{} completionHandler:nil];
+        }
+    };
+    if ([NSThread isMainThread]) {
+        open();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), open);
+    }
+    return canOpen;
+}
 
 #pragma mark - 日志出口（Swift 桥 → a2_log）
 
@@ -294,6 +366,10 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
     return v.length > 0 ? v : nil;
 }
 
++ (nullable NSString *)localDevVPNADdress {
+    return A2LocalDevVPNADdress(NULL);
+}
+
 + (NSString *)pairingFilePath {
     A2JITPairingFileStore *store = [A2JITPairingFileStore defaultStore];
     NSString *path = [store importedFilePath];
@@ -334,46 +410,25 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
     a2jit_log(@"[A2-JIT-BUILTIN] 步骤1/3 配对文件就绪");
 
     // ---- ①b LocalDevVPN 必须先连上（Henge JITSetup.swift:496-504 同口径）----
-    //   判据：存在 utun 接口且地址落在 10.7.0.0/16。没连就拉起 localdevvpn://enable?scheme=air2。
-    //   DDI 下载/挂载与 attach 都要走这条隧道，没连上时 appex 只会报「不可达」。
-    {
-        BOOL vpnUp = NO;
-        struct ifaddrs *list = NULL;
-        if (getifaddrs(&list) == 0 && list != NULL) {
-            for (struct ifaddrs *p = list; p != NULL; p = p->ifa_next) {
-                if (p->ifa_addr == NULL || p->ifa_addr->sa_family != AF_INET) continue;
-                if ((p->ifa_flags & IFF_UP) == 0) continue;
-                if (strncmp(p->ifa_name, "utun", 4) != 0) continue;
-                uint32_t ip = ntohl(((struct sockaddr_in *)p->ifa_addr)->sin_addr.s_addr);
-                if ((ip >> 16) == 0x0a07) { vpnUp = YES; break; }   // 10.7.0.0/16
-            }
-        }
-        if (list != NULL) freeifaddrs(list);
-        if (vpnUp) {
-            [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN=已连接（utun 10.7/16）"];
-        } else {
-            [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN=未连接"];
-        }
-        if (!vpnUp) {
-            NSURL *vpn = [NSURL URLWithString:@"localdevvpn://enable?scheme=air2"];
-            // ★UIKit 只能主线程★：enableBuiltInJIT 是在后台队列被调的，直接 openURL 会崩。
-            __block BOOL canOpen = NO;
-            if ([NSThread isMainThread]) {
-                canOpen = (vpn != nil && [[UIApplication sharedApplication] canOpenURL:vpn]);
-                if (canOpen) [[UIApplication sharedApplication] openURL:vpn options:@{} completionHandler:nil];
-            } else {
-                dispatch_sync(dispatch_get_main_queue(), ^{
-                    canOpen = (vpn != nil && [[UIApplication sharedApplication] canOpenURL:vpn]);
-                    if (canOpen) [[UIApplication sharedApplication] openURL:vpn options:@{} completionHandler:nil];
-                });
-            }
-            if (canOpen) {
-                [A2Log criterion:@"[A2-JIT-BUILTIN] 已拉起 LocalDevVPN（enable?scheme=air2）⇒ 连上后再点一次开启 JIT"];
-                if (whyOut) *whyOut = @"LocalDevVPN 未连接：已帮你打开它，连上后回来再点一次";
-                return NO;
-            }
-            [A2Log criterion:@"[A2-JIT-BUILTIN] LocalDevVPN 未安装？（localdevvpn:// 打不开）"];
-        }
+    //   判据：任意接口上出现 10.7.0.0/16 的 IPv4。不要绑 utun 名字 / IFF_UP：
+    //   LocalDevVPN 不同版本对 10.7.0.0/10.7.0.1 的 device/tunnel 标注会反过来，
+    //   接口名/flag 也不稳定；绑名字会把「VPN 已开」误判成未连接。
+    NSString *vpnProbeDetail = nil;
+    NSString *vpnAddress = A2LocalDevVPNADdress(&vpnProbeDetail);
+    BOOL vpnProbeFailed = [vpnProbeDetail hasPrefix:@"getifaddrs"];
+    if (vpnAddress.length > 0) {
+        [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN=已连接（%@）",
+         vpnAddress];
+    } else if (vpnProbeFailed) {
+        // 系统调用失败不能当成「VPN 未连接」：继续走 appex，让真实 TCP 连接决定。
+        [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b LocalDevVPN 探测失败（%@）⇒ 继续尝试",
+         vpnProbeDetail ?: @"unknown"];
+    } else {
+        // ★不在这里拦死★：接口探测在 iOS 上可能因为接口名/flag/子网差异看不到
+        //   VPN（用户已开 VPN 却提示未就绪，就是这一类）。继续让 appex 用真实
+        //   TCP 连接判定；只有它明确回报 unreachable 时才拉起 LocalDevVPN。
+        [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤1b 接口探测未命中（%@）⇒ 继续交给 appex 实连判定",
+         vpnProbeDetail ?: @"(none)"];
     }
 
     // ---- ② RSD 端点 ----
@@ -385,18 +440,24 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
         //   改走 LocalDevVPN 的回环地址；端口退回 iOS 默认的 49152。
         if (!gA2StikJITLoggedNoEndpoint) {
             gA2StikJITLoggedNoEndpoint = YES;
-            a2jit_log(@"[A2-JIT-BUILTIN] 步骤2/3 Bonjour 未发现端点 ⇒ 用 LocalDevVPN 隧道地址 10.7.0.1:49152");
+            a2jit_log(@"[A2-JIT-BUILTIN] 步骤2/3 Bonjour 未发现端点 ⇒ 用 LocalDevVPN 地址 + 默认端口 49152");
         }
     }
     // ★LocalDevVPN 隧道里的"本机"地址 = 10.7.0.1★（Henge JITSetup.swift:496-504：
     //   网段 10.7.0.0/16、VPN 自身 10.7.1.1、被访问设备 10.7.0.1 = StikJIT 默认 device address）。
     // ★主机恒用 LocalDevVPN 的设备地址 10.7.0.1★（用户实测：device 10.7.0.1/32、tunnel 10.7.1.1/32）。
     //   Bonjour 给出的 Zhous-iPhone.local 在 appex 里解析不了，只能借它的**端口**。
-    // ★2026-11-08 用户拍板：定死 LocalDevVPN 隧道地址 10.7.0.1★
-    //   （回环/局域网两条路留作以后再说；Henge/StikDebug 在设备上同样是这条）
+    // ★优先用本机实际探测到的 LocalDevVPN 地址★：LocalDevVPN 不同版本会把
+    //   device/tunnel 的 10.7.0.0 / 10.7.0.1 标注反过来，硬编码会连错端。
+    //   探测不到（或 getifaddrs 失败）才退回历史默认 10.7.0.1。
+    // ★固定 10.7.0.1★：StikJIT 的 device address 是协议常量，不是「本机任意
+    //   10.7/16 地址」。fab179 光影包就是写死这个值；合并版改成 vpnAddress 后，
+    //   若探测到 tunnel 端 10.7.0.0 / 10.7.1.1，appex 的 prepare 会把 DDI/RSD
+    //   发到错误地址 ⇒ 返回 code=12（开发者镜像未就绪）。
+    //   vpnAddress 只用于 liveness 日志，不参与 deviceAddress。
     NSString *rsdHost = @"10.7.0.1";
     NSNumber *rsdPort = @((ep != nil) ? ep.port : 49152);
-    a2jit_log(@"[A2-JIT-BUILTIN] 步骤2/3 目标端点已确定（LocalDevVPN 10.7.0.1）");
+    a2jit_log(@"[A2-JIT-BUILTIN] 步骤2/3 目标端点已确定（LocalDevVPN %@）", rsdHost);
 
     // ★主进程内先把 DDI 下好并显示进度★（appex 里下的话主 App 拿不到进度）
     {
@@ -429,6 +490,17 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
             [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤2b DDI 准备：code=%ld", (long)prepCode];
             if (prepMsg.length > 0) {
                 [A2Log criterion:@"[A2-JIT-BUILTIN] 步骤2b 详情见上一条 appex 日志"];
+            }
+            if (prepCode == 11) {
+                // appex 的真实 TCP 连接已经确认不可达：这时才拉起 VPN，
+                // 避免「接口探测误判」把已经连上的用户又拦一次。
+                BOOL opened = A2OpenLocalDevVPN();
+                if (whyOut) {
+                    *whyOut = opened
+                        ? @"LocalDevVPN 不可达：已帮你打开它，连上后回来再试"
+                        : @"LocalDevVPN 不可达（请确认已连接）";
+                }
+                return NO;
             }
             if (prepCode != 10) {
                 if (whyOut) *whyOut = [NSString stringWithFormat:@"开发者镜像未就绪：%@", prepMsg ?: @"超时"];
@@ -544,6 +616,12 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
         }
     }
 
+    // 仅用于 liveness 日志：deviceAddress 固定 10.7.0.1（fab179 同口径）。
+    NSString *vpnAddress = A2LocalDevVPNADdress(NULL);
+    if (vpnAddress.length > 0) {
+        a2jit_log(@"[A2-JIT-BUILTIN] prepare 固定 deviceAddress=10.7.0.1（接口探测=%s，仅 liveness）",
+                  vpnAddress.UTF8String);
+    }
     NSError *reqErr = nil;
     NSData *req = [A2JITHelperBridge requestDataWithOperation:A2JITHelperOperationPrepare
                                                    targetPID:0
@@ -557,12 +635,14 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
         return NO;
     }
     __block BOOL ok = NO;
+    __block NSInteger code = -1;
     __block NSString *msg = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     BOOL started = [A2JITHelperBridge startWithRequestData:req
                                                completion:^(NSDictionary<NSString *, id> *resp, NSError *err) {
         if (resp != nil) {
             ok = [resp[A2JITHelperResponseSuccessKey] boolValue];
+            code = [resp[A2JITHelperResponseCodeKey] integerValue];
             msg = resp[A2JITHelperResponseMessageKey];
         } else {
             msg = err.localizedDescription;
@@ -575,7 +655,19 @@ static int a2_ensure_ddi_inprocess(NSString *rootDir) {
         if (whyOut) *whyOut = @"扩展 20 秒内没应答（下载 DDI 可能更久，稍后重试）";
         return NO;
     }
-    if (!ok) { if (whyOut) *whyOut = msg ?: @"扩展返回失败"; return NO; }
+    if (!ok) {
+        if (code == 11) {
+            BOOL opened = A2OpenLocalDevVPN();
+            if (whyOut) {
+                *whyOut = opened
+                    ? @"LocalDevVPN 不可达：已帮你打开它，连上后回来再试"
+                    : @"LocalDevVPN 不可达（请确认已连接）";
+            }
+            return NO;
+        }
+        if (whyOut) *whyOut = msg ?: @"扩展返回失败";
+        return NO;
+    }
     a2jit_log(@"[A2-JIT-BUILTIN] DDI 就绪");
     return YES;
 }

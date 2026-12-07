@@ -555,18 +555,43 @@ public class GLFW {
         WINDOW_HINTS.put(Integer.valueOf(hint), Integer.valueOf(value));
     }
 
+    /**
+     * ★2026-12-06★ 启动计划下发的真实表面尺寸（物理像素），格式 "WxH"。
+     * 老 Air 的 GLFW 路径从第一帧起就用这个尺寸；MC 默认会用 854x480 建窗，
+     * 导致启动画面按 854x480 布局，在 2622x1206 的 drawable 上只占左下 1/3。
+     * 返回 null 表示没拿到真值（不猜默认值）。
+     */
+    private static int[] a2DesiredWindowSize() {
+        String ws = System.getProperty("glfw.windowSize");
+        if (ws != null) {
+            String[] p = ws.split("x");
+            if (p.length == 2) {
+                try {
+                    int ww = Integer.parseInt(p[0].trim());
+                    int hh = Integer.parseInt(p[1].trim());
+                    if (ww > 0 && hh > 0) return new int[] { ww, hh };
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
     public static long glfwCreateWindow(int width, int height, CharSequence title, long monitor, long share) {
         if (!initialized) {
             lastError = GLFW_NOT_INITIALIZED;
             return 0L;
         }
         String t = title == null ? "" : title.toString();
+        int cw = width, ch = height;
+        int[] desired = a2DesiredWindowSize();
+        if (desired != null) { cw = desired[0]; ch = desired[1]; }
         long handle = nextWindowId++;
-        if (!nCreateWindow(handle, width, height, t)) {
+        if (!nCreateWindow(handle, cw, ch, t)) {
             lastError = GLFW_PLATFORM_ERROR;
             return 0L;
         }
-        Window w = new Window(handle, width, height, t);
+        Window w = new Window(handle, cw, ch, t);
         WINDOWS.put(Long.valueOf(handle), w);
         return handle;
     }
@@ -648,10 +673,12 @@ public class GLFW {
     public static void glfwSetWindowSize(long window, int width, int height) {
         Window w = state(window);
         if (w == null) return;
+        // ★老 Air 同口径★ 窗口尺寸与 framebuffer 尺寸都是物理像素，不在这里再乘 scale。
+        //   乘 scale 会把 2622 写成 7866，MC 的 viewport 直接越出 drawable。
         w.width = width;
         w.height = height;
-        w.fbWidth = (int) (width * w.scaleX);
-        w.fbHeight = (int) (height * w.scaleY);
+        w.fbWidth = width;
+        w.fbHeight = height;
     }
 
     public static int glfwGetWindowAttrib(long window, int attrib) {
@@ -872,7 +899,7 @@ public class GLFW {
     private static final int A2_EV_KEY              = 3;
     /** A2_GLFW_EVENT_FRAMEBUFFER_SIZE：i0=w(像素), i1=h(像素)。 */
     private static final int A2_EV_FRAMEBUFFER_SIZE = 4;
-    /** A2_GLFW_EVENT_WINDOW_SIZE：i0=w(点), i1=h(点)。 */
+    /** A2_GLFW_EVENT_WINDOW_SIZE：i0=w(像素), i1=h(像素)；与 framebuffer 同口径（老 Air 语义）。 */
     private static final int A2_EV_WINDOW_SIZE      = 5;
     /** A2_GLFW_EVENT_WINDOW_FOCUS：i0=1(获得)/0(失去)。 */
     private static final int A2_EV_WINDOW_FOCUS     = 6;
@@ -1013,8 +1040,15 @@ public class GLFW {
             w = candidate;
             break;
         }
+        // ★2026-12-06★ Display.<clinit> 在窗口存在之前就会查视频模式：
+        //   以前这里回 1920x1080，MC 随后把窗口/画面按桌面尺寸初始化；
+        //   有启动计划下发的真实表面尺寸时优先用它（见 a2DesiredWindowSize）。
         int width = w != null ? w.width : 1920;
         int height = w != null ? w.height : 1080;
+        if (w == null) {
+            int[] desired = a2DesiredWindowSize();
+            if (desired != null) { width = desired[0]; height = desired[1]; }
+        }
         long mem = MemoryUtil.nmemAlloc(GLFWVidMode.SIZEOF);
         MemoryUtil.memPutInt(mem + GLFWVidMode.WIDTH, width);
         MemoryUtil.memPutInt(mem + GLFWVidMode.HEIGHT, height);

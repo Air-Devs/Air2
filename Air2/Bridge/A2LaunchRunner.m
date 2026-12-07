@@ -434,14 +434,17 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
         a2_frame_perf_log_line();
     }
 
-    // ---- front 项：启动核心 jar + LWJGL 补丁 jar + 自研 GLFW jar ----
+    // ---- front 项：启动核心 jar + 自研 GLFW jar + LWJGL 补丁 jar ----
     // 三类都必须最先，才能盖住 libs/lwjgl-<ver>/* 里的官方同名类
     // （自研 GLFW jar 覆盖 org.lwjgl.glfw.GLFW / Callbacks / GLFWNativeCocoa）。
+    // ★顺序有语义（2026-12-05 lastlog-64）★：自研 GLFW 必须排在补丁 jar 之前，
+    //   否则 air2-lwjgl-patch.jar 的同名 GLFW 先被类加载器命中，它仍走 Pojav 的
+    //   pojavInit（GLFW.java:614）⇒ 1.12.2 在 glfwInit 处 ExceptionInInitializerError。
+    //   正确顺序：entryJar → ownGlfwJar → patchJar → libs/lwjgl-<ver>/*。
     // 自研 GLFW jar 与补丁 jar 同目录（<App>/Java/）⇒ 由 entryJarPath 所在目录推出；
     // 文件不存在则跳过（回退官方实现，不阻断启动）。
     NSMutableArray<NSString *> *frontItems = [NSMutableArray array];
     if (entryJarPath.length > 0) [frontItems addObject:entryJarPath];
-    if (patchJarPath.length > 0) [frontItems addObject:patchJarPath];
     if (entryJarPath.length > 0) {
         NSString *ownGlfwJar = [[entryJarPath stringByDeletingLastPathComponent]
                                 stringByAppendingPathComponent:A2LaunchJavaOwnGlfwJarName];
@@ -460,6 +463,24 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
             [A2Log log:@"[A2-LAUNCH] 自研 GLFW jar 不在包内：%@（回退官方 org.lwjgl.glfw.*）", ownGlfwJar];
         }
     }
+    // ★1.6.x Display 补丁 jar★（只在启动链显式下发 A2_DISPLAY164_JAR 时加载）。
+    //   单独成 jar 的原因：1.12.2/1.20.1 必须继续用原 air2-lwjgl-patch.jar，
+    //   不能被 1.6.4 的 Display.getDisplayMode 修复污染。
+    {
+        const char *display164 = getenv("A2_DISPLAY164_JAR");
+        if (display164 != NULL && display164[0] != '\0') {
+            NSString *jar = @(display164);
+            if ([[NSFileManager defaultManager] fileExistsAtPath:jar]) {
+                [frontItems addObject:jar];
+                [A2Log log:@"[A2-LAUNCH] 1.6.x Display 补丁 jar 已加入 front：%@", jar];
+            } else {
+                [A2Log log:@"[A2-LAUNCH] 1.6.x Display 补丁 jar 不存在：%@", jar];
+            }
+        }
+    }
+    // ★补丁 jar 必须排在自研 GLFW 之后★：只补非 GLFW 的 LWJGL 类；
+    //   同名 GLFW/Callbacks/GLFWNativeCocoa 由 air2-ownglfw.jar 优先。
+    if (patchJarPath.length > 0) [frontItems addObject:patchJarPath];
     NSString *frontJar = [frontItems componentsJoinedByString:@":"];
 
     // P3c-3：插件 classpath 只追加，不替换宿主 front / libraries。重复的 front 项跳过。

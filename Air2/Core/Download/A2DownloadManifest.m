@@ -28,6 +28,11 @@
 
 @implementation A2DownloadManifest {
     dispatch_queue_t _queue;
+    /// 内存镜像：UI 的每个资源角标都会问一次 isProjectInstalled，
+    /// 不能每次都读盘 + JSON 解析（滚动时会卡主线程）。
+    NSMutableArray<NSDictionary *> *_records;
+    BOOL _recordsLoaded;
+    NSDate *_recordsModificationDate;
 }
 
 + (instancetype)shared {
@@ -56,16 +61,41 @@
             stringByAppendingPathComponent:@"downloads.json"];
 }
 
+/// 只在 _queue 上调用。文件修改时间没变就复用内存镜像；
+/// 变了（或首次）才读盘 + 解析，避免 UI 每个 cell 都做一遍同步 JSON 解析。
 - (NSMutableArray<NSDictionary *> *)loadRecords {
-    NSData *data = [NSData dataWithContentsOfFile:[self manifestPath]];
-    if (!data) return [NSMutableArray array];
+    NSString *path = [self manifestPath];
+    NSDictionary<NSFileAttributeKey, id> *attrs =
+        [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+    NSDate *modificationDate = attrs[NSFileModificationDate];
+    if (_recordsLoaded) {
+        BOOL sameDate = (modificationDate == nil && _recordsModificationDate == nil) ||
+                        [modificationDate isEqual:_recordsModificationDate];
+        if (sameDate) return _records;
+    }
+
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) {
+        _records = [NSMutableArray array];
+        _recordsLoaded = YES;
+        _recordsModificationDate = nil;
+        return _records;
+    }
     id json = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil];
-    if ([json isKindOfClass:NSArray.class]) return [(NSArray *)json mutableCopy];
+    if ([json isKindOfClass:NSArray.class]) {
+        _records = [(NSArray *)json mutableCopy];
+        _recordsLoaded = YES;
+        _recordsModificationDate = modificationDate;
+        return _records;
+    }
     // 坏文件不崩：改名备份后从空开始，避免每次读写都失败。
-    NSString *broken = [[self manifestPath] stringByAppendingString:@".broken"];
+    NSString *broken = [path stringByAppendingString:@".broken"];
     [NSFileManager.defaultManager removeItemAtPath:broken error:nil];
-    [NSFileManager.defaultManager moveItemAtPath:[self manifestPath] toPath:broken error:nil];
-    return [NSMutableArray array];
+    [NSFileManager.defaultManager moveItemAtPath:path toPath:broken error:nil];
+    _records = [NSMutableArray array];
+    _recordsLoaded = YES;
+    _recordsModificationDate = nil;
+    return _records;
 }
 
 - (void)saveRecords:(NSArray<NSDictionary *> *)records {
@@ -73,7 +103,12 @@
     [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSData *data = [NSJSONSerialization dataWithJSONObject:records options:0 error:nil];
-    if (data) [data writeToFile:path atomically:YES];
+    if (!data || ![data writeToFile:path atomically:YES]) return;
+    _records = [records mutableCopy];
+    _recordsLoaded = YES;
+    NSDictionary<NSFileAttributeKey, id> *attrs =
+        [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+    _recordsModificationDate = attrs[NSFileModificationDate];
 }
 
 #pragma mark - 读写
@@ -84,7 +119,8 @@
                              subdir:(NSString *)subdir {
     if (!projectID.length || !versionID.length || !fileName.length) return;
     dispatch_async(_queue, ^{
-        NSMutableArray<NSDictionary *> *records = [self loadRecords];
+        // 写成功前不改内存镜像：saveRecords 失败时下一次读仍是磁盘上的旧值。
+        NSMutableArray<NSDictionary *> *records = [[self loadRecords] mutableCopy];
         // 同项目同版本覆盖（重下即更新时间与文件名）。
         NSUInteger idx = [records indexOfObjectPassingTest:^BOOL(NSDictionary *r, NSUInteger i, BOOL *stop) {
             return [r[@"projectID"] isEqualToString:projectID] &&

@@ -39,6 +39,7 @@
 #include <unistd.h>       // usleep（首次 make_current 等宿主视图就绪的有界等待）
 #include <time.h>         // clock_gettime(CLOCK_MONOTONIC)（MG 引导的耗时判据）
 #include <string.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <mach-o/dyld.h>  // _dyld_image_count / _dyld_get_image_header（④a2 interpose 的目标镜像）
 #include <mach-o/loader.h>   // struct mach_header（dyld_dynamic_interpose 的第一个实参）
@@ -69,6 +70,24 @@ static const char *const A2GlBridgeKryptonDylibName = "libnggl4es_kw.dylib";
 /// 偏好键名（运行期覆盖用；只影响 NG-GL4ES / KW 的上下文版本）
 static NSString *const A2GlBridgeKWUseES1Key = @"A2KWUseES1";
 static NSString *const A2GlBridgeKWContextModeKey = @"A2KWContextMode";
+
+/// ★2026-12-05 lastlog-145★ 读 KW 上下文模式（0=ES3 1=ES1 2=ES2）。
+/// 上一版只改了 context 的 client version，eglChooseConfig 仍是 ES3_BIT，
+/// 实际拿到的还是 ES3 上下文（KW 日志 `GL_EXT_draw_buffers is in core ES3`）。
+/// config 和 context 必须用同一档位；这个 helper 是唯一读取点。
+static NSInteger a2_gl_bridge_kw_context_mode(void) {
+    NSInteger kwMode = A2_KW_CONTEXT_MODE_DEFAULT;
+    id m = [NSUserDefaults.standardUserDefaults objectForKey:A2GlBridgeKWContextModeKey];
+    if ([m isKindOfClass:NSString.class]) {
+        NSString *s = [(NSString *)m lowercaseString];
+        if ([s isEqualToString:@"es1"]) kwMode = 1;
+        else if ([s isEqualToString:@"es2"]) kwMode = 2;
+        else if ([s isEqualToString:@"es3"]) kwMode = 0;
+    } else if (m != nil) {
+        kwMode = [NSUserDefaults.standardUserDefaults boolForKey:A2GlBridgeKWUseES1Key] ? 1 : 0;
+    }
+    return kwMode;
+}
 
 // ---------------------------------------------------------------------------
 // EGL/GL 最小类型与常量（Khronos 公开 ABI 的事实性数值；本层不 import 其头文件）
@@ -142,6 +161,13 @@ typedef void      (*A2PFN_set_getprocaddress)(void *(*)(const char *));
 #define A2_EGL_STENCIL_SIZE          0x3026
 #define A2_EGL_NONE                  0x3038
 #define A2_EGL_CONTEXT_CLIENT_VERSION 0x3098
+#define A2_EGL_CONTEXT_MINOR_VERSION  0x30FB
+// ★2026-12-05 lastlog-146 / ANGLE 官方扩展★ EGL_ANGLE_create_context_client_arrays
+//   默认 EGL_FALSE ⇒ ANGLE 拒绝客户端顶点/索引数组（glVertexAttribPointer buf=0、
+//   glDrawElements 客户端索引都会 1282）。KW 正好走客户端数组 ⇒ 建上下文时必须显式开。
+#define A2_EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE 0x3452
+#define A2_EGL_TRUE                  1
+#define A2_GL_CLIENT_ARRAYS_ANGLE    0x93AA
 #define A2_EGL_WIDTH                 0x3057
 #define A2_EGL_HEIGHT                0x3056
 #define A2_GL_COLOR_BUFFER_BIT       0x00004000
@@ -236,6 +262,35 @@ void *a2_gl_bridge_frontend_symbol(const char *name) {
     return dlsym(gRendererHandle, name);
 }
 
+// 定义在下方「桥状态」段；这里先声明，供 a2_gl_bridge_gles_symbol / drawable 查询使用。
+static A2PFN_eglGetProcAddress gEglGetProcAddress;
+static int gWidthPixels;
+static int gHeightPixels;
+
+/// ★取「当前 EGL 上下文的真实 GLES 实现」导出的入口★
+/// 为什么不能 `dlsym(RTLD_DEFAULT)`：KW 后端下 ANGLE/GLESv2 以 RTLD_LOCAL 加载，
+/// flat namespace 可能命中系统 OpenGLES（无当前上下文）⇒ glCreateShader 返回 0、
+/// 整层静默失效（lastlog-69：600 次绘制 599 次「后端未就绪」）。
+/// 顺序与 `a2_gl_bridge_gles_getprocaddress` 的 KW 分支一致：
+///   ① ANGLE 自己的 eglGetProcAddress（对 RTLD_LOCAL 也有效）
+///   ② 兼容底句柄 dlsym
+///   ③ 后端本体 dlsym（宿主假 EGL / 非 ANGLE 链路）
+/// 不做 KW 白名单/空桩 —— 调用方是 GL2 语义层，要的是真 ES3 入口。
+void *a2_gl_bridge_gles_symbol(const char *name) {
+    if (name == NULL || name[0] == '\0') return NULL;
+    void *sym = NULL;
+    if (gEglGetProcAddress != NULL) sym = gEglGetProcAddress(name);
+    if (sym == NULL && gGlesHandle != NULL) sym = dlsym(gGlesHandle, name);
+    if (sym == NULL && gRendererHandle != NULL) sym = dlsym(gRendererHandle, name);
+    return sym;
+}
+
+/// 当前 drawable 的像素尺寸（见头文件：1.12 的 viewport 是窗口点尺寸，需乘回 scale）。
+void a2_gl_bridge_get_drawable_size(int *widthPixels, int *heightPixels) {
+    if (widthPixels != NULL) *widthPixels = gWidthPixels;
+    if (heightPixels != NULL) *heightPixels = gHeightPixels;
+}
+
 
 
 static A2EGLDisplay gDpy = A2_EGL_NO_DISPLAY;
@@ -278,6 +333,8 @@ static int   gAttached = 0;
 static int   gFrameCount = 0;
 static int   gWidthPixels = 0;
 static int   gHeightPixels = 0;
+static int   gWidthPoints = 0;    // 宿主窗口点尺寸（老 Air Task55 的对照量）
+static int   gHeightPoints = 0;
 static int   gSurfaceWidthPixels  = 0;   // eglQuerySurface 回报的实际 drawable 宽（0 = 实现未回报）
 static int   gSurfaceHeightPixels = 0;   // 同上（高）
 static A2GlFrameCallback gFrameCb = NULL;
@@ -356,6 +413,7 @@ static void a2_gl_bridge_teardown(void) {
     gAttached = 0; gFrameCount = 0;
     gFrameCb = NULL; gFrameUser = NULL;
     gWidthPixels = 0; gHeightPixels = 0;
+    gWidthPoints = 0; gHeightPoints = 0;
     gSurfaceWidthPixels = 0; gSurfaceHeightPixels = 0;
     gBoundRenderable = NULL;          // 表面已销毁 ⇒ 不再有「绑着的图层」
     gSurfaceLayer = NULL;             // 同理：呈现目标随表面一起失效
@@ -603,12 +661,17 @@ static void a2_gl_bridge_log_egl_layers(void) {
 /// ★两处调用，同一个动作★：① MG 先加载 —— 要问它要 EGL 门面入口（③0，顺序是契约）；
 /// ② ④ 里再补一次（其余后端在这里才真正加载；MG 已加载 ⇒ 幂等直接成功）。
 /// 已加载则直接成功（不会重复 dlopen）。
-static int a2_gl_bridge_open_renderer(const char *rendererPath) {
+static int a2_gl_bridge_open_renderer(const char *rendererPath, int forceGlobal) {
     if (gRendererHandle != NULL) return 1;
-    gRendererHandle = dlopen(rendererPath, a2_gl_bridge_rtld_flags());
-    a2_log_criterion(@"[A2-GLBRIDGE] 加载模式=%s（A2_GL_RTLD=%s）⇒ 渲染器镜像不进入 flat namespace",
-                     a2_gl_bridge_use_global_rtld() ? "RTLD_GLOBAL" : "RTLD_LOCAL(隔离)",
-                     getenv("A2_GL_RTLD") ?: "(默认)");
+    const int flags = forceGlobal ? (RTLD_LAZY | RTLD_GLOBAL) : a2_gl_bridge_rtld_flags();
+    gRendererHandle = dlopen(rendererPath, flags);
+    a2_log_criterion(@"[A2-GLBRIDGE] 加载模式=%s（A2_GL_RTLD=%s%s）⇒ %s",
+                     forceGlobal ? "RTLD_GLOBAL" :
+                         (a2_gl_bridge_use_global_rtld() ? "RTLD_GLOBAL" : "RTLD_LOCAL(隔离)"),
+                     getenv("A2_GL_RTLD") ?: "(默认)",
+                     forceGlobal ? "；gl4es 强制全局（让 LWJGL 的 gl* 命中它）" : "",
+                     forceGlobal ? "渲染器镜像进入 flat namespace（gl4es 自己提供 GL）"
+                                 : "渲染器镜像不进入 flat namespace");
     // ★2026-11-01 真机证据（lastlog-160）★ MobileGlues 的 glGetError 在它的跳转表
     //   初始化前被调用会直接 SIGSEGV（栈：libmobileglues.dylib glGetError+24 →
     //   JVM_handle_bsd_signal → os::abort）。glGetError 只用于诊断，恒返回 0 不影响画面
@@ -978,6 +1041,20 @@ static int a2_gl_bridge_is_krypton(void) {
     return (gBackendName[0] != '\0' && strcmp(gBackendName, A2GlBridgeKryptonDylibName) == 0);
 }
 
+/// ★2026-12-05 lastlog-137 / 老 Air gl4es_family_boot.m★
+///   `libnggl4es.dylib` 与 `libnggl4es_kw.dylib` 同属 gl4es 家族：
+///   都必须走「ES3 config/surface=NULL → makeCurrent → set_getprocaddress →
+///   initialize_gl4es」这条老 Air 契约。之前只给 `_kw` 走了 ⑥a，
+///   `libnggl4es` 没调 initialize_gl4es ⇒ 第一次 glGetError 就崩
+///   （lastlog-137：gl4es_glGetError+0xb8）。
+///   ★注意★：GLES1 拒绝仍只对 `_kw` 生效（见 a2_gl_bridge_is_krypton 的调用点），
+///   `libnggl4es` 用非拒绝 resolver（直接给 ANGLE 的 gl*），与老 Air 一致。
+static int a2_gl_bridge_is_gl4es_family(void) {
+    if (gBackendName[0] == '\0') return 0;
+    return (strcmp(gBackendName, A2GlBridgeKryptonDylibName) == 0 ||
+            strcmp(gBackendName, "libnggl4es.dylib") == 0);
+}
+
 /// 当前后端是否 = ★MobileGlues★（唯一判据来源：dylib 名子串 `mobileglues`）。
 /// ★两处共用，不许各自写字面量★：① 依赖库的加载旗标（④）；② MG 的归属核对（④a3）。
 static int a2_gl_bridge_is_mobileglues(void) {
@@ -1047,6 +1124,15 @@ static int a2_gl_bridge_layer_metrics(void *layerPtr, double *outW, double *outH
 //    判据3 26.x presentFrame 拦截数 （恒 0 = 本文件没有那层拦截面，用作对照，不当“没发生”的证据）
 //  ★本段只累加静态计数 + 打日志：不改任何分支、不改任何返回值、不参与任何判定★
 // ============================================================================
+// ★2026-12-06★ 调试探针总开关：默认关，只有显式设置 A2_GL_DIAG 才启用
+//   （品红方块 / swap 前像素读回 / draw 计数 / 纹理上传 checksum）。
+//   主线不能因为诊断代码在每台设备上闪 10 秒品红。
+static int a2_gl_diag_enabled(void) {
+    static int v = -1;
+    if (v < 0) v = (getenv("A2_GL_DIAG") != NULL) ? 1 : 0;
+    return v;
+}
+
 static unsigned long gA2PresentSwapCalls     = 0;   // 判据1：本层 swap 被调用次数（本窗口）
 static void         *gA2PresentLastSurf      = NULL;
 static void         *gA2PresentLastLayer     = NULL;
@@ -1251,6 +1337,17 @@ static void a2_gl_bridge_log_surface_probe(void *nativeView, void *layerPtr,
 /// 修正：hidden=NO、opacity=1、zPosition=1000，并把 view 提到窗口子视图最前。
 static void a2_gl_bridge_force_layer_visible(void *viewPtr, void *layerPtr) {
     if (layerPtr == NULL) return;
+    // 同上：addSubview/setFrame/bringSubviewToFront 全是主线程 API。
+    if (![NSThread isMainThread]) {
+        void *keepView = (void *)CFBridgingRetain((__bridge id)viewPtr);
+        void *keepLayer = (void *)CFBridgingRetain((__bridge id)layerPtr);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            a2_gl_bridge_force_layer_visible(keepView, keepLayer);
+            CFBridgingRelease(keepView);
+            CFBridgingRelease(keepLayer);
+        });
+        return;
+    }
     id layer = (__bridge id)layerPtr;
     id view  = (__bridge id)viewPtr;
     @try {
@@ -1264,6 +1361,7 @@ static void a2_gl_bridge_force_layer_visible(void *viewPtr, void *layerPtr) {
         NSValue *lframe = [layer valueForKey:@"frame"];
         NSNumber *lhidden = [layer valueForKey:@"hidden"];
         NSNumber *lopacity = [layer valueForKey:@"opacity"];
+        NSNumber *lopaque = [layer valueForKey:@"opaque"];
         // ★窗口链判据★（a2_log_f 不支持 %@，全部用 %s）
         NSNumber *winHidden = nil, *winLevel = nil, *winKey = nil, *winAlpha = nil;
         NSValue *winBounds = nil;
@@ -1275,7 +1373,7 @@ static void a2_gl_bridge_force_layer_visible(void *viewPtr, void *layerPtr) {
         id superview = nil;
         @try { superview = [view valueForKey:@"superview"]; } @catch (__unused NSException *e) {}
         a2_log_f(@"[A2-GLBRIDGE] 图层可见性核对：view=%s inWindow=%d frame=%s hidden=%s alpha=%s ｜ "
-                 @"layer=%s frame=%s hidden=%s opacity=%s z=%s",
+                 @"layer=%s frame=%s hidden=%s opacity=%s opaque=%s z=%s",
                  view ? [NSStringFromClass([view class]) UTF8String] : "(nil)", (win != nil),
                  vframe ? [[vframe description] UTF8String] : "(nil)",
                  vhidden ? [[vhidden description] UTF8String] : "(nil)",
@@ -1284,6 +1382,7 @@ static void a2_gl_bridge_force_layer_visible(void *viewPtr, void *layerPtr) {
                  lframe ? [[lframe description] UTF8String] : "(nil)",
                  lhidden ? [[lhidden description] UTF8String] : "(nil)",
                  lopacity ? [[lopacity description] UTF8String] : "(nil)",
+                 lopaque ? [[lopaque description] UTF8String] : "(nil)",
                  [[[layer valueForKey:@"zPosition"] description] UTF8String]);
         a2_log_f(@"[A2-GLBRIDGE] ★窗口状态★ window=%s hidden=%s level=%s isKey=%s alpha=%s bounds=%s ｜ superview=%s",
                  win ? [NSStringFromClass([win class]) UTF8String] : "(nil)",
@@ -1344,6 +1443,10 @@ static void a2_gl_bridge_force_layer_visible(void *viewPtr, void *layerPtr) {
         }
         [layer setValue:@NO forKey:@"hidden"];
         [layer setValue:@1 forKey:@"opacity"];
+        // ★2026-12-05 lastlog-162★ 老 Air 的 CAMetalLayer 是 opaque=1。
+        //   若游戏帧的 alpha 为 0（1.12 的某些清屏/混合路径），非不透明层会被
+        //   合成成透明黑；这里强制不透明，先让 RGB 内容有机会上屏。
+        [layer setValue:@YES forKey:@"opaque"];
         [layer setValue:@1000 forKey:@"zPosition"];
         if (win != nil && [win respondsToSelector:NSSelectorFromString(@"bringSubviewToFront:")]) {
             [win performSelector:NSSelectorFromString(@"bringSubviewToFront:") withObject:view];
@@ -1566,15 +1669,330 @@ typedef const unsigned char *(*A2PFN_glGetString)(unsigned int);
 typedef const unsigned char *(*A2PFN_glGetStringi)(unsigned int, unsigned int);
 typedef void               (*A2PFN_glGetIntegerv)(unsigned int, int *);
 typedef unsigned int       (*A2PFN_glGetError)(void);
+typedef void               (*A2PFN_glDrawElements)(unsigned int, int, unsigned int, const void *);
+typedef void               (*A2PFN_glDrawArrays)(unsigned int, int, int);
 static A2PFN_glGetString  gRealGLGetString  = NULL;
 static A2PFN_glGetStringi gRealGLGetStringi = NULL;
 static A2PFN_glGetIntegerv gRealGLGetIntegerv = NULL;
 static A2PFN_glGetError   gRealGLGetError   = NULL;
+static A2PFN_glDrawElements gRealGLDrawElements = NULL;
+static A2PFN_glDrawArrays   gRealGLDrawArrays   = NULL;
+
+// ★2026-12-05 lastlog-139★ KW 的 FPE 把 glDrawArrays 拆成 glDrawElements(mode=GL_TRIANGLES,
+//   count=6, type=GL_UNSIGNED_SHORT, indices=<客户端堆指针>)。ANGLE ES3 在
+//   GL_ELEMENT_ARRAY_BUFFER 已绑定时会把该指针当偏移量 ⇒ GL_INVALID_OPERATION(0x502)，
+//   每帧 draw 全部失败 ⇒ 黑屏。这里在客户端索引指针明显是堆地址时，先把索引上传到
+//   一个内部 EBO，再用 offset=0 调真正的 ANGLE glDrawElements；画完恢复原 EBO 绑定。
+typedef void (*A2PFN_glGenBuffers)(int, unsigned *);
+typedef void (*A2PFN_glBindBuffer)(unsigned, unsigned);
+typedef void (*A2PFN_glBufferData)(unsigned, long, const void *, unsigned);
+typedef void (*A2PFN_glVertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void *);
+typedef void (*A2PFN_glVertexAttribIPointer)(unsigned, int, unsigned, int, const void *);
+static A2PFN_glGenBuffers   gA2EboGen  = NULL;
+static A2PFN_glBindBuffer   gA2EboBind = NULL;
+static A2PFN_glBufferData   gA2EboData = NULL;
+static A2PFN_glGetIntegerv  gA2EboQuery = NULL;
+static A2PFN_glDrawElements gA2AngleDrawElements = NULL;
+static A2PFN_glVertexAttribPointer  gA2VAPointer  = NULL;
+static A2PFN_glVertexAttribIPointer gA2VAIPointer = NULL;
+static unsigned             gA2EboName  = 0;
+static int                  gA2EboLogCount = 0;
+static int                  gA2VALogCount = 0;
+
+/// ★2026-12-05 lastlog-136★ 1282 来源追踪：记录最近一次 draw 的描述，
+/// glGetError 返回非零时把「err + last call」一起打出来（只打前 8 次）。
+static char                 gA2LastGLDesc[160] = "(none)";
+static volatile int32_t     gA2GLErrLogBudget  = 8;
 static volatile int32_t   gGLTraceCalls     = 0;
 static volatile int32_t   gKryptonGLES1Rejected = 0;
 static volatile int32_t   gKryptonResolveLogCount = 0;
 
 #define A2_GL_TRACE_MAX_CALLS 400   // 只在开头疯狂阶段打日志，避免刷爆
+
+// ★2026-12-05 lastlog-149★ ANGLE KHR_debug：直接拿驱动对 1282 的具体原因。
+//   只打印 GL_DEBUG_TYPE_ERROR（0x824C）；上限 1,000,000 条，不截断（用户要求全量）。
+typedef void (*A2PFN_glDebugMessageCallbackKHR)(
+    void (*)(unsigned, unsigned, unsigned, unsigned, int, const char *, const void *),
+    const void *);
+static volatile int32_t gA2GLDebugCount = 0;
+static void a2_gl_debug_message_cb(unsigned source, unsigned type, unsigned id,
+                                   unsigned severity, int length,
+                                   const char *message, const void *userParam) {
+    (void)userParam;
+    if (type != 0x824C) return;                 // GL_DEBUG_TYPE_ERROR
+    char buf[512];
+    int len = (length > 0 && length < (int)sizeof(buf)) ? length : (int)sizeof(buf) - 1;
+    if (message != NULL) {
+        memcpy(buf, message, (size_t)len);
+        buf[len] = '\0';
+    } else {
+        buf[0] = '\0';
+    }
+    // ★2026-12-05 lastlog-154★ 不截断、不过滤：上限 1,000,000，所有错误原样落日志。
+    int n = __sync_fetch_and_add(&gA2GLDebugCount, 1);
+    if (n >= 1000000) return;
+    a2_log_f(@"[A2-GL-DEBUG] source=0x%x type=0x%x id=%u severity=0x%x msg=%s",
+             source, type, id, severity, buf);
+}
+
+// ★2026-12-05 lastlog-150★ 纹理参数过滤（桌面 GL → ES 的差异层）。
+//   ANGLE 实测：
+//     · GL_TEXTURE_LOD_BIAS(0x8501) / MIN_LOD / MAX_LOD ⇒ 1280/1282
+//     · GL_CLAMP(0x2900) / CLAMP_TO_BORDER / MIRROR_CLAMP_TO_EDGE ⇒ 1280
+//   这些是 gl4es 从桌面 GL 带过来的状态，ES 没有对应项；直接丢弃/翻译，
+//   否则每次 glGetError 都会把它们当成“draw 失败”，并把 1282 一路带到 Post render。
+typedef void (*A2PFN_glTexParameterf)(unsigned, unsigned, float);
+typedef void (*A2PFN_glTexParameteri)(unsigned, unsigned, int);
+typedef void (*A2PFN_glTexParameterfv)(unsigned, unsigned, const float *);
+typedef void (*A2PFN_glTexParameteriv)(unsigned, unsigned, const int *);
+static A2PFN_glTexParameterf  gRealTexParameterf  = NULL;
+static A2PFN_glTexParameteri  gRealTexParameteri  = NULL;
+static A2PFN_glTexParameterfv gRealTexParameterfv = NULL;
+static A2PFN_glTexParameteriv gRealTexParameteriv = NULL;
+static volatile int32_t gA2TexParamFilterCount = 0;
+
+static BOOL a2_tex_pname_ignored(unsigned pname) {
+    return pname == 0x8501 ||   // GL_TEXTURE_LOD_BIAS
+           pname == 0x813A ||   // GL_TEXTURE_MIN_LOD
+           pname == 0x813B ||   // GL_TEXTURE_MAX_LOD
+           pname == 0x1004 ||   // GL_TEXTURE_BORDER_COLOR
+           pname == 0x8066 ||   // GL_TEXTURE_PRIORITY
+           pname == 0x8191;     // GL_GENERATE_MIPMAP
+}
+static BOOL a2_tex_wrap_pname(unsigned pname) {
+    return pname == 0x2802 || pname == 0x2803 || pname == 0x8072; // WRAP_S/T/R
+}
+static unsigned a2_tex_wrap_fix(unsigned p) {
+    if (p == 0x2900 || p == 0x812D || p == 0x8743) return 0x812F; // ⇒ CLAMP_TO_EDGE
+    return p;
+}
+static void a2_tex_param_log(const char *fn, unsigned pname, unsigned param) {
+    int n = __sync_fetch_and_add(&gA2TexParamFilterCount, 1);
+    if (n < 8) {
+        a2_log_criterion(@"[A2-GL-TEXP] %s pname=0x%x param=0x%x ⇒ 丢弃/翻译", fn, pname, param);
+    }
+}
+static void a2_trace_glTexParameterf(unsigned target, unsigned pname, float param) {
+    if (a2_tex_pname_ignored(pname)) { a2_tex_param_log("glTexParameterf", pname, (unsigned)param); return; }
+    float out = param;
+    if (a2_tex_wrap_pname(pname)) {
+        unsigned fixed = a2_tex_wrap_fix((unsigned)param);
+        if (fixed != (unsigned)param) { out = (float)fixed; a2_tex_param_log("glTexParameterf", pname, fixed); }
+    }
+    if (gRealTexParameterf != NULL) gRealTexParameterf(target, pname, out);
+}
+static void a2_trace_glTexParameteri(unsigned target, unsigned pname, int param) {
+    if (a2_tex_pname_ignored(pname)) { a2_tex_param_log("glTexParameteri", pname, (unsigned)param); return; }
+    int out = param;
+    if (a2_tex_wrap_pname(pname)) {
+        unsigned fixed = a2_tex_wrap_fix((unsigned)param);
+        if (fixed != (unsigned)param) { out = (int)fixed; a2_tex_param_log("glTexParameteri", pname, fixed); }
+    }
+    if (gRealTexParameteri != NULL) gRealTexParameteri(target, pname, out);
+}
+static void a2_trace_glTexParameterfv(unsigned target, unsigned pname, const float *params) {
+    if (a2_tex_pname_ignored(pname)) { a2_tex_param_log("glTexParameterfv", pname, 0); return; }
+    if (a2_tex_wrap_pname(pname)) {
+        float v = (params != NULL) ? params[0] : 0.0f;
+        unsigned fixed = a2_tex_wrap_fix((unsigned)v);
+        if (fixed != (unsigned)v) { v = (float)fixed; a2_tex_param_log("glTexParameterfv", pname, fixed); }
+        if (gRealTexParameterfv != NULL) gRealTexParameterfv(target, pname, &v);
+        return;
+    }
+    if (gRealTexParameterfv != NULL) gRealTexParameterfv(target, pname, params);
+}
+static void a2_trace_glTexParameteriv(unsigned target, unsigned pname, const int *params) {
+    if (a2_tex_pname_ignored(pname)) { a2_tex_param_log("glTexParameteriv", pname, 0); return; }
+    if (a2_tex_wrap_pname(pname)) {
+        int v = (params != NULL) ? params[0] : 0;
+        unsigned fixed = a2_tex_wrap_fix((unsigned)v);
+        if (fixed != (unsigned)v) { v = (int)fixed; a2_tex_param_log("glTexParameteriv", pname, fixed); }
+        if (gRealTexParameteriv != NULL) gRealTexParameteriv(target, pname, &v);
+        return;
+    }
+    if (gRealTexParameteriv != NULL) gRealTexParameteriv(target, pname, params);
+}
+
+// ★2026-12-05 lastlog-151★ glTexImage2D 的 mip level 守卫。
+//   ANGLE 的 kInvalidMipLevel = "Level of detail outside of range."：
+//     level <= log2(max(baseWidth, baseHeight))
+//   KW/gl4es 在处理 NPOT/自动 mipmap 时会多发一级（例如 1024x512 发到 level 11），
+//   ANGLE 直接 1282。这里按纹理对象记录 level 0 的 base 尺寸，超界的 level 丢弃。
+#define A2_TEX_TRACK_N 1024
+static unsigned gA2TexTrackId[A2_TEX_TRACK_N];
+static int      gA2TexTrackW[A2_TEX_TRACK_N];
+static int      gA2TexTrackH[A2_TEX_TRACK_N];
+static int      gA2TexTrackValid[A2_TEX_TRACK_N];
+static volatile int32_t gA2TexImageSkipLog = 0;
+typedef void (*A2PFN_glTexImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+static A2PFN_glTexImage2D gRealTexImage2D = NULL;
+
+static int a2_tex_max_level(int w, int h) {
+    int lvl = 0;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    while (w > 1 || h > 1) {
+        w >>= 1; h >>= 1;
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        lvl++;
+    }
+    return lvl;
+}
+static void a2_trace_glTexImage2D(unsigned target, int level, int internalformat,
+                                  int width, int height, int border, unsigned format,
+                                  unsigned type, const void *pixels) {
+    int tex = 0;
+    const unsigned bindPname = (target == 0x8513 || (target >= 0x8515 && target <= 0x851A))
+        ? 0x8514u   // GL_TEXTURE_BINDING_CUBE_MAP
+        : 0x8069u;  // GL_TEXTURE_BINDING_2D
+    if (gGLGetIntegerv != NULL) gGLGetIntegerv(bindPname, &tex);
+    const unsigned idx = (unsigned)tex & (A2_TEX_TRACK_N - 1);
+    if (tex != 0 && gGLGetIntegerv != NULL) {
+        if (level == 0) {
+            gA2TexTrackId[idx] = (unsigned)tex;
+            gA2TexTrackW[idx] = width;
+            gA2TexTrackH[idx] = height;
+            gA2TexTrackValid[idx] = 1;
+        } else if (gA2TexTrackId[idx] == (unsigned)tex && gA2TexTrackValid[idx]) {
+            const int maxLvl = a2_tex_max_level(gA2TexTrackW[idx], gA2TexTrackH[idx]);
+            if (level > maxLvl) {
+                int n = __sync_fetch_and_add(&gA2TexImageSkipLog, 1);
+                if (n < 8) {
+                    a2_log_criterion(@"[A2-GL-TEXIMG] 丢弃越界 mip：tex=%d level=%d base=%dx%d max=%d target=0x%x",
+                                     tex, level, gA2TexTrackW[idx], gA2TexTrackH[idx], maxLvl, target);
+                }
+                return;
+            }
+        }
+    }
+    if (gRealTexImage2D != NULL) {
+        gRealTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+    }
+}
+
+// ★2026-12-05 lastlog-153★ glTexSubImage2D 的 mip level 守卫（同一份 base 记录）。
+typedef void (*A2PFN_glTexSubImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *);
+static A2PFN_glTexSubImage2D gRealTexSubImage2D = NULL;
+static void a2_trace_glTexSubImage2D(unsigned target, int level, int xoffset, int yoffset,
+                                     int width, int height, unsigned format, unsigned type,
+                                     const void *pixels) {
+    int tex = 0;
+    const unsigned bindPname = (target == 0x8513 || (target >= 0x8515 && target <= 0x851A))
+        ? 0x8514u : 0x8069u;
+    if (gGLGetIntegerv != NULL) gGLGetIntegerv(bindPname, &tex);
+    if (tex != 0 && gGLGetIntegerv != NULL) {
+        const unsigned idx = (unsigned)tex & (A2_TEX_TRACK_N - 1);
+        if (gA2TexTrackId[idx] == (unsigned)tex && gA2TexTrackValid[idx]) {
+            const int maxLvl = a2_tex_max_level(gA2TexTrackW[idx], gA2TexTrackH[idx]);
+            if (level > maxLvl) {
+                int n = __sync_fetch_and_add(&gA2TexImageSkipLog, 1);
+                if (n < 8) {
+                    a2_log_criterion(@"[A2-GL-TEXIMG] 丢弃越界 sub-mip：tex=%d level=%d base=%dx%d max=%d target=0x%x",
+                                     tex, level, gA2TexTrackW[idx], gA2TexTrackH[idx], maxLvl, target);
+                }
+                return;
+            }
+        }
+    }
+    if (gRealTexSubImage2D != NULL) {
+        gRealTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+}
+
+// ★2026-12-05 lastlog-152★ 点→像素 viewport/scissor 修正（老 Air Task55 的等价层）。
+//   真机：drawable=2622x1206，但游戏 glViewport=0,0 874x402（点尺寸）⇒ 只画左下 1/3。
+//   当请求尺寸正好等于宿主窗口点尺寸时，按 contentsScale 放大到像素尺寸。
+static A2PFN_glViewport gRealGLViewport = NULL;
+static A2PFN_glScissor  gRealGLScissor  = NULL;
+static volatile int32_t gA2VPScaleLog = 0;
+static void a2_gl_vp_fix(int *x, int *y, int *w, int *h, const char *fn) {
+    if (*w <= 0 || *h <= 0) return;
+    if (gWidthPixels <= 0 || gHeightPixels <= 0 || gWidthPoints <= 0 || gHeightPoints <= 0) return;
+    if (*w != gWidthPoints || *h != gHeightPoints) return;
+    const int sx = gWidthPixels / gWidthPoints;
+    const int sy = gHeightPixels / gHeightPoints;
+    const int nx = *x * sx, ny = *y * sy;
+    const int nw = gWidthPixels, nh = gHeightPixels;
+    int n = __sync_fetch_and_add(&gA2VPScaleLog, 1);
+    if (n < 8) {
+        a2_log_f(@"[A2-GL-VP] %s %d,%d %dx%d ⇒ %d,%d %dx%d（点→像素，scale=%dx%d）",
+                 fn, *x, *y, *w, *h, nx, ny, nw, nh, sx, sy);
+    }
+    *x = nx; *y = ny; *w = nw; *h = nh;
+}
+static void a2_trace_glViewport(int x, int y, int w, int h) {
+    a2_gl_vp_fix(&x, &y, &w, &h, "glViewport");
+    if (gRealGLViewport != NULL) gRealGLViewport(x, y, w, h);
+}
+static void a2_trace_glScissor(int x, int y, int w, int h) {
+    a2_gl_vp_fix(&x, &y, &w, &h, "glScissor");
+    if (gRealGLScissor != NULL) gRealGLScissor(x, y, w, h);
+}
+
+// ★2026-12-05 lastlog-156★ ES3.1 上下文被 ANGLE 拒绝（eglError=0x3004）⇒ 只能降级。
+//   ANGLE 的 kES31Required 只对应 glGetProgramResourceLocationIndex：
+//   该函数在 ES3.0 上下文里必然 1282。按规范返回 -1（未找到），调用方自行回退。
+static int a2_stub_program_resource_location_index(unsigned program, unsigned interface,
+                                                   const char *name) {
+    (void)program; (void)interface; (void)name;
+    static int logged = 0;
+    if (!logged) {
+        logged = 1;
+        a2_log_criterion(@"[A2-GL-31] glGetProgramResourceLocationIndex -> -1"
+                         @"（ES3.0 上下文不支持 ES3.1 program resource，按未找到降级）");
+    }
+    return -1;
+}
+
+// ★2026-12-05 lastlog-157★ ES3.1-only 入口统一降级（ES3.0 上下文必然 1282）。
+//   这些在 1.12.2/KW 里要么是同步提示（memoryBarrier），要么是 compute/image
+//   路径（1.12.2 不用）；no-op + 首次名字日志，下一份日志即可确认是谁在调。
+static void a2_gl31_log_once(const char *name) {
+    static char seen[8][40];
+    static int n = 0;
+    for (int i = 0; i < n; i++) if (strcmp(seen[i], name) == 0) return;
+    if (n >= 8) return;
+    strncpy(seen[n], name, 39); seen[n][39] = '\0'; n++;
+    a2_log_criterion(@"[A2-GL-31] %s -> no-op（ES3.0 上下文不支持 ES3.1）", name);
+}
+static void a2_stub_memory_barrier(unsigned barriers) {
+    a2_gl31_log_once("glMemoryBarrier"); (void)barriers;
+}
+static void a2_stub_memory_barrier_by_region(unsigned barriers) {
+    a2_gl31_log_once("glMemoryBarrierByRegion"); (void)barriers;
+}
+static void a2_stub_bind_image_texture(unsigned unit, unsigned texture, int level,
+                                       unsigned char layered, int layer,
+                                       unsigned access, unsigned format) {
+    a2_gl31_log_once("glBindImageTexture");
+    (void)unit; (void)texture; (void)level; (void)layered; (void)layer;
+    (void)access; (void)format;
+}
+static void a2_stub_dispatch_compute(unsigned x, unsigned y, unsigned z) {
+    a2_gl31_log_once("glDispatchCompute"); (void)x; (void)y; (void)z;
+}
+static void a2_stub_dispatch_compute_indirect(long indirect) {
+    a2_gl31_log_once("glDispatchComputeIndirect"); (void)indirect;
+}
+static void a2_stub_shader_storage_block_binding(unsigned program, unsigned storageBlock,
+                                                 unsigned binding) {
+    a2_gl31_log_once("glShaderStorageBlockBinding");
+    (void)program; (void)storageBlock; (void)binding;
+}
+static void *a2_gl31_stub_lookup(const char *name) {
+    if (strcmp(name, "glMemoryBarrier") == 0) return (void *)a2_stub_memory_barrier;
+    if (strcmp(name, "glMemoryBarrierByRegion") == 0) return (void *)a2_stub_memory_barrier_by_region;
+    if (strcmp(name, "glBindImageTexture") == 0) return (void *)a2_stub_bind_image_texture;
+    if (strcmp(name, "glDispatchCompute") == 0) return (void *)a2_stub_dispatch_compute;
+    if (strcmp(name, "glDispatchComputeIndirect") == 0) return (void *)a2_stub_dispatch_compute_indirect;
+    if (strcmp(name, "glShaderStorageBlockBinding") == 0) return (void *)a2_stub_shader_storage_block_binding;
+    if (strcmp(name, "glGetProgramResourceLocationIndex") == 0 ||
+        strcmp(name, "glGetProgramResourceLocationIndexEXT") == 0) {
+        return (void *)a2_stub_program_resource_location_index;
+    }
+    return NULL;
+}
 
 static const unsigned char *a2_trace_glGetString(unsigned int name) {
     int n = __sync_fetch_and_add(&gGLTraceCalls, 1);
@@ -1605,11 +2023,216 @@ static void a2_trace_glGetIntegerv(unsigned int pname, int *data) {
         a2_log_f(@"[A2-GL-TRACE] <- exit  glGetIntegerv(0x%x) = %d", pname, (data != NULL) ? *data : -1);
 }
 
+// ★2026-12-05 lastlog-161★ 黑屏判据：KW 到底有没有把 draw 发下来。
+//   只计数，不改参数/不做 EBO 转换（保持 raw 路径逐字节不变）。
+static volatile unsigned long gA2CountDrawElements = 0;
+static volatile unsigned long gA2CountDrawArrays   = 0;
+static volatile unsigned long gA2CountClear        = 0;
+static A2PFN_glDrawElements gA2CountDrawElementsReal = NULL;
+static A2PFN_glDrawArrays   gA2CountDrawArraysReal   = NULL;
+static A2PFN_glClear        gA2CountClearReal        = NULL;
+
+static void a2_count_glDrawElements(unsigned int mode, int count,
+                                    unsigned int type, const void *indices) {
+    __sync_fetch_and_add(&gA2CountDrawElements, 1);
+    if (gA2CountDrawElementsReal != NULL)
+        gA2CountDrawElementsReal(mode, count, type, indices);
+}
+static void a2_count_glDrawArrays(unsigned int mode, int first, int count) {
+    __sync_fetch_and_add(&gA2CountDrawArrays, 1);
+    if (gA2CountDrawArraysReal != NULL)
+        gA2CountDrawArraysReal(mode, first, count);
+}
+static void a2_count_glClear(unsigned int mask) {
+    __sync_fetch_and_add(&gA2CountClear, 1);
+    if (gA2CountClearReal != NULL) gA2CountClearReal(mask);
+}
+
+// ★2026-12-05 lastlog-163★ 纹理上传取证：只读 pixels，不改参数。
+//   读回全黑但 alpha 有值 ⇒ 先确认游戏传上来的纹理数据本身是不是全 0，
+//   以及 internalformat/format/type 是否被 KW 转成了 alpha-only。
+static A2PFN_glTexImage2D gA2TexProbeReal = NULL;
+static volatile int gA2TexProbeCount = 0;
+static void a2_probe_glTexImage2D(unsigned target, int level, int internalformat,
+                                  int width, int height, int border, unsigned format,
+                                  unsigned type, const void *pixels) {
+    if (level == 0 && gA2TexProbeCount < 12) {
+        int n = __sync_fetch_and_add(&gA2TexProbeCount, 1);
+        unsigned long long sum = 0;
+        int nonzero = 0, sampled = 0;
+        if (pixels != NULL) {
+            const unsigned char *p = (const unsigned char *)pixels;
+            const int cap = 1024;
+            for (int i = 0; i < cap; i++) {
+                unsigned char b = p[i];
+                sum += b;
+                if (b != 0) nonzero++;
+                sampled++;
+            }
+        }
+        a2_log_criterion(@"[A2-GL-TEX] #%d tgt=0x%x lvl=%d ifmt=0x%x %dx%d fmt=0x%x type=0x%x "
+                         @"pixels=%p sum=%llu nz=%d/%d",
+                         n, target, level, internalformat, width, height, format, type,
+                         pixels, sum, nonzero, sampled);
+    }
+    if (gA2TexProbeReal != NULL) {
+        gA2TexProbeReal(target, level, internalformat, width, height, border,
+                        format, type, pixels);
+    }
+}
+
+// ★2026-12-05 lastlog-164★ 真正的像素数据走 glTexSubImage2D：
+//   glTexImage2D(..., pixels=NULL) 只是分配；这里才是游戏传上来的内容。
+static A2PFN_glTexSubImage2D gA2SubTexProbeReal = NULL;
+static volatile int gA2SubTexProbeCount = 0;
+static void a2_probe_glTexSubImage2D(unsigned target, int level, int xoffset, int yoffset,
+                                     int width, int height, unsigned format, unsigned type,
+                                     const void *pixels) {
+    if (level == 0 && gA2SubTexProbeCount < 16) {
+        int n = __sync_fetch_and_add(&gA2SubTexProbeCount, 1);
+        unsigned long long sum = 0;
+        int nonzero = 0, sampled = 0;
+        if (pixels != NULL) {
+            const unsigned char *p = (const unsigned char *)pixels;
+            const int cap = 1024;
+            for (int i = 0; i < cap; i++) {
+                unsigned char b = p[i];
+                sum += b;
+                if (b != 0) nonzero++;
+                sampled++;
+            }
+        }
+        a2_log_criterion(@"[A2-GL-TEXSUB] #%d tgt=0x%x lvl=%d %dx%d @%d,%d fmt=0x%x type=0x%x "
+                         @"pixels=%p sum=%llu nz=%d/%d",
+                         n, target, level, width, height, xoffset, yoffset, format, type,
+                         pixels, sum, nonzero, sampled);
+    }
+    if (gA2SubTexProbeReal != NULL) {
+        gA2SubTexProbeReal(target, level, xoffset, yoffset, width, height,
+                           format, type, pixels);
+    }
+}
+
+/// ★2026-12-05 lastlog-136★ draw trace：不消费错误，只记录最近一次调用的
+/// 参数；真正的 `glGetError` 在下面统一打印 err+last。用于定位每帧 1282。
+static void a2_trace_glDrawElements(unsigned int mode, int count,
+                                    unsigned int type, const void *indices) {
+    snprintf(gA2LastGLDesc, sizeof(gA2LastGLDesc),
+             "glDrawElements(mode=0x%x count=%d type=0x%x indices=%p)",
+             mode, count, type, indices);
+    if (gA2AngleDrawElements == NULL && gGlesHandle != NULL)
+        gA2AngleDrawElements = (A2PFN_glDrawElements)dlsym(gGlesHandle, "glDrawElements");
+    A2PFN_glDrawElements draw = (gA2AngleDrawElements != NULL)
+        ? gA2AngleDrawElements : gRealGLDrawElements;
+    if (draw == NULL) return;
+
+    // 客户端索引（堆地址）⇒ 先上传到内部 EBO，再以 offset=0 绘制。
+    // VBO 偏移通常很小；这里用 >256MB 作为「明显是客户端指针」的判据。
+    const uintptr_t ip = (uintptr_t)indices;
+    const BOOL clientIndices = (ip > 0x10000000u) && (count > 0) &&
+        (type == 0x1401 || type == 0x1403 || type == 0x1405);
+    if (clientIndices && gGlesHandle != NULL) {
+        if (gA2EboGen == NULL) {
+            gA2EboGen   = (A2PFN_glGenBuffers)dlsym(gGlesHandle, "glGenBuffers");
+            gA2EboBind  = (A2PFN_glBindBuffer)dlsym(gGlesHandle, "glBindBuffer");
+            gA2EboData  = (A2PFN_glBufferData)dlsym(gGlesHandle, "glBufferData");
+            gA2EboQuery = (A2PFN_glGetIntegerv)dlsym(gGlesHandle, "glGetIntegerv");
+        }
+        if (gA2EboGen != NULL && gA2EboBind != NULL && gA2EboData != NULL) {
+            if (gA2EboName == 0) gA2EboGen(1, &gA2EboName);
+            if (gA2EboName != 0) {
+                int prev = 0;
+                if (gA2EboQuery != NULL) gA2EboQuery(0x8895, &prev); // ELEMENT_ARRAY_BUFFER_BINDING
+                const size_t isz = (type == 0x1401) ? 1 : ((type == 0x1403) ? 2 : 4);
+                if (gA2EboLogCount < 4) {
+                    gA2EboLogCount++;
+                    a2_log_criterion(@"[A2-GL-EBO] 客户端索引转 EBO：ptr=%p count=%d type=0x%x "
+                                     @"real=%p angle=%p ebo=%u prev=%d",
+                                     indices, count, type, (void *)gRealGLDrawElements,
+                                     (void *)gA2AngleDrawElements, gA2EboName, prev);
+                }
+                gA2EboBind(0x8893, gA2EboName); // GL_ELEMENT_ARRAY_BUFFER
+                gA2EboData(0x8893, (long)((size_t)count * isz), indices, 0x88E0); // STREAM_DRAW
+                draw(mode, count, type, (const void *)0);
+                gA2EboBind(0x8893, (unsigned)prev);
+                return;
+            }
+        }
+    }
+    draw(mode, count, type, indices);
+}
+
+static void a2_trace_glDrawArrays(unsigned int mode, int first, int count) {
+    snprintf(gA2LastGLDesc, sizeof(gA2LastGLDesc),
+             "glDrawArrays(mode=0x%x first=%d count=%d)", mode, first, count);
+    if (gRealGLDrawArrays != NULL) gRealGLDrawArrays(mode, first, count);
+}
+
+/// ★2026-12-05 lastlog-141★ 客户端顶点属性：
+///   KW 的 FPE 用 glVertexAttribPointer 传客户端堆指针；若此时 ARRAY_BUFFER
+///   仍有绑定，ANGLE ES3 会把指针当偏移量 ⇒ draw 校验 0x500/0x502（即使索引
+///   已经转成 EBO 也救不回来）。这里在指针明显是堆地址时临时 bind 0，
+///   让 ANGLE 记录为客户端数组，调用完恢复原 ARRAY_BUFFER。
+static void a2_resolve_va_buffer_funcs(void) {
+    if (gGlesHandle == NULL) return;
+    if (gA2EboBind == NULL)  gA2EboBind  = (A2PFN_glBindBuffer)dlsym(gGlesHandle, "glBindBuffer");
+    if (gA2EboQuery == NULL) gA2EboQuery = (A2PFN_glGetIntegerv)dlsym(gGlesHandle, "glGetIntegerv");
+}
+
+static void a2_trace_glVertexAttribPointer(unsigned index, int size, unsigned type,
+                                           unsigned char normalized, int stride,
+                                           const void *pointer) {
+    if (gA2VAPointer == NULL) return;
+    a2_resolve_va_buffer_funcs();
+    int prev = 0;
+    if (gA2EboQuery != NULL) gA2EboQuery(0x8894, &prev); // GL_ARRAY_BUFFER_BINDING
+    if (gA2VALogCount < 8) {
+        gA2VALogCount++;
+        a2_log_criterion(@"[A2-GL-VA] call index=%u size=%d type=0x%x norm=%u stride=%d "
+                         @"ptr=%p buf=%d", index, size, type, (unsigned)normalized,
+                         stride, pointer, prev);
+    }
+    const BOOL client = ((uintptr_t)pointer > 0x10000000u) && (prev != 0);
+    if (client && gA2EboBind != NULL) {
+        gA2EboBind(0x8892, 0); // GL_ARRAY_BUFFER
+        gA2VAPointer(index, size, type, normalized, stride, pointer);
+        gA2EboBind(0x8892, (unsigned)prev);
+        return;
+    }
+    gA2VAPointer(index, size, type, normalized, stride, pointer);
+}
+
+static void a2_trace_glVertexAttribIPointer(unsigned index, int size, unsigned type,
+                                            int stride, const void *pointer) {
+    if (gA2VAIPointer == NULL) return;
+    a2_resolve_va_buffer_funcs();
+    int prev = 0;
+    if (gA2EboQuery != NULL) gA2EboQuery(0x8894, &prev);
+    if (gA2VALogCount < 8) {
+        gA2VALogCount++;
+        a2_log_criterion(@"[A2-GL-VA] int call index=%u size=%d type=0x%x stride=%d "
+                         @"ptr=%p buf=%d", index, size, type, stride, pointer, prev);
+    }
+    const BOOL client = ((uintptr_t)pointer > 0x10000000u) && (prev != 0);
+    if (client && gA2EboBind != NULL) {
+        gA2EboBind(0x8892, 0);
+        gA2VAIPointer(index, size, type, stride, pointer);
+        gA2EboBind(0x8892, (unsigned)prev);
+        return;
+    }
+    gA2VAIPointer(index, size, type, stride, pointer);
+}
+
 static unsigned int a2_trace_glGetError(void) {
     int n = __sync_fetch_and_add(&gGLTraceCalls, 1);
     if (n < A2_GL_TRACE_MAX_CALLS)
         a2_log_f(@"[A2-GL-TRACE] -> enter glGetError tid=%p", (void *)pthread_self());
     unsigned int e = (gRealGLGetError != NULL) ? gRealGLGetError() : 0u;
+    if (e != 0) {
+        int32_t budget = __sync_fetch_and_add(&gA2GLErrLogBudget, -1);
+        if (budget > 0)
+            a2_log_criterion(@"[A2-GL-ERR] err=0x%x last=%s", e, gA2LastGLDesc);
+    }
     if (n < A2_GL_TRACE_MAX_CALLS)
         a2_log_f(@"[A2-GL-TRACE] <- exit  glGetError = 0x%x", e);
     return e;
@@ -1786,10 +2409,76 @@ static void *a2_gl_bridge_gles_getprocaddress(const char *name) {
         if (sfpew != NULL) return sfpew;
     }
     void *sym = NULL;
-    if (gGlesHandle != NULL) sym = dlsym(gGlesHandle, name);
+    // ★对齐老 Air `gl4es_family_boot.m:36-53`（926629869）★：
+    //   KW 的解析顺序是 **eglGetProcAddress 优先**，再 dlsym(libGLESv2)，最后 dlsym(libEGL)。
+    //   其它后端保持原顺序（不改变 MG/metallum 的既定链路）。
+    // ★2026-12-05 lastlog-163★ 老 Air 的 gl4es 家族解析器对**所有** gl* 都是
+    //   `eglGetProcAddress` 优先，再 dlsym(GLESv2)。Air2 之前只让 `_kw` 走这个顺序，
+    //   `libnggl4es` 先 dlsym ⇒ 拿到的是 libGLESv2 的导出跳板而不是 EGL 的
+    //   dispatch 入口。像素读回全黑、alpha 有值时，优先怀疑这一层。
+    //   GLES1 拒绝仍然只对 `_kw` 生效（下面单独的 a2_gl_bridge_is_krypton 分支）。
+    const BOOL a2KryptonResolver = a2_gl_bridge_is_gl4es_family();
+    if (a2KryptonResolver && gEglGetProcAddress != NULL) {
+        sym = gEglGetProcAddress(name);
+    }
+    if (sym == NULL && gGlesHandle != NULL) sym = dlsym(gGlesHandle, name);
     if (sym == NULL && gEglHandle != NULL) sym = dlsym(gEglHandle, name);
-    if (sym == NULL && gEglGetProcAddress != NULL) sym = gEglGetProcAddress(name);
+    if (sym == NULL && !a2KryptonResolver && gEglGetProcAddress != NULL) {
+        sym = gEglGetProcAddress(name);
+    }
     if (sym == NULL) return NULL;
+
+    // ★2026-12-05 lastlog-161★ 只计数、不改行为的三个入口。
+    //   必须在 raw 名单之前：否则 glDrawElements/glDrawArrays 直接返回 ANGLE，
+    //   这里就永远看不到游戏到底有没有 draw。
+    if (a2_gl_bridge_is_gl4es_family() && a2_gl_diag_enabled()) {
+        if (strcmp(name, "glDrawElements") == 0) {
+            gA2CountDrawElementsReal = (A2PFN_glDrawElements)sym;
+            return (void *)a2_count_glDrawElements;
+        }
+        if (strcmp(name, "glDrawArrays") == 0) {
+            gA2CountDrawArraysReal = (A2PFN_glDrawArrays)sym;
+            return (void *)a2_count_glDrawArrays;
+        }
+        if (strcmp(name, "glClear") == 0) {
+            gA2CountClearReal = (A2PFN_glClear)sym;
+            return (void *)a2_count_glClear;
+        }
+        if (strcmp(name, "glTexImage2D") == 0) {
+            gA2TexProbeReal = (A2PFN_glTexImage2D)sym;
+            return (void *)a2_probe_glTexImage2D;
+        }
+        if (strcmp(name, "glTexSubImage2D") == 0) {
+            gA2SubTexProbeReal = (A2PFN_glTexSubImage2D)sym;
+            return (void *)a2_probe_glTexSubImage2D;
+        }
+    }
+
+    // ★2026-12-05 lastlog-158 / 老 Air raw 对照★
+    //   老 Air 的 KW 直接拿宿主 ANGLE 入口，没有 Air2 的 EBO/VA/纹理/3.1 包装。
+    //   现在客户端数组、viewport、图层可见性都已修好，重新做一次 raw 对照：
+    //   这些名字直接返回 sym（ANGLE），让 KW 按老 Air 的方式画。
+    if (a2_gl_bridge_is_gl4es_family()) {
+        static const char *const kRawNames[] = {
+            "glDrawElements", "glDrawArrays",
+            "glVertexAttribPointer", "glVertexAttribIPointer",
+            "glTexParameterf", "glTexParameteri", "glTexParameterfv", "glTexParameteriv",
+            "glTexImage2D", "glTexSubImage2D",
+            "glMemoryBarrier", "glMemoryBarrierByRegion",
+            "glBindImageTexture", "glDispatchCompute", "glDispatchComputeIndirect",
+            "glShaderStorageBlockBinding",
+            "glGetProgramResourceLocationIndex", "glGetProgramResourceLocationIndexEXT",
+            NULL
+        };
+        for (int i = 0; kRawNames[i] != NULL; i++) {
+            if (strcmp(name, kRawNames[i]) == 0) return sym;
+        }
+    }
+
+    // ★2026-12-05 lastlog-157★ ES3.1-only 入口在 ES3.0 上下文统一降级。
+    //   放在 KW 白名单之前：glMemoryBarrier 等名字不含白名单关键字，否则会被空桩提前吃掉。
+    void *g31Stub = a2_gl31_stub_lookup(name);
+    if (g31Stub != NULL) return g31Stub;
 
     // ★KW 后端：把解析器命中的每个名字都打出来（限前 200 条）★
     //   目的：1.7.10 崩在 ANGLE 的 ContextPrivateLoadIdentity，而我们的 21 条 GLES1 前缀表没命中
@@ -1835,7 +2524,21 @@ static void *a2_gl_bridge_gles_getprocaddress(const char *name) {
     static const char *const kGLES1OnlyPrefixes[] = {
         "glMatrixMode", "glLoadIdentity", "glLoadMatrix", "glMultMatrix",
         "glPushMatrix", "glPopMatrix", "glOrtho", "glFrustum",
-        "glBegin", "glEnd", "glVertex", "glTexCoord", "glColor", "glNormal",
+        // ★2026-12-05 lastlog-135★ 不能用 "glVertex" 这种宽前缀：
+        //   它会把 GLES2 的 glVertexAttribPointer / glVertexAttribIPointer /
+        //   glVertexAttrib4fv 一起拒掉。KW 的 FPE 着色器正是靠宿主 ANGLE 的
+        //   glVertexAttribPointer 建立客户端顶点属性；拒掉后 ANGLE 在
+        //   VertexArrayMtl::updateClientAttribs / StreamVertexData 里读非法
+        //   指针 ⇒ SIGSEGV（lastlog-135 的 KW fpe_glDrawElements 栈）。
+        //   只拦真正的 GLES1 立即模式顶点入口和 glVertexPointer。
+        "glBegin", "glEnd", "glVertex2", "glVertex3", "glVertex4",
+        "glVertexPointer", "glTexCoord",
+        // ★2026-12-05 lastlog-136★ 不能用 "glColor" 宽前缀：
+        //   glColorMask 是 GLES2 入口，KW/ANGLE 需要它；被误拒后颜色掩码
+        //   状态不对（lastlog-136 的 `KW 拒绝宿主 GLES1 入口：glColorMask`）。
+        //   只拦 GLES1 的 glColor3/4/glColorPointer/glColorMaterial。
+        "glColor3", "glColor4", "glColorPointer", "glColorMaterial",
+        "glNormal",
         "glRasterPos", "glEnableClientState", "glDisableClientState",
         "glShadeModel", "glAlphaFunc", "glClipPlane", "glIndex",
         NULL
@@ -1875,6 +2578,73 @@ static void *a2_gl_bridge_gles_getprocaddress(const char *name) {
     //   而那一串调用正是 glGetString/glGetStringi/glGetIntegerv/glGetError。
     //   在这里把宿主 GLES 的这 4 个入口换成带进出日志的壳 —— 只影响 KW（走本解析器）。
     //   判据：出现 `-> enter` 但没有对应 `exit` 的那一行就是卡点。
+    // ★2026-12-05 lastlog-148★ raw 对照结论：客户端数组开（GL_CLIENT_ARRAYS_ANGLE=1）
+    //   仍会在 Post render 每帧 1282。KW 源码已确认：fpe_glDrawElements 的
+    //   realize_bufferIndex() 会把旧 EBO 重新绑上，然后仍可能把客户端索引指针
+    //   直接传给 gles_glDrawElements ⇒ ANGLE 把指针当偏移量。
+    //   ⇒ 恢复 EBO/VA 状态守卫（它们本来就是为这个写的），与客户端数组一起生效：
+    //     · glDrawElements：客户端索引先上传内部 EBO，再以 offset=0 画，画完还原；
+    //     · glVertexAttrib*Pointer：客户端堆指针 + ARRAY_BUFFER 绑定时临时 bind 0，
+    //       调用完还原，确保 ANGLE 记录成客户端数组。
+    // ★2026-12-05 lastlog-156★ ES3.1-only program resource 查询在 ES3.0 上降级为 -1。
+    if (strcmp(name, "glGetProgramResourceLocationIndex") == 0 ||
+        strcmp(name, "glGetProgramResourceLocationIndexEXT") == 0) {
+        return (void *)a2_stub_program_resource_location_index;
+    }
+    // ★2026-12-05 lastlog-152★ 点→像素 viewport/scissor 修正（老 Air Task55 等价）。
+    if (strcmp(name, "glViewport") == 0) {
+        if (gRealGLViewport == NULL) gRealGLViewport = (A2PFN_glViewport)sym;
+        return (void *)a2_trace_glViewport;
+    }
+    if (strcmp(name, "glScissor") == 0) {
+        if (gRealGLScissor == NULL) gRealGLScissor = (A2PFN_glScissor)sym;
+        return (void *)a2_trace_glScissor;
+    }
+    // ★2026-12-05 lastlog-153★ glTexSubImage2D 的 mip level 守卫。
+    if (strcmp(name, "glTexSubImage2D") == 0) {
+        if (gRealTexSubImage2D == NULL) gRealTexSubImage2D = (A2PFN_glTexSubImage2D)sym;
+        return (void *)a2_trace_glTexSubImage2D;
+    }
+    // ★2026-12-05 lastlog-151★ glTexImage2D 的 mip level 守卫（详见函数注释）。
+    if (strcmp(name, "glTexImage2D") == 0) {
+        if (gRealTexImage2D == NULL) gRealTexImage2D = (A2PFN_glTexImage2D)sym;
+        return (void *)a2_trace_glTexImage2D;
+    }
+    // ★2026-12-05 lastlog-150★ 纹理参数过滤：LOD_BIAS/MIN_LOD/MAX_LOD 丢弃，
+    //   GL_CLAMP 系列翻译成 CLAMP_TO_EDGE。必须放在 KW 的 getprocaddress 路径上，
+    //   因为 KW/gl4es 是把桌面 GL 的纹理参数直接转给宿主的。
+    if (strcmp(name, "glTexParameterf") == 0) {
+        if (gRealTexParameterf == NULL) gRealTexParameterf = (A2PFN_glTexParameterf)sym;
+        return (void *)a2_trace_glTexParameterf;
+    }
+    if (strcmp(name, "glTexParameteri") == 0) {
+        if (gRealTexParameteri == NULL) gRealTexParameteri = (A2PFN_glTexParameteri)sym;
+        return (void *)a2_trace_glTexParameteri;
+    }
+    if (strcmp(name, "glTexParameterfv") == 0) {
+        if (gRealTexParameterfv == NULL) gRealTexParameterfv = (A2PFN_glTexParameterfv)sym;
+        return (void *)a2_trace_glTexParameterfv;
+    }
+    if (strcmp(name, "glTexParameteriv") == 0) {
+        if (gRealTexParameteriv == NULL) gRealTexParameteriv = (A2PFN_glTexParameteriv)sym;
+        return (void *)a2_trace_glTexParameteriv;
+    }
+    if (strcmp(name, "glVertexAttribPointer") == 0) {
+        if (gA2VAPointer == NULL) gA2VAPointer = (A2PFN_glVertexAttribPointer)sym;
+        return (void *)a2_trace_glVertexAttribPointer;
+    }
+    if (strcmp(name, "glVertexAttribIPointer") == 0) {
+        if (gA2VAIPointer == NULL) gA2VAIPointer = (A2PFN_glVertexAttribIPointer)sym;
+        return (void *)a2_trace_glVertexAttribIPointer;
+    }
+    if (strcmp(name, "glDrawElements") == 0) {
+        if (gRealGLDrawElements == NULL) gRealGLDrawElements = (A2PFN_glDrawElements)sym;
+        return (void *)a2_trace_glDrawElements;
+    }
+    if (strcmp(name, "glDrawArrays") == 0) {
+        if (gRealGLDrawArrays == NULL) gRealGLDrawArrays = (A2PFN_glDrawArrays)sym;
+        return (void *)a2_trace_glDrawArrays;
+    }
     if (strcmp(name, "glGetString") == 0)      { if (gRealGLGetString == NULL) gRealGLGetString = (A2PFN_glGetString)sym; return (void *)a2_trace_glGetString; }
     if (strcmp(name, "glGetStringi") == 0)     { if (gRealGLGetStringi == NULL) gRealGLGetStringi = (A2PFN_glGetStringi)sym; return (void *)a2_trace_glGetStringi; }
     if (strcmp(name, "glGetIntegerv") == 0)    { if (gRealGLGetIntegerv == NULL) gRealGLGetIntegerv = (A2PFN_glGetIntegerv)sym; return (void *)a2_trace_glGetIntegerv; }
@@ -2185,6 +2955,15 @@ static A2GlBridgeRect a2_gl_bridge_view_bounds(void *view) {
 /// 这里把 windowLevel 抬到 UIWindowLevelStatusBar+1（1001），并在抬前后各记一行。
 static void a2_gl_bridge_raise_host_window(void *view) {
     if (view == NULL) return;
+    // ★2026-12-06 lastlog-212★ UIKit 的 windowLevel 只能在主线程改。
+    if (![NSThread isMainThread]) {
+        void *keep = (void *)CFBridgingRetain((__bridge id)view);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            a2_gl_bridge_raise_host_window(keep);
+            CFBridgingRelease(keep);
+        });
+        return;
+    }
     SEL winSel = NSSelectorFromString(@"window");
     SEL levelSel = NSSelectorFromString(@"windowLevel");
     SEL setLevelSel = NSSelectorFromString(@"setWindowLevel:");
@@ -2264,9 +3043,30 @@ static void a2_gl_bridge_ensure_game_view_surface(void) {
         return;
     }
 
+    // ★2026-12-05 lastlog-151 / 老 Air 单表面路径★
+    //   Air2 的初始 EGL surface=0x1 与游戏宿主视图解析出的 CAMetalLayer 是同一层
+    //   （真机日志两侧都是 0x114e18fc0）。此时再 eglCreateWindowSurface 只会造出
+    //   第二个 surface=0x2；ANGLE/Metal 在第二个 surface 上 swap 返回 rc=1，
+    //   但画面不上屏（老 Air 全程只有 surface=0x1）。
+    //   ⇒ KW 家族只要「解析后的层 == 当前 gSurfaceLayer」就沿用原 surface，
+    //     与老 Air 的建面顺序逐位一致；其它后端保持原改绑逻辑。
+    if (a2_gl_bridge_is_krypton() && gSurfaceLayer != NULL) {
+        void *resolved = a2_gl_bridge_metal_layer_for(want);
+        if (resolved != NULL && resolved == gSurfaceLayer) {
+            gBoundRenderable = want;
+            gRebindState = 1;
+            a2_log_f(@"[A2-GLBRIDGE] 首次 makeCurrent：宿主视图层=当前 EGL 层（%p）"
+                     @"⇒ 沿用原 surface=%p，不重建（老 Air 单表面路径）",
+                     resolved, (void *)gSurf);
+            return;
+        }
+    }
+
     // ---- ① 图层口径对齐（与 attach ⑥0b 同一套口径；只对**新**图层做）----
     A2GlBridgeRect b = a2_gl_bridge_view_bounds(gameView);
     int ptsW = (int) (b.width + 0.5);
+    gWidthPoints = ptsW;
+    gHeightPoints = (int) (b.height + 0.5);
     if (gWidthPixels > 0 && gHeightPixels > 0) {
         a2_gl_bridge_align_drawable(want, gWidthPixels, gHeightPixels, ptsW,
                                     (ptsW > 0) ? ((double) gWidthPixels / (double) ptsW) : 1.0);
@@ -2325,8 +3125,13 @@ static void a2_gl_bridge_ensure_game_view_surface(void) {
     // ★2026-10-31 判据★ 改绑成功：把新旧表面与宿主都打出来。
     //   真机（5070717）：像素采样 R239 G50 B61 说明游戏在画，但屏幕黑 ⇒
     //   必须确认这一行给出的 newSurf 是否已经从「启动器图层」换到了「CAMetalLayer」。
-    a2_gl_bridge_raise_host_window(want);   // ★层级核对★ level<0 时抬到可见层（否则画了也黑）
-    a2_gl_bridge_force_layer_visible(want, eglWant);   // ★可见性核对 + 强制可见★
+    // ★2026-12-05 lastlog-147★ 这里必须传 **gameView（UIView）**，不能传 want（layer）：
+    //   force_layer_visible 走的是 UIView 的 window/alpha/superview/bringSubviewToFront；
+    //   传 CAMetalLayer 会在 KVC 取 alpha 时抛异常，hidden/opacity/zPosition 与“提到最前”
+    //   全部被跳过（真机日志：`图层可见性核对失败：@`）。
+    //   eglWant 仍是真正的 CAMetalLayer，第二个参数不变。
+    a2_gl_bridge_raise_host_window(gameView);   // ★层级核对★ level<0 时抬到可见层（否则画了也黑）
+    a2_gl_bridge_force_layer_visible(gameView, eglWant);   // ★可见性核对 + 强制可见★
     // ★可见性补丁会按「视图 bounds × contentScale」重写 drawableSize★（见 force_layer_visible），
     //   而本层可能带着渲染倍率（gWidthPixels = 表面像素 × 倍率）⇒ 在这条路线上把口径再校回一次，
     //   保证「请求 / 图层 / 实现回报」三者同源。
@@ -2498,6 +3303,22 @@ int a2_gl_bridge_make_current(void) {
     a2_gl_bridge_ensure_game_view_surface();
     A2EGLBoolean ok = gEglMakeCurrent(gDpy, gSurf, gSurf, gCtx);
     a2_log_f(@"[A2-GLBRIDGE] makeCurrent -> %s", ok ? "OK" : "FAILED");
+    // ★2026-12-06 lastlog-166★ 老 Air 的 init 时点：最终游戏表面 makeCurrent 成功之后。
+    //   这里才注册解析器并 initialize_gl4es；attach 阶段的临时表面不初始化。
+    if (ok && a2_gl_bridge_is_gl4es_family()) {
+        A2PFN_set_getprocaddress setResolver =
+            (A2PFN_set_getprocaddress)dlsym(gRendererHandle, "set_getprocaddress");
+        if (setResolver != NULL) setResolver(a2_gl_bridge_gles_getprocaddress);
+        int initRC = a2_gl_bridge_krypton_initialize();
+        static int sLogged = 0;
+        if (!sLogged) {
+            sLogged = 1;
+            a2_log_criterion(@"[A2-RENDERER] NG-GL4ES 初始化 rc=%d（最终 surface=%p；context=%p 已 current）%s",
+                             initRC, (void *)gSurf, (void *)gCtx,
+                             (initRC == 0) ? " ⇒ 已在最终游戏表面上初始化"
+                                           : " ⇒ ★缺 initialize_gl4es 入口★");
+        }
+    }
     // ★MG 引导★：上下文刚在**本线程**成为 current（上面那一步若做过首次重绑，此时绑的就是游戏视图）
     //   ⇒ 与老 Air 同一时点调一次 `mg_init_gles`（内部 caps 检测必须有当前上下文）。
     //   幂等：`gMgInitGlesDone` 置位后这里就是空操作；★失败只记日志，不影响返回值★。
@@ -2526,6 +3347,82 @@ void *a2_gl_bridge_renderable_for_game_view(void) {
 
 /// metallum 后端「立刻收帧并呈现」（实现见 a2_gl2_backend_metallum.m）
 extern void a2gl2_metallum_present_now(void);
+
+/// ★2026-12-05 lastlog-162★ 一次性像素取证（只读 swap#120）。
+///   目的：draw 数量已经证明 KW 在发 DrawElements；这里回答“画出来的像素是不是全黑”。
+///   FBO 0 的 readback 在 ANGLE/Metal 上曾有过低频 SIGBUS（老 Air 第 46 次读才踩中），
+///   这里只在第 120 次 swap 读 6 个点，读完即止，不做逐帧回读。
+static void a2_gl_debug_readback(unsigned long swapIndex) {
+    (void)swapIndex;
+    if (gGlesHandle == NULL) return;
+    typedef void (*A2PFN_glFinish)(void);
+    typedef void (*A2PFN_glReadPixels)(int, int, int, int, unsigned, unsigned, void *);
+    A2PFN_glFinish fin = (A2PFN_glFinish)dlsym(gGlesHandle, "glFinish");
+    A2PFN_glReadPixels rp = (A2PFN_glReadPixels)dlsym(gGlesHandle, "glReadPixels");
+    if (rp == NULL) return;
+    const int w = gWidthPixels, h = gHeightPixels;
+    if (w < 8 || h < 8) return;
+    if (fin != NULL) fin();
+    const int pts[6][2] = {
+        { w / 2,     h / 2     },
+        { w / 4,     h / 2     },
+        { w * 3 / 4, h / 2     },
+        { w / 2,     h / 4     },
+        { w / 2,     h * 3 / 4 },
+        { w / 8,     h / 8     },
+    };
+    for (int i = 0; i < 6; i++) {
+        unsigned char px[4] = {0, 0, 0, 0};
+        rp(pts[i][0], pts[i][1], 1, 1, 0x1908 /*RGBA*/, 0x1401 /*UNSIGNED_BYTE*/, px);
+        a2_log_criterion(@"[A2-GL-READ] #%d (%d,%d) = %u,%u,%u,%u",
+                         i, pts[i][0], pts[i][1], px[0], px[1], px[2], px[3]);
+    }
+}
+
+/// ★2026-12-05 lastlog-161★ 呈现/内容二分测试。
+///   在 swap 前把默认帧缓冲的左上角清成 200x200 左右的品红方块，只做
+///   swap#90..210。判读：
+///     · 屏幕出现品红方块 ⇒ 默认帧缓冲确实上屏，黑的是游戏内容；
+///     · 一点品红都没有 ⇒ 画到的 surface/图层不是屏幕上这一块。
+///   保存并恢复 scissor / clearColor，不把状态留给游戏。
+static void a2_gl_debug_marker(unsigned long swapIndex) {
+    (void)swapIndex;
+    if (gGLClear == NULL || gGLClearColor == NULL || gGLEnable == NULL ||
+        gGLDisable == NULL || gGLScissor == NULL || gGLGetIntegerv == NULL) return;
+    int fbo = -1;
+    gGLGetIntegerv(0x8CA6 /*GL_FRAMEBUFFER_BINDING*/, &fbo);
+    if (fbo != 0) return;   // 游戏在离屏 FBO 时不抢
+    const int w = gWidthPixels, h = gHeightPixels;
+    if (w < 16 || h < 16) return;
+
+    int scissor[4] = {0, 0, 0, 0};
+    int scissorOn = 0;
+    gGLGetIntegerv(0x0C10 /*GL_SCISSOR_BOX*/, scissor);
+    gGLGetIntegerv(0x0C11 /*GL_SCISSOR_TEST*/, &scissorOn);
+
+    float oldClear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    typedef void (*A2PFN_glGetFloatv)(unsigned, float *);
+    A2PFN_glGetFloatv getfv = gGlesHandle
+        ? (A2PFN_glGetFloatv)dlsym(gGlesHandle, "glGetFloatv") : NULL;
+    if (getfv != NULL) getfv(0x0C22 /*GL_COLOR_CLEAR_VALUE*/, oldClear);
+
+    int mw = w / 8; if (mw < 80) mw = 80; if (mw > w) mw = w;
+    int mh = h / 8; if (mh < 80) mh = 80; if (mh > h) mh = h;
+    gGLEnable(0x0C11);
+    gGLScissor(0, h - mh, mw, mh);      // GL 原点在左下 ⇒ 视觉左上角
+    gGLClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+    gGLClear(0x4000 /*GL_COLOR_BUFFER_BIT*/);
+    gGLClearColor(oldClear[0], oldClear[1], oldClear[2], oldClear[3]);
+    gGLScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+    if (!scissorOn) gGLDisable(0x0C11);
+
+    static int logged = 0;
+    if (!logged) {
+        logged = 1;
+        a2_log_criterion(@"[A2-GL-MARK] swap#%lu 左上角品红方块已画：%dx%d @ (0,%d) drawable=%dx%d",
+                         swapIndex, mw, mh, h - mh, w, h);
+    }
+}
 
 void a2_gl_bridge_swap_buffers(void) {
     if (!gAttached) return;
@@ -2556,9 +3453,76 @@ void a2_gl_bridge_swap_buffers(void) {
         });
     }
 
+    // ★2026-12-05 lastlog-151★ 黑屏判据：swap 前 FBO / viewport / program / VAO。
+    //   只在第 1 与第 120 次 swap 各打一发（只读，不改状态）。
+    //   若 FBO != 0 ⇒ 游戏在画离屏 FBO，默认帧缓冲没人呈现 ⇒ 黑；
+    //   若 viewport 为 0x0 ⇒ 画了也不可见。
+    if ((gA2PresentSwapCalls == 1 || gA2PresentSwapCalls == 120) && gGLGetIntegerv != NULL) {
+        int fbo = 0, rbo = 0, dbo = 0, prog = 0, vao = 0;
+        int vp[4] = {0, 0, 0, 0};
+        gGLGetIntegerv(0x8CA6, &fbo);   // GL_FRAMEBUFFER_BINDING
+        gGLGetIntegerv(0x8CAA, &rbo);   // GL_READ_FRAMEBUFFER_BINDING
+        gGLGetIntegerv(0x8CA8, &dbo);   // GL_DRAW_FRAMEBUFFER_BINDING
+        gGLGetIntegerv(0x0BA2, vp);     // GL_VIEWPORT
+        gGLGetIntegerv(0x8B8D, &prog);  // GL_CURRENT_PROGRAM
+        gGLGetIntegerv(0x85B5, &vao);   // GL_VERTEX_ARRAY_BINDING
+        a2_log_f(@"[A2-GL-FBO] swap#%lu 前：FBO=%d read=%d draw=%d viewport=%d,%d %dx%d program=%d vao=%d",
+                 gA2PresentSwapCalls, fbo, rbo, dbo, vp[0], vp[1], vp[2], vp[3], prog, vao);
+    }
+    if (a2_gl_diag_enabled() &&
+        (gA2PresentSwapCalls == 1 || gA2PresentSwapCalls == 120 || gA2PresentSwapCalls == 180)) {
+        a2_log_f(@"[A2-GL-DRAW] swap#%lu：DrawElements=%lu DrawArrays=%lu Clear=%lu",
+                 gA2PresentSwapCalls, gA2CountDrawElements, gA2CountDrawArrays, gA2CountClear);
+    }
+
     // ★2026-11-07 真机 lastlog-216★ MC 每帧 swap 时把 metallum 的帧收掉并呈现到 layer。
     //   不收帧 ⇒ 只在 offscreen colorTex 上画 ⇒ 屏幕全黑。
     a2gl2_metallum_present_now();
+    // ★2026-12-06 lastlog-165★ 读回 RGB=0、alpha 有值：先怀疑颜色写掩码。
+    //   glColorMask 曾在 KW 的 GLES1 拒绝表里被误伤（lastlog-136），若 RGB 三位
+    //   一直是 0，所有绘制都只写 alpha ⇒ 屏幕纯黑但读回 alpha 有梯度。
+    //   每帧读回 GL_COLOR_WRITEMASK；只有 RGB 全 0 时才强制恢复，并只记一次。
+    if (gGLGetIntegerv != NULL && gGlesHandle != NULL) {
+        typedef void (*A2PFN_glColorMask)(unsigned char, unsigned char,
+                                          unsigned char, unsigned char);
+        static A2PFN_glColorMask sColorMask = NULL;
+        static int sLastMask[4] = {-1, -1, -1, -1};
+        static int sForced = 0;
+        if (sColorMask == NULL) {
+            sColorMask = (A2PFN_glColorMask)dlsym(gGlesHandle, "glColorMask");
+        }
+        int mask[4] = {1, 1, 1, 1};
+        gGLGetIntegerv(0x0C23 /*GL_COLOR_WRITEMASK*/, mask);
+        if (mask[0] != sLastMask[0] || mask[1] != sLastMask[1] ||
+            mask[2] != sLastMask[2] || mask[3] != sLastMask[3]) {
+            sLastMask[0] = mask[0]; sLastMask[1] = mask[1];
+            sLastMask[2] = mask[2]; sLastMask[3] = mask[3];
+            a2_log_f(@"[A2-GL-MASK] swap#%lu 颜色写掩码 R=%d G=%d B=%d A=%d",
+                     gA2PresentSwapCalls, mask[0], mask[1], mask[2], mask[3]);
+        }
+        if (sColorMask != NULL && !mask[0] && !mask[1] && !mask[2]) {
+            sColorMask(1, 1, 1, 1);
+            if (!sForced) {
+                sForced = 1;
+                a2_log_criterion(@"[A2-GL-MASK] ★RGB 写掩码全 0 ⇒ 已强制恢复 1,1,1,1（原 A=%d）★",
+                                 mask[3]);
+            }
+        }
+    }
+    // ★2026-12-05 lastlog-164★ 改成「首帧后 20~30 秒」触发，不再依赖 swap#120：
+    //   这份日志只跑到 20 次 swap，按帧号永远等不到读回/品红方块。
+    if (a2_gl_diag_enabled()) {
+        static double sFirstSwapTime = 0.0;
+        static int    sReadbackDone   = 0;
+        const double now = CFAbsoluteTimeGetCurrent();
+        if (sFirstSwapTime == 0.0) sFirstSwapTime = now;
+        const double age = now - sFirstSwapTime;
+        if (age >= 20.0 && age <= 30.0) a2_gl_debug_marker(gA2PresentSwapCalls);
+        if (age >= 30.0 && !sReadbackDone) {
+            sReadbackDone = 1;
+            a2_gl_debug_readback(gA2PresentSwapCalls);
+        }
+    }
     if (gEglSwapBuffers != NULL && gDpy != NULL && gSurf != NULL) {
         // ★2026-10-31 黑屏判定★ 提交前读中心 1 个像素（每 60 次打一行）：
         //   非 0/0/0 ⇒ 画面确实在画，问题在「呈现到图层」；
@@ -2639,7 +3603,10 @@ void a2_gl_bridge_swap_buffers(void) {
         // ★黑屏定位诊断（2026-11-08）★ 每 60 次 swap 读 framebuffer 绑定 / viewport / 采样一个像素
         {
             static int a2SwapDiagN = 0;
-            if ((a2SwapDiagN++ % 60) == 0) {
+            // ★2026-12-05 lastlog-68★ 这条 glReadPixels 在 ANGLE/Metal 上会 SIGBUS
+            //   (rx::FramebufferMtl::getImplementationColorReadFormat)。必须只在
+            //   显式 A2_PX_PROBE=1 时采样；默认绝不读像素。
+            if (getenv("A2_PX_PROBE") != NULL && (a2SwapDiagN++ % 60) == 0) {
                 typedef void (*A2PFN_glGetIntegerv)(unsigned int, int *);
                 typedef void (*A2PFN_glReadPixels)(int, int, int, int, unsigned int, unsigned int, void *);
                 void *glDiagHandle = (gGlesHandle != NULL) ? gGlesHandle : gRendererHandle;
@@ -2675,7 +3642,7 @@ void a2_gl_bridge_swap_buffers(void) {
             A2PFN_gi pgi = pxHandle ? (A2PFN_gi)dlsym(pxHandle, "glGetIntegerv") : NULL;
             A2PFN_rp prp = pxHandle ? (A2PFN_rp)dlsym(pxHandle, "glReadPixels") : NULL;
             static unsigned long a2_pxN = 0;
-            if (pgi && prp && ((a2_pxN++ % 60) == 1)) {
+            if (getenv("A2_PX_PROBE") != NULL && pgi && prp && ((a2_pxN++ % 60) == 1)) {
                 int fbo = -1, vp[4] = {0, 0, 0, 0};
                 pgi(0x8CA6, &fbo);            // GL_FRAMEBUFFER_BINDING
                 pgi(0x0BA2, vp);              // GL_VIEWPORT
@@ -2777,7 +3744,7 @@ void a2_gl_bridge_swap_buffers(void) {
                 A2PFNGI gi = h ? (A2PFNGI)dlsym(h, "glGetIntegerv") : NULL;
                 A2PFNRP rp = h ? (A2PFNRP)dlsym(h, "glReadPixels") : NULL;
                 static unsigned long n2 = 0;
-                if (gi && rp && ((n2++ % 60) == 1)) {
+                if (getenv("A2_PX_PROBE") != NULL && gi && rp && ((n2++ % 60) == 1)) {
                     int vp[4] = {0,0,0,0};
                     gi(0x0BA2, vp);
                     unsigned char px[4] = {0,0,0,0};
@@ -2905,6 +3872,11 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     if (rendererName != NULL) {
         snprintf(gBackendName, sizeof(gBackendName), "%s", rendererName);
     }
+    // ★2026-12-05 lastlog-73★ gl4es_114 是「自己提供 GL」的后端：
+    //   必须让 libgl4es_114 进入 flat namespace，同时只把 ANGLE 的 libEGL 放全局；
+    //   ANGLE libGLESv2 必须保持 LOCAL，否则 LWJGL 的 glLoadIdentity 仍会命中
+    //   ANGLE 的 GLES1State::loadMatrix（lastlog-73 的 SIGBUS）。
+    const BOOL a2RendererIsGL4ES = (rendererName != NULL && strstr(rendererName, "gl4es_114") != NULL);
 
     // ---- ① 后端判定：不是 EGL/GL 系 ⇒ 本层不负责（★不阻断、也不替换成别的后端★）----
     if (!a2_gl_bridge_backend_is_egl(rendererName)) {
@@ -3090,7 +4062,7 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
             a2_gl_bridge_teardown();
             return A2GlBridgeErrLoadFailed;
         }
-        if (!a2_gl_bridge_open_renderer(rendererPath.UTF8String)) {
+        if (!a2_gl_bridge_open_renderer(rendererPath.UTF8String, 0)) {
             a2_gl_bridge_teardown();
             return A2GlBridgeErrLoadFailed;
         }
@@ -3139,12 +4111,24 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     // ★KW 沿用原来的模糊判定★（`strstr`）：`libnggl4es.dylib`（老的那支）与
     //   `libnggl4es_kw.dylib` 都按 KW 处理 —— 这是 lastlog-84 起的行为，不在本单里改口径。
     const BOOL a2BackendIsKW = (strstr(rendererName, "krypton") != NULL) || (strstr(rendererName, "nggl4es") != NULL);
-    const BOOL a2DepFlagsLocal = a2BackendIsKW;   // ★只剩 KW 用 LOCAL★：MG 必须 GLOBAL（宿主 EGL 在 ANGLE 里）
-    const int a2GlDepFlags = RTLD_LAZY | (a2DepFlagsLocal ? RTLD_LOCAL : RTLD_GLOBAL);
-    a2_log_f(@"[A2-GLBRIDGE] 依赖加载旗标：%s（后端=%s）",
-             a2DepFlagsLocal ? "RTLD_LOCAL" : "RTLD_GLOBAL", gBackendName);
-    if (a2DepFlagsLocal) {
+    // ★2026-12-05 lastlog-73★ EGL 与 GLESv2 的旗标不能再共用一个值：
+    //   · KW：ANGLE 两份都 LOCAL（shim 在 JNI 层接管，不靠 flat）
+    //   · gl4es_114：ANGLE libEGL 必须 GLOBAL（gl4es 要 eglGetProcAddress）；
+    //     ANGLE libGLESv2 必须 LOCAL，否则 flat 的 glLoadIdentity 仍命中 ANGLE GLES1
+    //     （lastlog-73 SIGBUS：gl::GLES1State::loadMatrix / ContextPrivateLoadIdentity）
+    //   · MG / 其它：ANGLE 两份都 GLOBAL（MG 门面要落到 ANGLE 宿主）
+    const BOOL a2DepFlagsLocal = a2BackendIsKW;
+    const int a2EglFlags  = RTLD_LAZY | (a2BackendIsKW ? RTLD_LOCAL : RTLD_GLOBAL);
+    const int a2GlesFlags = RTLD_LAZY | ((a2BackendIsKW || a2RendererIsGL4ES) ? RTLD_LOCAL : RTLD_GLOBAL);
+    a2_log_f(@"[A2-GLBRIDGE] 依赖加载旗标：EGL=%s GLESv2=%s（后端=%s）",
+             (a2EglFlags & RTLD_GLOBAL) ? "RTLD_GLOBAL" : "RTLD_LOCAL",
+             (a2GlesFlags & RTLD_GLOBAL) ? "RTLD_GLOBAL" : "RTLD_LOCAL",
+             gBackendName);
+    if (a2BackendIsKW) {
         a2_log_f(@"[A2-GLBRIDGE] 旗标理由：KW 要自己的 GLES1 入口生效 ⇒ 不让兼容底的 gl* 进 flat namespace（防符号被抢）");
+    } else if (a2RendererIsGL4ES) {
+        a2_log_f(@"[A2-GLBRIDGE] 旗标理由：gl4es_114 自己提供 GL；ANGLE 只做 EGL 宿主 ⇒ "
+                 @"libGLESv2 保持 LOCAL，libgl4es_114 以 GLOBAL 加载");
     }
 
     if (anglePreloaded) {
@@ -3156,7 +4140,7 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         //   其余（含 MG 门面）= ANGLE 的 libEGL。★MG 门面下这个句柄是「宿主」，不是门面★ ——
         //   门面句柄由 `a2_gl_bridge_egl_entry_handle()` 给（= MG 本体），两者不混用。
         gEglHandle      = hostEglBackend ? dlopen(NULL, RTLD_LAZY)
-                                         : dlopen(eglPath.UTF8String, a2GlDepFlags);
+                                         : dlopen(eglPath.UTF8String, a2EglFlags);
         if (gEglHandle == NULL) {
             const char *err = dlerror();
             a2_log_f(@"[A2-GLBRIDGE] ★阻断★：EGL 兼容底 dlopen 失败 %s（%s）",
@@ -3164,7 +4148,7 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
             a2_gl_bridge_teardown();
             return A2GlBridgeErrLoadFailed;
         }
-        gGlesHandle     = dlopen(glesPath.UTF8String,     a2GlDepFlags);
+        gGlesHandle     = dlopen(glesPath.UTF8String,     a2GlesFlags);
         if (gGlesHandle == NULL) {
             const char *err = dlerror();
             a2_log_f(@"%s ★阻断★：GLESv2 兼容底 dlopen 失败 %s（%s）",
@@ -3183,7 +4167,7 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         gRendererHandle = a2_sfpew_host_handle();
         a2_log_f(@"[A2-GLBRIDGE] SFPEW 后端本体：复用 ①c 的 RTLD_LOCAL 句柄=%p（④ 不重复 dlopen）",
                  gRendererHandle);
-    } else if (!a2_gl_bridge_open_renderer(rendererPath.UTF8String)) {
+    } else if (!a2_gl_bridge_open_renderer(rendererPath.UTF8String, a2RendererIsGL4ES)) {
         a2_gl_bridge_teardown();
         return A2GlBridgeErrLoadFailed;
     }
@@ -3248,9 +4232,23 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     //   （`src/gl/init.c:214-224`：未设/非法 ⇒ 落回 DEFAULT_ES=3）。
     //   ★解析器（set_getprocaddress）不在这里注册★：老 Air 在 makeCurrent **之后**才注册
     //   （`gl4es_family_boot.m:79-83`），见下游 ⑥a 之前那段。
+    // ★老 Air 是无条件全局设★：这两个键只被 gl4es 血统读取，对 metallum/MG 无副作用。
+    setenv("LIBGL_NOINTOVLHACK", "1", 1);
+    setenv("LIBGL_NORMALIZE", "1", 1);
     if (a2_gl_bridge_is_krypton()) {
-        setenv("LIBGL_NOINTOVLHACK", "1", 1);
-        setenv("LIBGL_NORMALIZE", "1", 1);
+        // ★对齐老 Air `JavaLauncher.m:1538-1547`★：NGG_DIR_PATH 指到可写目录。
+        //   缺它时上游兜底是 Android 的 /sdcard/NGG，iOS 必然 fopen 失败
+        //   （`config_refresh()` 对缺失文件静默返回 ⇒ 不崩，但 config.json 永远读不到）。
+        NSString *nggDocs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                                 NSUserDomainMask, YES) firstObject];
+        if (nggDocs.length == 0) nggDocs = NSTemporaryDirectory();
+        NSString *nggDir = [nggDocs stringByAppendingPathComponent:@"ngg"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:nggDir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:NULL];
+        setenv("NGG_DIR_PATH", nggDir.UTF8String, 1);
+        a2_log_f(@"[A2-GL-BRIDGE] KW NGG_DIR_PATH=%s（可写目录，老 Air 同口径）", nggDir.UTF8String);
     }
 
     // ---- ⑤ 取 EGL 函数指针表（必需符号缺一即判加载失败）----
@@ -3344,9 +4342,12 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     }
     if (gEglBindAPI != NULL) gEglBindAPI(A2_EGL_OPENGL_ES_API);
 
-    // ★本段起 isKrypton 是「只改 KW 那条路径」的唯一开关★：KW（NG-GL4ES）按老 Air 的口径走，
-    //   其它后端（metallum / MG / MobileGlues …）的 config、surface、顺序**一字不动**。
-    const BOOL isKrypton = a2_gl_bridge_is_krypton();
+    // ★本段起 isKrypton 是「gl4es 家族」的开关（变量名沿用）★：
+    //   `libnggl4es_kw.dylib` 与 `libnggl4es.dylib` 都按老 Air 的 ES3 config /
+    //   surface=NULL / context / initialize_gl4es 口径走；其它后端（metallum /
+    //   MG / MobileGlues …）的 config、surface、顺序一字不动。
+    //   ★GLES1 拒绝仍只对 `_kw` 生效★：resolver 里单独调 a2_gl_bridge_is_krypton()。
+    const BOOL isKrypton = a2_gl_bridge_is_gl4es_family();
 
     {
         // ★NG-GL4ES / KW 的 config：逐条对齐老 Air `Natives/ctxbridges/gl_bridge.m:1690-1698`（926629869）★
@@ -3391,8 +4392,13 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
             A2_EGL_NONE
         };
         A2EGLint numCfg = 0;
-        const A2EGLint *chosenAttribs = isKrypton ? cfgAttribsKrypton
-                                     : (gSfpewStandalone ? cfgAttribsSfpew : cfgAttribs);
+        // ★2026-12-05 lastlog-145★ ES2 档位必须用 ES2_BIT 的 config，
+        //   不能继续用 cfgAttribsKrypton（它写死 EGL_OPENGL_ES3_BIT）。
+        //   否则 eglCreateContext 请求 version=2 仍会拿到 ES3 上下文。
+        const BOOL kwWantES2 = (a2_gl_bridge_kw_context_mode() == 2);
+        const A2EGLint *chosenAttribs = isKrypton
+            ? (kwWantES2 ? cfgAttribs : cfgAttribsKrypton)
+            : (gSfpewStandalone ? cfgAttribsSfpew : cfgAttribs);
         if (!gEglChooseConfig(gDpy, chosenAttribs, &gCfg, 1, &numCfg)
             || numCfg < 1 || gCfg == NULL) {
             a2_log_f(@"%s ★阻断★：EGL 建面失败：eglChooseConfig 无可用配置（eglError=0x%x）",
@@ -3491,19 +4497,7 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         // ★KW 上下文模式（三档）★：A2KWContextMode = "es1" | "es2" | "es3"（缺省看编译期宏）。
         //   真机历史：ES3 ⇒ KW 调 GLES1 撞 ANGLE GLES1State 崩；ES1 ⇒ 只有 GL ES1.1 能力、MC 拒启；
         //   ES2 与「ES3+shader 模拟」两条路待验。
-        NSInteger kwMode = A2_KW_CONTEXT_MODE_DEFAULT;   // 0=ES3 1=ES1 2=ES2
-        {
-            id m = [NSUserDefaults.standardUserDefaults objectForKey:A2GlBridgeKWContextModeKey];
-            if ([m isKindOfClass:NSString.class]) {
-                NSString *s = [(NSString *)m lowercaseString];
-                if ([s isEqualToString:@"es1"]) kwMode = 1;
-                else if ([s isEqualToString:@"es2"]) kwMode = 2;
-                else if ([s isEqualToString:@"es3"]) kwMode = 0;
-            } else if (m != nil) {
-                // 兼容旧键 A2KWUseES1
-                kwMode = [NSUserDefaults.standardUserDefaults boolForKey:A2GlBridgeKWUseES1Key] ? 1 : 0;
-            }
-        }
+        const NSInteger kwMode = a2_gl_bridge_kw_context_mode();   // 0=ES3 1=ES1 2=ES2
         if (isKrypton) {
             a2_log_f(@"[A2-GL-BRIDGE] KW 上下文模式=%s（键 A2KWContextMode；0=ES3 1=ES1 2=ES2）",
                      (kwMode == 1) ? "ES1" : ((kwMode == 2) ? "ES2" : "ES3"));
@@ -3513,18 +4507,46 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         const A2EGLint wantVersion = isKrypton ? (kwMode == 1 ? 1 : (kwMode == 2 ? 2 : 3))
                                                : (hostEglBackend ? 3 : (gSfpewStandalone ? 3 : 2));
         A2EGLint gotVersion = wantVersion;   // ★实际拿到的版本★（回退时为 fbVersion，日志按它记，不假装）
-        const A2EGLint ctxAttribs[] = { A2_EGL_CONTEXT_CLIENT_VERSION, wantVersion, A2_EGL_NONE };
-        gCtx = gEglCreateContext(gDpy, gCfg, A2_EGL_NO_CONTEXT, ctxAttribs);
-        if (isKrypton && gCtx == A2_EGL_NO_CONTEXT && wantVersion != 2) {
-            // ES1 被拒时**退到基线 ES3**（而不是 ES2）：KW 是 DEFAULT_ES=3 编的，ES2 是它没测过的
-            // 第三态 ⇒ 退 ES2 会让 A/B 比不出东西；退 ES3 才等于「回到 A 包现状」。
-            const A2EGLint fbVersion = (wantVersion == 1) ? 3 : 2;
-            a2_log_f(@"[A2-RENDERER] NG-GL4ES 上下文：ES%ld 被拒（eglError=0x%x）⇒ 退 ES%ld 重试"
-                     @"（GLES3 转译路径可能不可用）", (long)wantVersion,
-                     (unsigned)(gEglGetError ? gEglGetError() : 0), (long)fbVersion);
-            const A2EGLint ctxAttribs2[] = { A2_EGL_CONTEXT_CLIENT_VERSION, fbVersion, A2_EGL_NONE };
-            gCtx = gEglCreateContext(gDpy, gCfg, A2_EGL_NO_CONTEXT, ctxAttribs2);
-            if (gCtx != A2_EGL_NO_CONTEXT) gotVersion = fbVersion;
+        A2EGLint gotMinor = 0;               // ★ES3.1 的 minor★：KW/gl4es 的 program resource / memoryBarrierBuffer 需要
+        A2EGLint gotClientArrays = 0;        // 1 = 本次成功建上下文时带了客户端数组属性
+        // ★2026-12-05 lastlog-155★ KW 在 ES3.0 上调用 glGetProgramResourceLocationIndex（ES3.1）
+        //   以及插入 memoryBarrierBuffer()（GLSL ES3.1）⇒ 每帧 "OpenGL ES 3.1 Required"。
+        //   ANGLE 的 EGL_CONTEXT_CLIENT_VERSION=3 只给 3.0；必须显式带 MINOR_VERSION=1。
+        //   先试 3.1，失败再退回 3.0；客户端数组属性仍按 146 的方案兼容重试。
+        const A2EGLint kwFallbackVersion = (wantVersion == 1) ? 3 : 2;
+        for (int vi = 0; vi < 2 && gCtx == A2_EGL_NO_CONTEXT; vi++) {
+            const A2EGLint tryVersion = (vi == 0) ? wantVersion : kwFallbackVersion;
+            if (vi == 1 && (!isKrypton || wantVersion == 2)) break;
+            const int minorStart = (isKrypton && tryVersion == 3) ? 1 : 0;
+            for (int minor = minorStart; minor >= 0 && gCtx == A2_EGL_NO_CONTEXT; minor--) {
+                const int caStart = isKrypton ? 1 : 0;   // 非 KW 后端不加这个属性，行为不变
+                for (int ca = caStart; ca >= 0 && gCtx == A2_EGL_NO_CONTEXT; ca--) {
+                    A2EGLint attrs[10];
+                    int n = 0;
+                    if (ca) {
+                        attrs[n++] = A2_EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE;
+                        attrs[n++] = A2_EGL_TRUE;
+                    }
+                    attrs[n++] = A2_EGL_CONTEXT_CLIENT_VERSION;
+                    attrs[n++] = tryVersion;
+                    if (minor > 0) {
+                        attrs[n++] = A2_EGL_CONTEXT_MINOR_VERSION;
+                        attrs[n++] = minor;
+                    }
+                    attrs[n++] = A2_EGL_NONE;
+                    gCtx = gEglCreateContext(gDpy, gCfg, A2_EGL_NO_CONTEXT, attrs);
+                    if (gCtx != A2_EGL_NO_CONTEXT) {
+                        gotVersion = tryVersion;
+                        gotMinor = minor;
+                        gotClientArrays = ca;
+                        break;
+                    }
+                    const A2EGLint e = (gEglGetError != NULL) ? gEglGetError() : 0;
+                    a2_log_f(@"[A2-RENDERER] NG-GL4ES 上下文：ES%ld.%d + 客户端数组=%s 被拒"
+                             @"（eglError=0x%x）", (long)tryVersion, minor, ca ? "开" : "关",
+                             (unsigned)e);
+                }
+            }
         }
         if (gCtx == A2_EGL_NO_CONTEXT) {
             a2_log_f(@"%s ★阻断★：EGL 建面失败：eglCreateContext 返回 NO_CONTEXT（eglError=0x%x）",
@@ -3536,9 +4558,11 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         //   接入前命中的是 KW 与宿主 EGL 后端（libeagl，wantVersion=3）——两处照旧命中；
         //   新增的 SFPEW 也只是 ES3，但它不是 NG-GL4ES，本行文案对它就是假标签 ⇒ 只把它排除。
         //   ★兼容层不参与★：它不改 wantVersion（上面那一行只认 gSfpewStandalone）。
-        if (wantVersion != 2 && !gSfpewStandalone) {
-            a2_log_f(@"[A2-RENDERER] NG-GL4ES 上下文就绪：请求 client version=ES%ld 实得=ES%ld context=%p",
-                     (long)wantVersion, (long)gotVersion, (void *)gCtx);
+        if (!gSfpewStandalone) {
+            a2_log_f(@"[A2-RENDERER] NG-GL4ES 上下文就绪：请求 client version=ES%ld 实得=ES%ld.%ld"
+                     @" 客户端数组=%s context=%p",
+                     (long)wantVersion, (long)gotVersion, (long)gotMinor,
+                     gotClientArrays ? "开" : "关", (void *)gCtx);
         }
     }
 
@@ -3659,6 +4683,23 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
              A2GlBridgeJudgementTag, (void *)gDpy, (void *)gCfg, (void *)gCtx, (void *)gSurf,
              host->surface.widthPixels, host->surface.heightPixels, host->surface.pixelFormat);
 
+    // ★2026-12-05 lastlog-145★ 实际上下文版本判据：上一版只改了请求值，
+    //   config 仍是 ES3_BIT，KW 日志里 `GL_EXT_draw_buffers is in core ES3`
+    //   证明拿到的还是 ES3。这里直接问当前上下文 GL_VERSION，确认 ES2 测试
+    //   到底有没有生效。
+    {
+        typedef const unsigned char *(*A2PFN_glGetStringProbe)(unsigned int);
+        A2PFN_glGetStringProbe probe =
+            (A2PFN_glGetStringProbe)dlsym(gGlesHandle, "glGetString");
+        if (probe != NULL) {
+            const unsigned char *ver = probe(0x1F02);   // GL_VERSION
+            a2_log_criterion(@"[A2-GL-BRIDGE] 实际 GL_VERSION=%s",
+                             (ver != NULL) ? (const char *)ver : "(null)");
+        } else {
+            a2_log_criterion(@"[A2-GL-BRIDGE] ★GL_VERSION 探测失败★ 取不到 glGetString");
+        }
+    }
+
     // ---- ⑥c ★MG 引导★：`eglMakeCurrent` 成功 ⇒ 真实上下文已在场 ⇒ 调一次 `mg_init_gles` ----
     //   老 Air 同款（`gl_bridge.m:1534`：在 gl_make_current 里、makeCurrent 之后）；幂等、不阻断。
     //   ★为什么必须在这里★：`mg_init_gles` 内部做 caps 检测，没有当前上下文时拿到的 caps 是空的
@@ -3694,8 +4735,9 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         setResolver(a2_gl_bridge_gles_getprocaddress);
 
         // ★一处汇总判据行★（真机 grep 这一串即可确认四处对齐都生效）
-        a2_log_f(@"[A2-GL-BRIDGE] KW 对齐老Air：NOINTOVLHACK/NORMALIZE 已设；config=ES3_BIT；"
-                 @"surface=NULL；init 顺序=after-makeCurrent");
+        a2_log_f(@"[A2-GL-BRIDGE] KW 对齐老Air：NOINTOVLHACK/NORMALIZE 已设；config=%s；"
+                 @"surface=NULL；init 顺序=after-makeCurrent",
+                 (a2_gl_bridge_kw_context_mode() == 2) ? "ES2_BIT" : "ES3_BIT");
 
         // ★D 包用★：在初始化之前注入 gl4es 血统的运行时开关，让它用 shader 模拟 GL2.1
         //   而不是把固定管线调用直通给 ANGLE 的 GLES1 实现（真机：ES3 下直通会 SIGBUS）。
@@ -3705,14 +4747,17 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
             setenv("LIBGL_GL", "21", 1);
             a2_log_f(@"[A2-GL-BRIDGE] KW env LIBGL_ES=3 LIBGL_GL=21（编译期 A2_KW_ENV_HINT_DEFAULT=1）");
         }
-        int initRC = a2_gl_bridge_krypton_initialize();
-        a2_log_f(@"[A2-RENDERER] NG-GL4ES 初始化 rc=%d（backend=%s；context=%p 已 current）%s",
-                 initRC, rendererName, (void *)gCtx,
-                 (initRC == 0) ? " ⇒ 已在宿主 context 上初始化" : " ⇒ ★阻断：缺 initialize_gl4es 入口★");
-        if (initRC != 0) {
+        // ★2026-12-06 lastlog-166★ 老 Air 的 initialize_gl4es 是在**最终游戏表面**
+        //   makeCurrent 之后才调；Air2 attach 这里还绑着临时表面 0x1，初始化完才
+        //   改绑到游戏表面 0x2。gl4es 的 FPE/纹理状态可能因此落在临时表面上。
+        //   ⇒ 这里只校验符号，真正 init 延后到 a2_gl_bridge_make_current 成功之后。
+        if (dlsym(gRendererHandle, "initialize_gl4es") == NULL) {
+            a2_log_f(@"[A2-RENDERER] NG-GL4ES 初始化 rc=-1：缺 initialize_gl4es 入口 ⇒ 阻断");
             a2_gl_bridge_teardown();
             return A2GlBridgeErrLoadFailed;
         }
+        a2_log_f(@"[A2-RENDERER] NG-GL4ES 初始化延后：等首次 makeCurrent 绑到最终游戏表面（backend=%s）",
+                 rendererName);
 
         // ★函数指针取证★（真机 lastlog-83/84/86 同一个崩点：ANGLE 的 gl::GLES1State::loadMatrix）
         //   已知：不是 KW 二进制、不是全局符号、不是 KW 通过解析器索取。
@@ -3807,11 +4852,36 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     gGLDisable     = (A2PFN_glDisable)pDisable;
     gGLGetIntegerv = (A2PFN_glGetIntegerv)pGetInt;
 
+    // ★2026-12-05 lastlog-146★ 读数验证：EGL 属性是否真的把客户端数组打开了。
+    //   1 = 开（KW 的 buf=0 顶点 / 堆指针索引合法）；0 = 关（仍会 1282）；-1 = 查询失败。
+    if (isKrypton && gGLGetIntegerv != NULL) {
+        int caState = -1;
+        gGLGetIntegerv(A2_GL_CLIENT_ARRAYS_ANGLE, &caState);
+        const A2EGLint caErr = (gGLGetError != NULL) ? gGLGetError() : 0;
+        a2_log_f(@"[A2-GL-BRIDGE] GL_CLIENT_ARRAYS_ANGLE=%d（1=开 0=关 -1=查询失败）"
+                 @" 查询后 err=0x%x", caState, (unsigned)caErr);
+    }
+
+    // ★2026-12-05 lastlog-149★ 打开 KHR_debug，让 ANGLE 直接说 1282 拒了什么。
+    if (isKrypton) {
+        void *pDebugCb = a2_gl_bridge_gl_symbol("glDebugMessageCallbackKHR");
+        if (pDebugCb != NULL && gGLEnable != NULL) {
+            ((A2PFN_glDebugMessageCallbackKHR)pDebugCb)(a2_gl_debug_message_cb, NULL);
+            gGLEnable(0x92E0);   // GL_DEBUG_OUTPUT_KHR（ANGLE 不支持 0x92E2 同步位）
+            a2_log_criterion(@"[A2-GL-DEBUG] KHR_debug 已开启（只打印 ERROR 类型，上限 1,000,000 条，不截断）");
+        } else {
+            a2_log_f(@"[A2-GL-DEBUG] KHR_debug 入口缺失：cb=%p enable=%p",
+                     pDebugCb, (void *)gGLEnable);
+        }
+    }
+
     // ---- ⑧ 附着并渲染一帧（帧内 glClear 作可用性判据）----
     gAttached = 1;
     gFrameCount = 0;
     gWidthPixels = drawableW;      // ★与请求/图层/实现回报同一份值★（见 ⑥0b / ⑥b）
     gHeightPixels = drawableH;
+    gWidthPoints = host->surface.widthPoints;
+    gHeightPoints = host->surface.heightPoints;
     gFrameCb = host->frameCallback;
     gFrameUser = host->frameUser;
 

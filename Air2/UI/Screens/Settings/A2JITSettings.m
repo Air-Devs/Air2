@@ -380,7 +380,7 @@ static BOOL A2JITVerboseLogEnabled(void) {
                                                       pairingData:nil
                                                      scriptBase64:nil
                                                           rsdPort:nil
-                                                     deviceAddress:@"10.7.0.1"
+                                                     deviceAddress:([A2StikJITProvider localDevVPNADdress] ?: @"10.7.0.1")
                                                             error:&requestErr];
     if (request == nil) {
         [A2Toast show:[self text:@"jit.toast.ddiResetFail"] inView:host.view];

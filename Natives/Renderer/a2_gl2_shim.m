@@ -52,6 +52,7 @@
 #import "a2_gl2_shim.h"
 #import "a2_gl2_backend_metallum.h"
 #import "a2_gl2_backend_gl4es.h"   // ★C 路线后端：JNI 接管 + gl4es 固定管线★   // 后端接缝 A2GL2ES3（28 入口）+ metallum 后端的安装入口
+#import "a2_gl_bridge.h"  // ★2026-12-05 lastlog-69★ 取「当前 EGL 上下文的真实 GLES 入口」
 #import "a2_log.h"       // Natives/Support —— [A2-GL2] 日志出口
 
 // ============================================================================
@@ -144,7 +145,13 @@ static int      gA2GL2Resolved = 0;   ///< 0=未解析 1=解析成功 -1=解析�
 static int      gA2GL2Broken   = 0;   ///< 位 = 着色器/VBO 建失败 ⇒ 整层退回（不崩、只缺画面）
 
 /// ★取一个 ES3 入口★（唯一调用点：`a2gl2_resolve_es3`）。缺失返回 NULL，由调用方统一报缺。
+/// ★2026-12-05 lastlog-69★ 必须走「当前 EGL 上下文的真实 GLES 实现」：
+///   KW 后端下 ANGLE 以 RTLD_LOCAL 加载，`dlsym(RTLD_DEFAULT)` 会命中系统 OpenGLES
+///   （无当前上下文）⇒ glCreateShader 返回 0 ⇒ 600 次绘制 599 次「后端未就绪」。
+///   桥的 resolver 先问 ANGLE 的 eglGetProcAddress，再问 GLESv2 句柄，最后才回落 flat。
 static void *a2gl2_sym(const char *name) {
+    void *sym = a2_gl_bridge_gles_symbol(name);
+    if (sym != NULL) return sym;
     return dlsym(RTLD_DEFAULT, name);
 }
 
@@ -162,9 +169,15 @@ static int a2gl2_backend_wants_metallum(void) {
     return (legacy != NULL && legacy[0] != '\0' && strcmp(legacy, "0") != 0) ? 1 : 0;
 }
 
+/// 当前配置是否走 metallum 后端（只读环境变量，不触发安装）。
+/// 调用点：a2_gl2_jni_bind.m 的纹理接缝（Metal 纹理 vs ANGLE GLES 纹理）。
+int a2_gl2_shim_backend_is_metallum(void) {
+    return a2gl2_backend_wants_metallum();
+}
+
 /// ★解析全部 ES3 入口★（唯一调用点：`a2gl2_ready()`）。★幂等★：只做一次。
 /// 两个后端二选一：① metallum（Metal 直出，见 a2_gl2_backend_metallum.h）
-///               ② dlsym 到 flat namespace 里的 GLES3（原链路）。
+///               ② 当前 EGL 上下文的真实 GLES3（ANGLE eglGetProcAddress / GLESv2 句柄）。
 /// ① 失败 ⇒ 打 `[A2-MTL] 回落后端=GLES（原因=…）` 并**继续**走 ②（绝不因 Metal 失败而停）。
 /// 必需项（缺则整层失效）与否决口径写在必需项列表里，不逐项判。
 static int a2gl2_resolve_es3(void) {
@@ -219,6 +232,7 @@ static int a2gl2_resolve_es3(void) {
     gES3.drawElements    = (void *)a2gl2_sym("glDrawElements");
     gES3.uniform1f       = (void *)a2gl2_sym("glUniform1f");
 
+    a2_log_criterion(@"[A2-GL2] GLES3 入口解析=真上下文（eglGetProcAddress/GLESv2 句柄；绕过 flat namespace）");
     gA2GL2Resolved = 1;
     return 1;
 
@@ -387,7 +401,15 @@ static const char *const kA2GL2FS =
 /// 编译一段着色器；失败返回 0 并打日志（★不抛异常、不中断★）。
 static GLuint a2gl2_compile(GLenum type, const char *src) {
     GLuint sh = gES3.createShader(type);
-    if (sh == 0) return 0;
+    if (sh == 0) {
+        static int warnedCB = 0;
+        if (!warnedCB) {
+            warnedCB = 1;
+            a2_log_criterion(@"[A2-GL2] ★着色器对象创建失败★ glCreateShader(type=0x%x)=0"
+                             @"（上下文未 current，或入口命中了没有上下文的 GLES 实现）", (unsigned)type);
+        }
+        return 0;
+    }
     gES3.shaderSource(sh, 1, &src, NULL);
     gES3.compileShader(sh);
     GLint ok = 0;
@@ -462,7 +484,17 @@ static int a2gl2_build_program(void) {
 static int a2gl2_ready(void) {
     if (gA2GL2Broken) return 0;
     if (!a2gl2_resolve_es3()) { gA2GL2Broken = 1; return 0; }
-    if (gProg == 0 && !a2gl2_build_program()) { gA2GL2Broken = 1; return 0; }
+    if (gProg == 0) {
+        // ★不因一次失败永久判死★：首次调用可能早于上下文 current（lastlog-69 的
+        //   「600 次绘制 599 次后端未就绪」就是静默失效）。重试到 8 次再置 broken。
+        static int buildFailures = 0;
+        if (a2gl2_build_program()) return 1;
+        if (++buildFailures >= 8) {
+            gA2GL2Broken = 1;
+            a2_log_criterion(@"[A2-GL2] ★本层失效★ 连续 %d 次建 GLES3 资源失败 ⇒ 停止重试", buildFailures);
+        }
+        return 0;
+    }
     return 1;
 }
 

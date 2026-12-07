@@ -36,25 +36,14 @@
 #import "A2PluginRegistry.h"
 #import "A2PluginSettingsStore.h"
 #import "A2Toast.h"
+#import "A2LaunchAlertPresenter.h"   // 宿主查找的唯一实现（场景感知，避免 keyWindow 副本）
 #import "A2VersionIsolation.h"
 #import "A2VersionManager.h"
 
-/// 插件 toast 只允许投到当前最上层控制器；没有可见界面时直接丢弃（不补弹窗、不抢焦点）。
+/// 插件 toast / guard 提示只允许投到当前最上层控制器；没有可见界面时直接丢弃。
+/// 具体窗口选择复用 A2LaunchAlertPresenter，别在 App 层再抄一份 keyWindow 逻辑。
 static UIViewController *A2PluginJSTopViewController(void) {
-    UIWindow *keyWindow = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        if (scene.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window.isKeyWindow) { keyWindow = window; break; }
-        }
-        if (keyWindow != nil) break;
-    }
-    UIViewController *controller = keyWindow.rootViewController;
-    while (controller.presentedViewController != nil) {
-        controller = controller.presentedViewController;
-    }
-    return controller;
+    return [A2LaunchAlertPresenter topViewController];
 }
 
 /// P4：实例守卫拒绝提示同一时间只允许一个。插件 guard 可能同步等待数秒，
