@@ -50,7 +50,45 @@
 
 @end
 
+/// ★注入的提供者★：只在启动前由门面设一次，之后只读。
+/// 用 `@synchronized` 而不是裸静态变量：设与读可能不在同一线程
+/// （门面在主线程设，`JavaLauncher` 在启动后台线程读），而这是**唯一**一处跨线程状态。
+static PojavMemoryInputProvider _inputProvider = nil;
+
 @implementation PojavMemoryProjection
+
+void PojavMemoryProjectionSetInputProvider(PojavMemoryInputProvider provider) {
+    @synchronized([PojavMemoryProjection class]) {
+        // ARC 下必须 copy：栈上的 block 出了作用域就没了。
+        _inputProvider = [provider copy];
+    }
+}
+
+void PojavMemoryProjectionClearInputProvider(void) {
+    PojavMemoryProjectionSetInputProvider(nil);
+}
+
++ (BOOL)hasInjectedInputs {
+    @synchronized([PojavMemoryProjection class]) {
+        return _inputProvider != nil;
+    }
+}
+
++ (PojavMemoryPlan *)planWithInjectedInputs {
+    PojavMemoryInputProvider provider = nil;
+    @synchronized([PojavMemoryProjection class]) {
+        provider = _inputProvider;
+    }
+    if (provider != nil) {
+        PojavMemoryPlan *plan = provider();
+        if (plan != nil) {
+            return plan;
+        }
+        // provider 返回 nil ⇒ 当成「这次没探测到」而不是崩。
+        // （不要在这里编一个值出来：编出来的值无法与「真的算过」区分。）
+    }
+    return [self planWithProbe:nil requestedMB:0 mode:A2LaunchMemoryModeAuto];
+}
 
 + (PojavMemoryPlan *)planWithProbe:(A2MemoryProbe *)probe
                        requestedMB:(NSInteger)requestedMB

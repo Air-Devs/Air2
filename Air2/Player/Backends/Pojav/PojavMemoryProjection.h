@@ -99,6 +99,32 @@ NS_ASSUME_NONNULL_BEGIN
                        requestedMB:(NSInteger)requestedMB
                               mode:(A2LaunchMemoryMode)mode;
 
+#pragma mark - 注入点（S5 门面接线时设一次）
+
+/// 输入提供者：调用时返回一次「探针 + 用户配置」算好的 plan。
+///
+/// ★为什么要有这一层★：`JavaLauncher.m`（隔离区）需要一个内存探针，而探针的唯一来源
+/// `+[A2LaunchRunner currentMemoryProbe]` 在 `Air2/Bridge/` —— 隔离区反向依赖 Bridge
+/// 是 O5 禁止的方向（Bridge 是调用方）。所以由**门面**在启动前注入一次。
+///
+/// 未注入时 `planWithInjectedInputs` 走「没探测」路径（1024 保底 + `src=default`），
+/// 并在 `JavaLauncher` 里打一条**醒目的**告警 —— 「接了门面却忘了设 provider」
+/// 的症状是「游戏只有 1GB 堆」，很容易被误判成 jetsam。
+typedef PojavMemoryPlan * _Nullable (^PojavMemoryInputProvider)(void);
+
+/// 设/清提供者。★只在启动前调一次★（幂等；重复设置以最后一次为准）。
+/// 传 nil 等价于清空。
+FOUNDATION_EXPORT void PojavMemoryProjectionSetInputProvider(PojavMemoryInputProvider _Nullable provider);
+
+/// 清空提供者（等价于 `SetInputProvider(nil)`；单测与「换后端重开」都用它）。
+FOUNDATION_EXPORT void PojavMemoryProjectionClearInputProvider(void);
+
+/// 是否已注入。★判据用★：NO ⇒ `planWithInjectedInputs` 只会给保底值。
++ (BOOL)hasInjectedInputs;
+
+/// 按已注入的提供者算一次；未注入 ⇒ 等价于 `planWithProbe:nil requestedMB:0 mode:Auto`。
++ (PojavMemoryPlan *)planWithInjectedInputs;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -207,6 +207,44 @@ static void TestSummaryLine() {
     ok([[again summaryLine] isEqualToString:line], @"同一输入两次投影 ⇒ 判据行逐字相同");
 }
 
+// ---------------------------------------------------------------------------
+// 注入点：门面没设 provider 时必须「可辨识地退化」，而不是悄悄给个值
+// ---------------------------------------------------------------------------
+static void TestInjection() {
+    PojavMemoryProjectionClearInputProvider();
+    ok(![PojavMemoryProjection hasInjectedInputs], @"未注入 ⇒ hasInjectedInputs=NO");
+
+    PojavMemoryPlan *fallback = [PojavMemoryProjection planWithInjectedInputs];
+    eqInt(fallback.effectiveHeapMB, 1024, @"未注入 ⇒ 走「没探测」保底 1024");
+    ok([fallback.probeSource isEqualToString:@"default"], @"未注入 ⇒ 判据行标 src=default（可辨识）");
+
+    // 注入一个「真实读数」的 provider：3000MB 可用 ⇒ 1800
+    PojavMemoryProjectionSetInputProvider(^PojavMemoryPlan *(void) {
+        return [PojavMemoryProjection planWithAvailableMB:3000
+                                               physicalMB:6144
+                                              requestedMB:0
+                                                     mode:A2LaunchMemoryModeAuto];
+    });
+    ok([PojavMemoryProjection hasInjectedInputs], @"注入后 ⇒ hasInjectedInputs=YES");
+    eqInt([[PojavMemoryProjection planWithInjectedInputs] effectiveHeapMB], 1800,
+          @"注入后 ⇒ 用注入的读数算（1800），不再走保底");
+
+    // 重复设置以最后一次为准（门面换了设备读数/用户改了档位都走这条）
+    PojavMemoryProjectionSetInputProvider(^PojavMemoryPlan *(void) {
+        return [PojavMemoryProjection planWithAvailableMB:3000
+                                               physicalMB:6144
+                                              requestedMB:1024
+                                                     mode:A2LaunchMemoryModeManual];
+    });
+    eqInt([[PojavMemoryProjection planWithInjectedInputs] effectiveHeapMB], 1024,
+          @"重复设置 ⇒ 以最后一次为准（手动 1024）");
+
+    PojavMemoryProjectionClearInputProvider();
+    ok(![PojavMemoryProjection hasInjectedInputs], @"清空后 ⇒ hasInjectedInputs=NO");
+    eqInt([[PojavMemoryProjection planWithInjectedInputs] effectiveHeapMB], 1024,
+          @"清空后 ⇒ 回到保底 1024");
+}
+
 int main(void) {
     @autoreleasepool {
         printf("== PojavMemoryProjection 单测 ==\n");
@@ -221,6 +259,8 @@ int main(void) {
         TestClamp();
         printf("== 判据行 ==\n");
         TestSummaryLine();
+        printf("== 注入点 ==\n");
+        TestInjection();
 
         printf("\n合计：PASS %d / FAIL %d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;

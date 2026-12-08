@@ -87,6 +87,9 @@ def include_dirs():
     #   而给出红/绿的是后者，所以必须在这里补齐，而不是把 header 的 import 去掉。
     #   边界仍由 verify_backend_boundary.py 的 R2 守着：这里只加路径，不放宽规则。
     dirs.append(os.path.join(ROOT, "Air2", "Utils"))
+    # Core/Logging（`A2Logger.h`）：同样是纯 Foundation 的叶子设施，`JavaLauncher.m`
+    # 用它打启动日志。★只加叶子层★：`Air2/Core/` 下带 UI 的头不在其中。
+    dirs.append(os.path.join(ROOT, "Air2", "Core", "Logging"))
     return dirs
 
 
