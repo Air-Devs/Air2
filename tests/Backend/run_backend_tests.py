@@ -49,6 +49,10 @@ IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
 # 它同样是纯逻辑：不吃 UIKit、不读环境、不写盘，所以能被单测直接链接。
 IMPL_POJAV_PROFILE = os.path.join(POJAV_DIR, "PojavProfileProjection.m")
 
+# config.json 值合法性判据（Core/Settings/A2SettingsValue）。纯 Foundation，可单独链接。
+SETTINGS          = os.path.join(ROOT, "Air2", "Core", "Settings")
+IMPL_SETTINGS_VALUE = os.path.join(SETTINGS, "A2SettingsValue.m")
+
 # 后端协议与门面所在目录（Air2/Player/Backends/A2GameBackend.h + A2PojavBackend.*）。
 BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
 IMPL_POJAV_BACKEND = os.path.join(BACKENDS, "A2PojavBackend.m")
@@ -90,6 +94,12 @@ PROGRAMS = [
     ("backend_flow_tests",
      [IMPL_CAPABILITIES, IMPL_FACTS, IMPL_MATRIX, IMPL_POLICY, IMPL_REQUEST, IMPL_POJAV_BACKEND],
      os.path.join(HERE, "backend_flow_tests.m")),
+    # config.json 的「值能不能写进去」判据。上游 Pojav 的 PLPreferences 是万能
+    # 对象 get/set，天然会塞 NSDate/NSData；而 A2Settings 的失败方式是整次保存
+    # 静默丢失（不是只丢那个键）。这是 B-3 接线前必须钉住的一层。
+    ("settings_value_tests",
+     [IMPL_SETTINGS_VALUE],
+     os.path.join(HERE, "settings_value_tests.m")),
     # 后端协议的形状看门狗。协议头没有实现、也没人 import —— 也就是说它
     # **从不参与编译**。这个 mock 实现让它被编一次，并且一旦有人给协议加
     # 第四个 required 方法，这里会缺实现而直接编不过。
@@ -98,7 +108,7 @@ PROGRAMS = [
      os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 
-INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR]
+INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR, SETTINGS]
 
 
 def find_clang():

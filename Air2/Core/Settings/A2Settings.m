@@ -26,9 +26,13 @@
 //
 
 #import "A2Settings.h"
+#import "A2SettingsValue.h"
 
 NSNotificationName const A2SettingsDidChangeNotification = @"A2SettingsDidChangeNotification";
 NSString *const A2SettingsChangedKeyKey = @"key";
+
+NSErrorDomain const A2SettingsValueErrorDomain = @"A2SettingsValueErrorDomain";
+NSString *const A2SettingsValueErrorPathKey = @"path";
 
 NSString *const A2SettingsKeyVersionIsolation = @"A2GlobalVersionIsolation";
 NSString *const A2SettingsKeyVersionIsolationMode = @"A2VersionIsolationMode";
@@ -207,6 +211,50 @@ static NSArray<NSString *> *A2SettingsAllKeys(void) {
 
 - (void)setString:(nullable NSString *)value forKey:(NSString *)key {
     [self setObject:value forKey:key];
+}
+
+#pragma mark - 万能对象读写（先验后写）
+
+- (nullable id)objectValueForKey:(NSString *)key {
+    if (key.length == 0) return nil;
+    return [self objectForKey:key];
+}
+
+- (BOOL)updateObjectValue:(nullable id)value
+                   forKey:(NSString *)key
+                    error:(NSError *_Nullable *_Nullable)error {
+    if (key.length == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:A2SettingsValueErrorDomain
+                                        code:A2SettingsValueErrorInvalidKey
+                                    userInfo:@{NSLocalizedDescriptionKey:
+                                                   @"key 为空：没有键就没法落盘"}];
+        }
+        return NO;
+    }
+
+    // ★先验后写★：不合法就**不进 store**。放进去了再靠 `saveStoreLocked` 的
+    //   `if (data)` 兜底，等于让「整次保存丢失」变成一个静默的常态。
+    if (value != nil) {
+        NSString *badPath = [A2SettingsValue firstUnsafePathInValue:value];
+        if (badPath != nil) {
+            if (error) {
+                *error = [NSError errorWithDomain:A2SettingsValueErrorDomain
+                                            code:A2SettingsValueErrorNotJSONSafe
+                                        userInfo:@{
+                    NSLocalizedDescriptionKey:
+                        [NSString stringWithFormat:
+                            @"值进不了 config.json（第一处：%@）。"
+                            @"放进 store 会让**整次**保存静默失败，所以已拒绝写入。", badPath],
+                    A2SettingsValueErrorPathKey: badPath,
+                }];
+            }
+            return NO;
+        }
+    }
+
+    [self setObject:value forKey:key];
+    return YES;
 }
 
 - (NSInteger)integerForKey:(NSString *)key defaultValue:(NSInteger)def {

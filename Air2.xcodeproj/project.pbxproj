@@ -100,6 +100,7 @@
 		E1702ED5DBB625CDC1ACD1E2 /* A2RendererLibraryLayout.m in Sources */ = {isa = PBXBuildFile; fileRef = B7393994B61F671185A745FD /* A2RendererLibraryLayout.m */; };
 		A23C776EFCE2C90AC27775E1 /* A2RendererPlugin.m in Sources */ = {isa = PBXBuildFile; fileRef = E79BEBB401EDD0A1A09B4A61 /* A2RendererPlugin.m */; };
 		E25E5360A9384CB39937D6BB /* A2Settings.m in Sources */ = {isa = PBXBuildFile; fileRef = 035FB3CC4FE4018F44632AD5 /* A2Settings.m */; };
+		0FA35ECE36E9B4A593F9FE87 /* A2SettingsValue.m in Sources */ = {isa = PBXBuildFile; fileRef = 22302EB204826CCF3745F8D5 /* A2SettingsValue.m */; };
 		63B35B543424EFD82B0B2579 /* A2ShaderOption.m in Sources */ = {isa = PBXBuildFile; fileRef = 62A59CC2978950B7352BA031 /* A2ShaderOption.m */; };
 		14D96A3683520572E9BF94A0 /* A2ShaderPackOptionsDocument.m in Sources */ = {isa = PBXBuildFile; fileRef = F317568E0006217D37E28877 /* A2ShaderPackOptionsDocument.m */; };
 		483668E40B39224B8FB95C85 /* A2ShaderPackOptionsWriter.m in Sources */ = {isa = PBXBuildFile; fileRef = D8ED56A49577CD8E69F67FC0 /* A2ShaderPackOptionsWriter.m */; };
@@ -395,6 +396,7 @@
 		B7393994B61F671185A745FD /* A2RendererLibraryLayout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2RendererLibraryLayout.m"; sourceTree = "<group>"; };
 		E79BEBB401EDD0A1A09B4A61 /* A2RendererPlugin.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2RendererPlugin.m"; sourceTree = "<group>"; };
 		035FB3CC4FE4018F44632AD5 /* A2Settings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2Settings.m"; sourceTree = "<group>"; };
+		22302EB204826CCF3745F8D5 /* A2SettingsValue.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2SettingsValue.m"; sourceTree = "<group>"; };
 		62A59CC2978950B7352BA031 /* A2ShaderOption.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ShaderOption.m"; sourceTree = "<group>"; };
 		F317568E0006217D37E28877 /* A2ShaderPackOptionsDocument.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ShaderPackOptionsDocument.m"; sourceTree = "<group>"; };
 		D8ED56A49577CD8E69F67FC0 /* A2ShaderPackOptionsWriter.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ShaderPackOptionsWriter.m"; sourceTree = "<group>"; };
@@ -681,6 +683,7 @@
 		F4115040F39E483024559030 /* A2RendererLibraryLayout.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RendererLibraryLayout.h"; sourceTree = "<group>"; };
 		F9D789402D37A2E55281C611 /* A2RendererPlugin.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RendererPlugin.h"; sourceTree = "<group>"; };
 		8D9149596220C9F4F49C460D /* A2Settings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2Settings.h"; sourceTree = "<group>"; };
+		A2EFAD09516D25623727DB96 /* A2SettingsValue.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2SettingsValue.h"; sourceTree = "<group>"; };
 		3B3635E6ACE9D42CF62E034A /* A2ShaderOption.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ShaderOption.h"; sourceTree = "<group>"; };
 		6E98A1DE3E7DBBA0E33E7AEF /* A2ShaderPackOptionsDocument.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ShaderPackOptionsDocument.h"; sourceTree = "<group>"; };
 		0EB7DF4D092E320E0D24EC82 /* A2ShaderPackOptionsWriter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ShaderPackOptionsWriter.h"; sourceTree = "<group>"; };
@@ -1483,7 +1486,9 @@
 			isa = PBXGroup;
 			children = (
 				035FB3CC4FE4018F44632AD5 /* A2Settings.m */,
+				22302EB204826CCF3745F8D5 /* A2SettingsValue.m */,
 				8D9149596220C9F4F49C460D /* A2Settings.h */,
+				A2EFAD09516D25623727DB96 /* A2SettingsValue.h */,
 			);
 			path = Settings;
 			sourceTree = "<group>";
@@ -2060,6 +2065,7 @@
 				E1702ED5DBB625CDC1ACD1E2 /* A2RendererLibraryLayout.m in Sources */,
 				A23C776EFCE2C90AC27775E1 /* A2RendererPlugin.m in Sources */,
 				E25E5360A9384CB39937D6BB /* A2Settings.m in Sources */,
+				0FA35ECE36E9B4A593F9FE87 /* A2SettingsValue.m in Sources */,
 				63B35B543424EFD82B0B2579 /* A2ShaderOption.m in Sources */,
 				14D96A3683520572E9BF94A0 /* A2ShaderPackOptionsDocument.m in Sources */,
 				483668E40B39224B8FB95C85 /* A2ShaderPackOptionsWriter.m in Sources */,
@@ -2334,7 +2340,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "f0ca6f1";
+				CURRENT_PROJECT_VERSION = "ee8c871";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2385,7 +2391,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "f0ca6f1";
+				CURRENT_PROJECT_VERSION = "ee8c871";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";

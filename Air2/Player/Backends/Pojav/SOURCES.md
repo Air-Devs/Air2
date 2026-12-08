@@ -136,13 +136,23 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `A2MemorySettings`（mode/ratio/manualMB/effectiveHeapMB/`jvmHeapArgument`） | `A2Settings.memoryMode` + `ramAllocationMB` + `A2LaunchMemory`（ceiling/xmx/gc） | ✅ 可拼，不用补 API |
 | `AmeLaunchProgress`（8 个函数，含 fraction/key） | `a2_progress_enter/fail`（只有阶段，没有比例） | 🟡 适配器内自持 fraction，只在阶段切换时调到 C 层 |
 | `PLProfiles`（`+current` / `selectedProfile` / `save`） | `A2AccountManager` + `A2Settings.currentAccountID` | ✅ **内脏已做**：`PojavProfileProjection`（纯函数，见 §4.2）。剩壳：`PLProfiles.m` 里只剩「读设置 → 调本类 → 取结果」三行 |
-| `PLPreferences` / `LauncherPreferences`（`getObject:` / `setObject:value:`） | `A2Settings` 只有 bool/double/string | 🔴 **真缺口（但很小）**：`A2Settings.m:176/260` 已有私有的 `objectForKey:` / `setObject:forKey:`，B-3 时公开即可 —— 同时按 JSON 可序列化类型收紧（`config.json` 塞不进 NSData/NSDate，否则 `saveStoreLocked` 会静默丢值） |
+| `PLPreferences` / `LauncherPreferences`（`getObject:` / `setObject:value:`） | `A2Settings` 只有 bool/double/string | ✅ **已补（2026-12-08）**：`A2Settings.objectValueForKey:` + `updateObjectValue:forKey:error:`，先验后写；判据在 `A2SettingsValue`（纯函数，`tests/Backend/settings_value_tests.m`）。★不叫 `setObjectValue:`★：`set` 开头必须返回 void（lint 第 7 段），而这里要回「写没写进去」 |
 | `A2GameLaunchCoordinator`（`shared` / `launching` / `currentTask` / `steps` / `launchVersion:`） | `A2LaunchSession`（只有 `startCurrentVersionWithCompletion:`） | 🟡 先只接 `launching` 与 `launchVersion:` 两处（Surface 里 7 处引用只用到这两类语义），`steps` 留空数组 |
 | `ameInstallCrashCapture` | `A2CrashGuard` | ❌ 删调用（O3） |
 
 **结论**：真正的缺口只有一个 `getObject:/setObject:value:`。它必须在 B-3 之前定方案，
 否则 `PLPreferences.m` 一搬进来就会为了「先跑起来」而在隔离区里私自开一条 plist/JSON 路径 ——
 那正是 O5 要防的「第二套偏好真相」。
+
+**已在 2026-12-08 补上**（`A2Settings.objectValueForKey:` / `updateObjectValue:forKey:error:`）：
+
+- 判据抽成纯函数 `A2SettingsValue.isJSONSafe:`，可单测（`settings_value_tests`，27 条断言）；
+- **先验后写**：不安全的值根本不进 `_store`。原因不是洁癖 —— `saveStoreLocked` 是
+  `dataWithJSONObject:` 失败就 `if (data)` 跳过写盘，所以**一个坏值会让整次保存静默丢失**，
+  不只是那个键；
+- 报错带**路径**（`v.profiles.0.icon`），因为「值不合法」没用，「哪一层不合法」才有用；
+- 不叫 `setObjectValue:`：`set` 开头按约定返回 void，`lint_structure.sh` 第 7 段会拦，
+  而这里必须回「有没有写进去」。
 
 ### 4.2 `PLProfiles` 的「内脏」已经先做完了（2026-12-08）
 

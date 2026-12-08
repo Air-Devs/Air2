@@ -43,6 +43,19 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSNotificationName const A2SettingsDidChangeNotification;
 FOUNDATION_EXPORT NSString *const A2SettingsChangedKeyKey;
 
+/// `updateObjectValue:forKey:error:` 的错误域与码。
+FOUNDATION_EXPORT NSErrorDomain const A2SettingsValueErrorDomain;
+
+typedef NS_ERROR_ENUM(A2SettingsValueErrorDomain, A2SettingsValueError) {
+    /// key 为空串 —— 空字符串作为 JSON 键虽然合法，但调用方一定是搞错了。
+    A2SettingsValueErrorInvalidKey = 1,
+    /// 值里有进不了 JSON 的东西；userInfo 带出第一处路径（`profiles.0.icon`）。
+    A2SettingsValueErrorNotJSONSafe = 2,
+};
+
+/// 错误 userInfo 里「第一处不合法路径」的键。
+FOUNDATION_EXPORT NSString *const A2SettingsValueErrorPathKey;
+
 /// 全部托管 key（与历史 key 一致，保证迁移无损）。
 /// A2SettingsKeyVersionIsolation 是旧的布尔开关，仅用于迁移，不再写入新值。
 FOUNDATION_EXPORT NSString *const A2SettingsKeyVersionIsolation;
@@ -102,6 +115,30 @@ static const NSInteger A2SettingsMinRAMMB = 256;
 - (void)setDouble:(double)value forKey:(NSString *)key;
 - (nullable NSString *)stringForKey:(NSString *)key;
 - (void)setString:(nullable NSString *)value forKey:(NSString *)key;
+
+/// ★万能对象读写（给「需要一个 get/set 的适配层」用，例如 Pojav 的 PLPreferences 壳）★
+///
+/// 为什么不直接公开内部那个 `objectForKey:` / `setObject:forKey:`：
+/// 那两个不做类型检查，而 `saveStoreLocked` 的失败方式是
+/// `dataWithJSONObject:` 返回 nil → `if (data)` 直接跳过写盘 ——
+/// **只要有一个值进不了 JSON，整次保存都静默丢失**（不是只丢那一个键）。
+/// 用户看到的是「改了设置，重启又变回去」，日志里什么都没有。
+///
+/// 所以对外这层必须「先验后写」：不安全就返回 NO 并说明是哪一层，
+/// 绝不把不合法值放进 store 里，让它在写盘时才炸（那时已经晚了）。
+///
+/// 安全类型见 `A2SettingsValue`：NSString / NSNumber（非 NaN/Inf）/ NSNull /
+/// NSArray / NSDictionary（键为字符串），可嵌套。
+- (nullable id)objectValueForKey:(NSString *)key;
+
+/// 写入一个对象。`value == nil` 表示删除该键。
+/// 返回 NO 时 `error` 给出原因（`A2SettingsValueErrorDomain`），store 不被修改。
+///
+/// ★不叫 `setObjectValue:`★：以 `set` 开头的方法按 Cocoa 约定必须返回 void
+/// （`lint_structure.sh` 第 7 段会拦），而这里要返回「有没有写进去」。
+- (BOOL)updateObjectValue:(nullable id)value
+                   forKey:(NSString *)key
+                    error:(NSError *_Nullable *_Nullable)error;
 
 /// ★隔离矩阵：全局默认档位★（取值对应 A2IsolationPreset：0 完全共享 … 4 自定义）。
 /// 缺 key 时按旧的三档 key（A2SettingsKeyVersionIsolationMode / 更老的布尔）迁移：
