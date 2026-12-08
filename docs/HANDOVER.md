@@ -1305,6 +1305,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 **接手时的三个入口**：
 1. 想知道现在到哪一步：读本章的阶段表；
 2. 想接线 Pojav：先跑 `python3 scripts/check_wiring_readiness.py`，再读
-   `A2PojavBackend.h` 头部的接线清单与 `docs/PHASE2-CUTOVER.md`；
+   `A2PojavBackend.h` 头部的接线清单、`docs/PHASE3-POJAV-WIRING.md`（B-3 起的
+   可执行操作单：每步改什么、验证锚点、怎么回滚）与 `docs/PHASE2-CUTOVER.md`；
 3. 想确认「没回归」：`bash scripts/lint_structure.sh` +
    `python3 tests/Backend/run_backend_tests.py`（后者需 macOS）。

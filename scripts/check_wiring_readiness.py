@@ -225,6 +225,7 @@ def main():
     if not quiet:
         print("    [信息] 还差 %d 项 ⇒ 现在接线只会得到一次明确的 NotWired 失败"
               % (total - ready))
+        print("    [提示] 怎么一步步接：docs/PHASE3-POJAV-WIRING.md")
     return 1 if strict else 0
 
 

@@ -1,0 +1,176 @@
+# Pojav 后端接线操作单（B-3 起）
+
+> 这份文档回答一个问题：**设备回来之后，按什么顺序把 Pojav 后端真正接起来，每一步怎么判断"对"**。
+> 它不是设计文档（设计见 `docs/DECISIONS.md` ADR-026/027/028 与
+> `/workspace/Air2-双后端与统一输入系统-设计与实施计划.md`），是**操作单**。
+>
+> 当前状态：`python3 scripts/check_wiring_readiness.py` = **0 / 4**。
+> 也就是说下面每一步都还没做，这是预期，不是故障。
+
+---
+
+## 0. 先跑这两条
+
+```bash
+python3 scripts/check_wiring_readiness.py     # 现在到哪一步（读代码事实，不信文档）
+bash scripts/lint_structure.sh                # 基线没坏
+```
+
+判据只看代码：`ops.forceEntry` 是否还是 `NULL`、隔离区有没有 `JavaLauncher.m`、
+`air2-pojav-core.jar` 有没有被构建脚本引用、`A2PojavBackend` 是否还返回 `NotWired`。
+改完一步就跑一次，不要把四项一起做完再验 —— 那样出错时不知道是哪一步。
+
+---
+
+## 1. 为什么必须按这个顺序
+
+| 步骤 | 不按顺序做的后果 |
+|---|---|
+| S1 搬 B-3 文件集 → S2 定 `environ` 接法 | 先搬再定：30+ 处全局引用要边搬边改，改到第 20 处已经不知道基线长什么样 |
+| S2 → S3 壳转调 | 先做壳：`PLPreferences` 会为了"先跑起来"在隔离区私开 plist/JSON 路径（O5 禁止的第二套真相） |
+| S4 强制入口 → S5 门面接线 | 先接线：`A2JvmHost` 会以 `EntryUnsupported` 失败（这是**故意**的，见下） |
+| S6 jar 进包 → S5 | 先接线：classpath 里没有 `air2-pojav-core.jar`，启动到主类就 `NoClassDefFoundError` |
+
+---
+
+## 2. S1：搬 B-3 文件集（≈10,200 行，18 个文件）
+
+来源 `origin/fix/logging-pojav-renderer`，落到 `Air2/Player/Backends/Pojav/Contract/`：
+
+| 文件 | 行数 | 备注 |
+|---|---:|---|
+| `Context/utils.h` / `.m` | 653 / 2187 | 路径、环境、字符串工具（`getPrefObject` 在这里） |
+| `Context/environ.h` | 108 | 30+ 项全局变量声明，**只搬头**（定义散在 `utils.m`/`JavaLauncher.m`） |
+| `Context/jni.h` | 1142 | 上游自带的 JNI 头副本，**必须用它**（不要换成系统头，签名细节不同） |
+| `Context/JavaLauncher.h` / `.m` | 83 / 3508 | 启动算法：JLI 建 VM + 拼 argv |
+| `Context/PLProfiles.h` / `.m` | 52 / 257 | 账号/实例档案（接线时改成壳，见 S3） |
+| `Context/PLPreferences.h` / `.m` | 63 / 623 | 偏好（同上） |
+| `Context/LauncherPreferences.h` / `.m` | 82 / 564 | 偏好 UI 侧 |
+| `Context/AmeLaunchProgress.h` / `.m` | 83 / 146 | 启动进度（转调 `a2_progress_*`） |
+| `Support/ios_uikit_bridge.h` / `.m` | 46 / 345 | UIKit 桥 |
+| `Support/PLLogOutputView.h` / `.m` | 31 / 269 | 日志视图 |
+
+**验证**：`python3 scripts/check_pojav_quarantine.py` 的 `[headers]` / 语法段全过。
+这一步只需要"能编译"，不需要能启动 —— 编译不过就别往下走。
+
+> ★不要搬 `Controls/`（38 个文件）★：ADR-028 已裁决控件只留主线一套。
+> `Input/input_bridge_v3.m` 与 `GyroInput.m` 都 import `SurfaceViewController.h`，
+> 属于 S7（surface）那一批，不在 B-3。
+
+---
+
+## 3. S2：`environ` 的接法（ADR-027）
+
+`environ.h` 里 30+ 项全局变量**整张表留在隔离区**，只有 JVM 句柄由 `A2JvmHost` 注入：
+
+- 允许：`runtimeJavaVMPtr` / `runtimeJNIEnvPtr` 由 host 在启动成功后写入一次；
+- 禁止：Pojav 侧任何地方自己 `AttachCurrentThread` 再写这两个全局（会产生第二份
+  "当前 JVM 是谁"的真相，而 `JNIEnv` 是线程私有的，拿错线程是偶发崩溃）；
+- 判据：`grep -rn "AttachCurrentThread" Air2/Player/Backends/Pojav/` 只应命中
+  host 注入那一处。
+
+**验证锚点**：启动后日志里 `[ENVIRON] jvm=0x… env=0x… thread=<主线程 id>` 只有一行。
+
+---
+
+## 4. S3：两个壳转调（不写第二套真相）
+
+| 壳 | 转调到 | 现状 |
+|---|---|---|
+| `PLProfiles` | `PojavProfileProjection`（已落地，9 组 89 条断言） | 壳内只剩：读本仓设置 → 调投影 → 取 `launcherProfiles` / `resolved*` |
+| `PLPreferences` | `A2Settings.objectValueForKey:` / `updateObjectValue:forKey:error:`（已落地） | 壳内只剩转发；**不允许**自己开 plist/JSON 文件 |
+
+**判据**：`grep -rn "writeToFile\|NSUserDefaults" Air2/Player/Backends/Pojav/` 命中数不得增加。
+`PLPreferences` 一旦自己写盘，"改了设置下次又变回去"就会以另一种形式回来。
+
+---
+
+## 5. S4：强制入口（`ops.forceEntry`）
+
+现在 `A2JvmHostNative.install` 里 `ops.forceEntry = NULL`，于是任何
+`entryPolicy != Auto` 的请求都会被 host 明确拒绝（`A2JvmHostErrorEntryUnsupported`）。
+这是**故意的 fail closed**：宁可起不来，也不要静默从 JLI 退化成 JNI。
+
+要做的事：
+
+1. native 增加按次指定入口的函数（签名带 `A2JvmEntryPolicy`），不要依赖全局偏好键
+   `A2ForceJNIPath`（那是进程级、跨会话残留）；
+2. `A2JvmHostNative.install` 把 `ops.forceEntry` 指向它；
+3. 跑 `check_wiring_readiness.py`，R1 应变 ✓。
+
+**验证锚点**：日志里 `[JVM-HOST] entry=jli forced=1`；`grep "a2ForceJNI"` 不应出现
+在一次启动内被读两次。
+
+---
+
+## 6. S5：门面接线（`A2PojavBackend`）
+
+`launchWithRequest:onEvent:` 现在返回 `NO` + `DidFail(NotWired)`。接线后顺序必须是：
+
+1. `PojavRuntimeProjection` → 环境字典（`POJAV_HOME` / `POJAV_GAME_DIR` / `MG_DIR_PATH` …）；
+2. `PojavProfileProjection` → `launcher_profiles.json`（写盘**一次**，由协调方做）；
+3. `setenv` 一次（进程级、不可回滚，只在这里做）；
+4. `A2BackendRequestBuilder` 出 request → `A2JvmHost launchWithRequest:onEvent:`；
+5. 进度/失败经 `onEvent` 上报（`DidStart` / `DidFail`，不要两次上报同一个失败）。
+
+**判据（真机）**：1.13.2 与 1.16.5 各启动一次，日志里
+`[POJAV-PROJ] usable=1` + `[POJAV-PROFILE] lwjgl=333 java=8` + `[JVM-HOST] entry=jli` 三行齐全。
+
+---
+
+## 7. S6：jar 进包
+
+`air2-pojav-core.jar` 现在能独立编译（`make verify-pojav`，25 类）但**没进 bundle**。
+接进 `gen_xcodeproj.py` 的脚本阶段后，`check_wiring_readiness.py` 的 R3 变 ✓。
+
+**为什么这条不能提前做**：现在没有任何代码用这个 jar，提前进包只让 IPA 变大 5–10MB。
+
+---
+
+## 8. S7：surface 与输入（Phase 5）
+
+`SurfaceViewController` 是 Pojav 的 surface + 输入 + 控件渲染宿主（3826 行，最大单点）。
+接入时必须满足 ADR-028：**控件只用主线的 `A2GameControlsView`**，Pojav 的 `Controls/` 不搬。
+
+**判据**：首帧显示后，控件层出现的 view 类名必须是 `A2GameControlsView`（不是 `A2ControlLayout` 的 Pojav 版）。
+
+---
+
+## 9. 每一步都要能回滚
+
+| 步骤 | 回滚方式 |
+|---|---|
+| S1/S2 | 目录整体删除即可（隔离区不进主 target，`gen_xcodeproj.py` 已排除） |
+| S3 | 壳改回"直接读旧文件"→ **不允许**；正确做法是回滚到"未接线、返回 NotWired" |
+| S4 | `ops.forceEntry = NULL` 一行回退，门面随即回到 fail closed |
+| S5 | `A2PojavBackend.launchWithRequest:` 回到 `return NO`（一行） |
+| S6 | 从生成器删脚本阶段，重生成工程 |
+
+**共同前提**：自研链（`A2LaunchRunner` → `a2_launch_jvm_with_argv`）在以上任何一步都**不许改**。
+它的判据是 B1 的 45 条 argv 逐字一致 —— 见 `docs/BASELINE.md`。
+
+---
+
+## 10. 已知未知（不要在真机上第一次遇到才想）
+
+1. **Pojav 侧没有 accessToken。** 上游 `Air2/Player/` 里 `accessToken` 出现 **0 次**，
+   `--username` / `-Dauth_*` 也没有 —— 账号只经 `PLProfiles.selectedProfile` 传。
+   也就是说这个快照是**离线启动**形态。若真机要求正版验证，那是另一个话题，别在这条链上打补丁。
+2. **`javaVersion` 在上游是死代码**（`valueDefaults` 先命中 `"0"`），本仓的投影按意图实现
+   并记 warning。真机上若两个后端行为不一致，先看 `[POJAV-PROFILE] src(javaVersion)=`。
+3. **26.x 必须 LWJGL 341（SDL3）**，判定靠主版本号；`latest-release` 这类别名会落 333，
+   日志里会有 warning。走别名启动 26.x 会缺 SDL3 绑定。
+4. **`gameDir` 默认 `"."` 在 iOS 上是只读 app 目录**，存档静默写失败。
+   投影给 `caller` 层就不会走到这个默认；若日志出现 `default`，先去查实例目录。
+5. **`A2JvmHost` 只会建一次 VM**（`AlreadyCreated`）。Pojav 启动失败后**不能**原地重试，
+   必须走"请重启"路径 —— 这条已经在单测里钉住。
+
+---
+
+## 11. 完成判据（Gate 4）
+
+1. `check_wiring_readiness.py` = 4 / 4；
+2. 1.13.2 / 1.14.4 / 1.16.5 各进主菜单（截图 + 日志锚点）；
+3. 1.12.2（self，lwjglx）与 26.2（self，JNI）**回归不受影响**（B1 的 45 条 argv 仍逐字一致）；
+4. `docs/BASELINE.md` 的 B2 从"未录制"改为有 120s 心跳；
+5. `docs/DECISIONS.md` 增 ADR：Pojav 后端**已接线**（替换"门面未接线"的现状说明）。
