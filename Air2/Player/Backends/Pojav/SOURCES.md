@@ -57,8 +57,8 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 
 | 缺失头 | 引用次数 | 上游位置 | 行数 | 归属判断 |
 |---|---:|---|---:|---|
-| `ios_uikit_bridge.h` | 3 | `Player/Support/` | 46 | 必搬（Surface 的 UIKit 桥） |
-| `PLLogOutputView.h` | 3 | `Player/Support/` | 31 | 必搬（日志视图） |
+| `ios_uikit_bridge.h` | 3 | `Player/Support/` | 46 | ✅ **已搬头**（2026-12-08，B-3b 前置；`.m` 属 B-3c）。Surface 的 UIKit 桥 |
+| `PLLogOutputView.h` | 3 | `Player/Support/` | 31 | ✅ **已搬头**（同上；`.m` 属 B-3c）。日志视图 |
 | `A2JREManager.h` | 2 | `Core/Java/` | 105 | ⚠️ 本仓已有 `A2JavaRuntimeCatalog` —— **不搬，改接自研**（`A2-ADAPT[datasource]`） |
 | `A2MemorySettings.h` | 1 | `Core/Version/` | 68 | ⚠️ 本仓已有 `A2LaunchMemory` —— **不搬，改接自研** |
 | `A2GameLaunchCoordinator.h` | 1 | `Core/Version/` | 165 | ⚠️ 本仓已有 `A2LaunchSession` —— **不搬，改接自研** |
@@ -74,7 +74,7 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `A2GameMenuOverlay.h` | 1 | `Player/GameUI/` | 173 | 必搬（游戏内菜单） |
 | `A2ResolutionManager.h` | 1 | `Player/GameUI/` | 99 | 必搬 |
 | `LanPortDetector.h` | 1 | `Player/Support/` | 53 | 必搬（联机） |
-| `ZinkConfig.h` | 1 | `Player/Renderer/` | 86 | 待定（Phase 5 渲染器选择时再判） |
+| `ZinkConfig.h` | 1 | `Player/Renderer/` | 86 | ✅ **已搬（原样，含 `.m` 652 行）**（ADR-030）：它没有自有存储，输入全走 `getPrefObject`，输出只有 `setenv` ⇒ 不产生第二套真相 |
 | `mach_excServer.h` | 1 | `Libraries/external/mach/` | 335 | 必搬（`main_hook` 的 mach 异常端口） |
 | `fishhook.h` | 1 | ★上游也没有★ | — | 第三方库，需单独引入（`main_hook` 的 `main` 钩子依赖） |
 
@@ -109,7 +109,7 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 |---|---|---|---|
 | `PLProfiles` | 🟡 **只搬头**（ADR-029） | 接口保留；实现改成 `PojavProfileProjection` 的壳。**不搬 `.m`**（它要 `A2JREManager`，而投影不需要认识 JRE 目录） | `datasource` |
 | `PLPreferences` / `LauncherPreferences` | 🟡 **只搬头**（ADR-029） | 接口保留；实现改成 `A2Settings.objectValueForKey:` / `updateObjectValue:forKey:error:` 的壳。不搬 `.m`（省 1187 行，且避免为 `A2JREManager` 造只服务过渡的适配器） | `datasource` |
-| `A2MemorySettings` | ✅ 搬 | 内部转调 `A2LaunchMemory` | `datasource` |
+| `A2MemorySettings` | ❌ **不搬**（ADR-030） | ★名字陷阱★：本仓同名类是 `UI/Screens/Settings` 的**设置页构建器**（`+buildWithHost:`），与上游的内存档位模型同名不同物。改为隔离区新增 `PojavMemoryProjection`（纯函数）承接，**禁止** `#import "A2SettingsSections.h"` | `datasource` |
 | `AmeLaunchProgress` | ✅ 搬 | 内部转调 C 层 `a2_progress_*`（本仓的等价设施） | `wiring` |
 | `A2GameLaunchCoordinator` | ✅ 搬 | 内部转调 `A2LaunchSession` | `wiring` |
 | `A2ControlLayout` / `A2ResolutionManager` / `A2GameMenuOverlay` | ✅ 搬 | Pojav 自己的 UI 层，无重合，直接搬 | — |
@@ -221,13 +221,19 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `Context/LauncherPreferences.h` | 82 | B-3a | ✅ 已搬（**只要头**）。`.m` 依赖 `A2JREManager` / `UIKit+hook` → B-3b |
 | `Context/PLPreferences.h` | 63 | B-3a | ✅ 已搬（**只要头**）。`.m` 同 B-3b；★头里的 `- (id)setObject:forKey:` 是返回值非 void 的 setter，`lint_objc` 已对隔离区做窄豁免（只这一条）★ |
 | `Context/PLProfiles.h` | 52 | B-3a | ✅ 已搬（**只要头**）。`.m` 要 `A2JREManager` → B-3b 或改写成 `PojavProfileProjection` 的壳（见 §4.2） |
+| `Support/ios_uikit_bridge.h` | 46 | B-3b | ✅ 已搬（**只要头**，2026-12-08）。`JavaLauncher.m` 的最后一个纯声明缺口；`.m` 要 `App/` → B-3c |
+| `Support/PLLogOutputView.h` | 31 | B-3b | ✅ 已搬（**只要头**）。同上 |
+| `Renderer/ZinkConfig.h/.m` | 86 / 652 | B-3b | ✅ 已搬（**原样，零改动**，ADR-030）。闭包 = `LauncherPreferences.h` + `PLProfiles.h` + `utils.h`（都在 `Contract/`）+ `UIKit`/`utsname` ⇒ 语法门可独立验证；**随包不启用**（只有渲染器选 zink 才调用） |
 | ~~`Context/jni.h`~~ | ~~1142~~ | — | ❌ **不搬**：与仓内 `Natives/jni.h` **逐字相同**（已 diff 验证，1142 行零差异）。两份同名头并存 = 「今天能编、改天换个编译顺序就炸」；`check_pojav_quarantine.py` 的 include 已含 `Natives` |
 | 其余约 82 个 | — | B-3b / B-3c | ⏳ 见 `docs/PHASE3-POJAV-WIRING.md` 的三批拆法 |
 | ~~`Controls/` 38 个~~ | ~~约 8000~~ | — | ❌ **不搬**（ADR-028） |
 
-**为什么停在 9 个文件**：B-1 里剩下的 `ios_uikit_bridge` / `PLLogOutputView` / `TrackedTextField` /
+**为什么一度停在 9 个文件**：B-1 里的 `ios_uikit_bridge` / `PLLogOutputView` / `TrackedTextField` /
 `A2LaunchSplashView` 都只是**头**（syntax 门只查 .m，只搬头等于没有验证）；而它们的 .m
 全部依赖 `SurfaceViewController` + `utils` + `LauncherPreferences`，正是下一段要解的链。
+
+**2026-12-08 更新**：前两个头已随 B-3b 搬入（它们是 `JavaLauncher.m` 的最后两个纯声明缺口，
+不搬就编不过）；`TrackedTextField` / `A2LaunchSplashView` 仍不动，因为它们只被 `SurfaceViewController` 用，属 B-3c。
 
 **B-2 原来卡的那个「结构性障碍」已经被 ADR-028 消解**（2026-12-05 实测 + 裁决）：
 
