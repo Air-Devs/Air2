@@ -37,6 +37,8 @@ POJAV_DIR   = os.path.join(ROOT, "Air2", "Player", "Backends", "Pojav")
 GEN_PROJ    = os.path.join(ROOT, "scripts", "gen_xcodeproj.py")
 BUILD_YML   = os.path.join(ROOT, ".github", "workflows", "build.yml")
 LAUNCH_RUN  = os.path.join(ROOT, "Air2", "Bridge", "A2LaunchRunner.m")
+LAUNCH_H    = os.path.join(ROOT, "Natives", "Context", "a2_launch.h")
+LAUNCH_M    = os.path.join(ROOT, "Natives", "Context", "a2_launch.m")
 
 
 def read(path):
@@ -99,17 +101,44 @@ def strip_comments(src):
     return "".join(out)
 
 
+ENTRY_FN = "a2_launch_jvm_with_argv_entry"
+
+
 def check_force_entry(text=None):
-    """R1：ops.forceEntry 必须是具体函数，不能是 NULL。"""
-    code = strip_comments(read(HOST_NATIVE) if text is None else text)
+    """R1：ops.forceEntry 必须是**真能兑现**的函数。
+
+    三层判据（缺一不可）：
+      ① 赋值不是 `NULL`；
+      ② 被赋的函数在本文件里有定义（`static int <name>(`）—— 防「先写个名字占位」；
+      ③ native 真的提供按次入口：`a2_launch.h` 有声明、`a2_launch.m` 有定义，
+         且本文件确实调用了它 —— 防「桥接了但接错函数」。
+
+    为什么只查「不是 NULL」不够：那份检查在函数体还是空壳时也会报 ✓，而空壳的
+    表现恰好是「要求 JLI、实际什么也没做，返回 0 当成功」—— 比没接线更危险。
+    ③ 只在读真实文件时执行（`text` 非空 = 自测片段，没有仓上下文）。
+    """
+    real = text is None
+    code = strip_comments(read(HOST_NATIVE) if real else text)
     # ★先判 NULL 再判标识符★：第一版顺序反了，`ops.forceEntry = NULL` 里的 NULL
     #   被当成"函数名"匹配上，于是"未就绪"被报成了 ✓ —— 这种假绿比不检查更糟。
     if re.search(r"ops\.forceEntry\s*=\s*NULL\b", code):
         return False, "ops.forceEntry = NULL（native 还没有按次指定入口的函数）"
     m = re.search(r"ops\.forceEntry\s*=\s*([A-Za-z_][A-Za-z0-9_]*)", code)
-    if m:
-        return True, "ops.forceEntry = %s" % m.group(1)
-    return False, "A2JvmHostNative.install 里没有给 forceEntry 赋值"
+    if not m:
+        return False, "A2JvmHostNative.install 里没有给 forceEntry 赋值"
+    name = m.group(1)
+    if not re.search(r"^static\s+int\s+%s\s*\(" % re.escape(name), code, re.M):
+        return False, "ops.forceEntry = %s，但本文件没有它的定义（空壳不算就绪）" % name
+    if real:
+        header = strip_comments(read(LAUNCH_H))
+        impl = strip_comments(read(LAUNCH_M))
+        if not re.search(r"\b%s\s*\(" % ENTRY_FN, header):
+            return False, "a2_launch.h 里没有 %s 的声明" % ENTRY_FN
+        if not re.search(r"^int\s+%s\s*\(" % ENTRY_FN, impl, re.M):
+            return False, "a2_launch.m 里没有 %s 的实现" % ENTRY_FN
+        if not re.search(r"\b%s\s*\(" % ENTRY_FN, code):
+            return False, "%s 没有调用 %s（桥接了但没接到按次入口）" % (name, ENTRY_FN)
+    return True, "ops.forceEntry = %s → %s" % (name, ENTRY_FN)
 
 
 def check_launcher_moved():
@@ -173,9 +202,14 @@ def self_test():
     cases.append(("R1 未就绪（NULL）", check_force_entry("void f(){ ops.forceEntry = NULL; }")[0] is False))
     cases.append(("R1 未就绪（没赋值）", check_force_entry("void f(){ ops.launch = g; }")[0] is False))
     cases.append(("R1 就绪（具体函数）",
-                  check_force_entry("void f(){ ops.forceEntry = a2_host_force_entry_bridge; }")[0] is True))
+                  check_force_entry("static int g(int a, const char *const b[], const void *c, int d){return 0;}\n"
+                                    "void f(){ ops.forceEntry = g; }")[0] is True))
     cases.append(("R1 注释里的 NULL 不算数",
-                  check_force_entry("void f(){ /* ops.forceEntry = NULL; */ ops.forceEntry = g; }")[0] is True))
+                  check_force_entry("static int g(int a, const char *const b[], const void *c, int d){return 0;}\n"
+                                    "void f(){ /* ops.forceEntry = NULL; */ ops.forceEntry = g; }")[0] is True))
+    # ★空壳阴性对照★：赋了名字但本文件没有定义 ⇒ 不许报就绪
+    cases.append(("R1 未就绪（赋了名字但没有定义）",
+                  check_force_entry("void f(){ ops.forceEntry = not_defined_anywhere; }")[0] is False))
 
     cases.append(("R3 未就绪（两个脚本都没引用）", check_jar_in_bundle("nope")[0] is False))
     cases.append(("R3 就绪（引用了 jar）",

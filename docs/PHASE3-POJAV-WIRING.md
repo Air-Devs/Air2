@@ -116,23 +116,50 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ---
 
-## 5. S4：强制入口（`ops.forceEntry`）
+## 5. S4：强制入口（`ops.forceEntry`）—— ✅ 已完成（2026-12-08）
 
-现在 `A2JvmHostNative.install` 里 `ops.forceEntry = NULL`，于是任何
-`entryPolicy != Auto` 的请求都会被 host 明确拒绝（`A2JvmHostErrorEntryUnsupported`）。
-这是**故意的 fail closed**：宁可起不来，也不要静默从 JLI 退化成 JNI。
+> 结论先写：R1 已 ✓（`check_wiring_readiness.py` = **2 / 4**）。
+> `A2JvmHostNative.install` 里现在是 `ops.forceEntry = a2_host_force_entry_bridge;`，
+> 它转调 `a2_launch_jvm_with_argv_entry(...)`（native 新增的按次入口）。
 
-要做的事：
+原先 `ops.forceEntry = NULL` 时，任何 `entryPolicy != Auto` 的请求都会被 host 明确拒绝
+（`A2JvmHostErrorEntryUnsupported`）—— 那是**故意的 fail closed**：宁可起不来，也不要
+静默从 JLI 退化成 JNI。
 
-1. native 增加按次指定入口的函数（签名带 `A2JvmEntryPolicy`），不要依赖全局偏好键
-   `A2ForceJNIPath`（那是进程级、跨会话残留）；
-2. `A2JvmHostNative.install` 把 `ops.forceEntry` 指向它；
-3. 跑 `check_wiring_readiness.py`，R1 应变 ✓。
+### 5.0 落地后的真值表（★读这张表，不要读代码猜★）
 
-**验证锚点**：日志里 `[JVM-HOST] entry=jli forced=1`；`grep "a2ForceJNI"` 不应出现
-在一次启动内被读两次。
+| `entryPolicy` | 偏好键 `A2ForceJNIPath` | JRE | 实际入口 | 依据 |
+|---|---|---|---|---|
+| `Auto`(0) | 未置 | java-8 | **JLI** | `!java8` = NO |
+| `Auto`(0) | 未置 | 17/21/25 | **JNI** | `!java8` = YES |
+| `Auto`(0) | `=YES` / `=NO` | 任意 | 从偏好键 | 诊断覆盖 |
+| `JLI`(1) | **被忽略** | 任意 | **JLI**；JLI 不可用 ⇒ **失败 `-15`** | 按次覆盖 + 不回退 |
+| `JNI`(2) | **被忽略** | 任意 | **JNI** | 按次覆盖 |
+| 其它整数 | — | — | **失败 `-16`**，不建 VM | 不兜成 Auto |
 
-### 5.1 实施方案（2026-12-08 定，动手前先读这段）
+三条「不许」——每一条都对应一个**不报错**的失败模式：
+
+1. **不许把未知策略兜成 Auto**（`-16`）：参数传错却照跑，崩在很久之后；
+2. **不许在要求 JLI 时回退 JNI**（`-15`）：Pojav 要的是 JLI 的建 VM 语义，
+   换 JNI 照样能建、能跑一阵，然后崩在很远的地方；
+3. **不许让偏好键参与强制路径**：否则「上一次 Pojav 启动设的全局偏好」会决定
+   「这一次 self 的入口」—— 进程级残留，正是按次入口要消灭的东西。
+
+**验证锚点**：日志里 `[RT-ENTRY] 按次指定入口=jli ⇒ 覆盖偏好键 A2ForceJNIPath（java8=0）`；
+`Auto` 路径仍打原来的 `[RT-P1] 入口=JLI（java8=…）`，一个字没变。
+
+**结构性保证（脚本，不是注释）**：
+
+- `A2JvmHostNative.m` 里三条 `_Static_assert` 钉住 `A2JvmEntryPolicy{0,1,2}` ↔
+  `A2LaunchEntry{0,1,2}` 逐值对齐（桥接层只做 `(int)` 透传，**不做映射表**：映射表能
+  "修好"单边调值，让错配永远不暴露）；
+- `verify_backend_boundary.py` 的 R3 从「单个函数名」改成「**入口族**」
+  （`…_entry` 也必须被看见，否则 `\b` 被下划线断不开 ⇒ 多一条建 VM 的路却报绿），
+  并新增 `check_r3_entry_family`：`a2_launch.m` 的 `static …_impl` 必须**恰好 1 份**、
+  公开入口**恰好 2 个**、`.h` 声明与 `.m` 定义一致。已做 4 条阴性对照（多一份 impl /
+  多一个公开入口 / 头多一个声明 / 真实文件），全部按预期翻转。
+
+### 5.1 实施方案（2026-12-08 定 → 同日按此落地；保留作为判读依据）
 
 `a2_launch.m` 的入口分流现在是**全局偏好 + Java 版本**两件事决定的（`A2ForceJNIPath` × `java8`），
 所以「按次指定」不能靠再读一个偏好键 —— 那会变成进程级残留（上一次的 Pojav 启动影响下一次 self 启动）。

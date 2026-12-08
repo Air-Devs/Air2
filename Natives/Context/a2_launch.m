@@ -327,9 +327,31 @@ static BOOL a2_launch_java_home_is_java8(NSString *javaHome) {
 // ============================================================================
 // 启动编排
 // ============================================================================
-int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput input) {
+/// ★[RT-ENTRY] 真正的实现★：多一个 `entryPolicy`（`A2LaunchEntry`）。
+/// 改名前它就叫 `a2_launch_jvm_with_argv`，是唯一的实现；现在拆成
+/// 「实现带策略」+「两个一行包装」：
+///   · `a2_launch_jvm_with_argv(...)`       → 传 `A2LaunchEntryAuto`（self 链，调用点零改动）
+///   · `a2_launch_jvm_with_argv_entry(...)` → 透传按次策略（只给 `A2JvmHostNative.forceEntry`）
+/// 这样「Auto 时行为不变」是**机械保证**（同一条代码路径、同一个参数），
+/// 而不是"改完人工比对 45 条 argv 看起来一样"。
+static int a2_launch_jvm_with_argv_impl(int argc, const char *const argv[],
+                                        A2LaunchInput input, int entryPolicy) {
     const BOOL verbose = a2_launch_verbose_enabled();   // ★ [RT-P1I] 细节日志开关（边界读一次）
     a2_progress_enter(A2StageArgsReady);   // 阶段5：参数/资源就绪
+
+    // ★[RT-ENTRY] 策略合法性**最先判**，且不许兜成 Auto★：
+    //   ① 先判：比摄取参数还早。策略非法是调用方的错，不该被后面的 -1/-8
+    //      （jarMode / 摄取失败）掩盖成"参数问题"。
+    //   ② 不许兜：把不认识的整数值当 Auto，等于「参数传错却照跑」，
+    //      而症状是入口不对、崩在很久之后。这里明确拒绝（-16）。
+    if (entryPolicy != A2LaunchEntryAuto &&
+        entryPolicy != A2LaunchEntryJLI &&
+        entryPolicy != A2LaunchEntryJNI) {
+        a2_progress_fail(A2StageArgsReady, @"入口策略值未知");
+        a2_log_fatal(@"[RT-ENTRY] 入口策略值=%d 不认识（只接受 0=auto / 1=jli / 2=jni）⇒ 拒绝启动",
+                     entryPolicy);
+        return -16;
+    }
 
     // ---- 边界读开关（显式下传；下层不读环境）----
     const char *cpFormEnv = getenv("RT_CP_FORM");
@@ -502,7 +524,16 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
         BOOL a2ForceJNI = (a2ForceJNIVal == nil)
             ? !java8
             : [NSUserDefaults.standardUserDefaults boolForKey:@"A2ForceJNIPath"];
-        if (a2ForceJNI) {
+        // ★按次策略覆盖偏好键★：显式要求 JLI/JNI 时，`A2ForceJNIPath` 不再参与决定。
+        //   不覆盖的后果是「上一次 Pojav 启动设的全局偏好，决定这一次 self 的入口」
+        //   —— 进程级残留，正是按次入口要消灭的东西。
+        BOOL a2EntryForced = (entryPolicy != A2LaunchEntryAuto);
+        if (entryPolicy == A2LaunchEntryJLI) a2ForceJNI = NO;
+        if (entryPolicy == A2LaunchEntryJNI) a2ForceJNI = YES;
+        if (a2EntryForced) {
+            a2_log_f(@"[RT-ENTRY] 按次指定入口=%s ⇒ 覆盖偏好键 A2ForceJNIPath（java8=%d）",
+                     a2ForceJNI ? "jni" : "jli", java8 ? 1 : 0);
+        } else if (a2ForceJNI) {
             a2_log_f(@"[RT-P1] ★A2ForceJNIPath=YES ⇒ 跳过 JLI，强制走 JNI_CreateJavaVM★（java8=%d）",
                      java8 ? 1 : 0);
         } else {
@@ -539,6 +570,19 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
                 a2_progress_fail(A2StageJVMStarting, [NSString stringWithFormat:@"JLI 入参非法 rc=%d", lrc]);
                 a2_log_fatal(@"[RT-P1] JLI 入口入参非法 rc=%d（javaHome/主类/argv 为空）⇒ 不启动，也不回退", lrc);
                 return -14;
+            }
+            // ★按次要求 JLI 时不许回退★（这是「静默换启动器」的第二个入口）：
+            //   host 侧已挡住「函数表没有 forceEntry」，但 native 内部还有这条老的安全网。
+            //   对 Pojav 来说回退**不是安全网，是错路** —— 它要的就是 JLI 的建 VM 语义，
+            //   换成 JNI_CreateJavaVM 照样能建、照样能跑一阵，然后崩在很远的地方。
+            //   所以要求 JLI 而 JLI 不可用时：明确失败（-15），日志留 rc 供判读。
+            //   注：此刻 `gA2JvmCreated` 已置 1（JLI 调用前置位的既有语义「尝试过」），
+            //   本次不建 VM 但 App 层仍应按「需重启」处理 —— 与既有行为一致，不改。
+            if (entryPolicy == A2LaunchEntryJLI) {
+                a2_progress_fail(A2StageJVMStarting,
+                                 [NSString stringWithFormat:@"要求 JLI 但不可用 rc=%d", lrc]);
+                a2_log_fatal(@"[RT-ENTRY] 按次指定 JLI，但 JLI 不可用 rc=%d（libjli 打不开或缺 JLI_Launch）⇒ 不回退，明确失败", lrc);
+                return -15;
             }
             // JLI 不可用 ⇒ 保留的 JNI_CreateJavaVM 路径（异常安全网；默认已不是主路）
             a2_log_f(@"[RT-P1] JLI 入口不可用 rc=%d（libjli 打不开或缺 JLI_Launch）⇒ 回退 JNI_CreateJavaVM 路径", lrc);
@@ -692,4 +736,20 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
     }
     a2_progress_enter(A2StageCompleted);
     return 0;
+}
+
+// ============================================================================
+// ★[RT-ENTRY] 两个公开入口 = 一层薄包装★
+// ----------------------------------------------------------------------------
+// 存在的意义是「行为不变」可机械验证：self 链走的 `a2_launch_jvm_with_argv`
+// 就是下面这行 `…_impl(..., A2LaunchEntryAuto)` —— 与改造前是**同一条代码路径**，
+// 只是多传了一个常量。改这条包装（比如顺手加个 `if`）等于改 self 链行为，禁止。
+// ============================================================================
+int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput input) {
+    return a2_launch_jvm_with_argv_impl(argc, argv, input, A2LaunchEntryAuto);
+}
+
+int a2_launch_jvm_with_argv_entry(int argc, const char *const argv[],
+                                  A2LaunchInput input, int entryPolicy) {
+    return a2_launch_jvm_with_argv_impl(argc, argv, input, entryPolicy);
 }

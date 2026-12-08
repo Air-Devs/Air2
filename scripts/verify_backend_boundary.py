@@ -65,6 +65,18 @@ POJAV_SYMBOL_FILE_EXEMPT = {
 JVM_ENTRY = "a2_launch_jvm_with_argv"
 JVM_ENTRY_ALLOWED_DIR = os.path.join("Air2", "Player", "Jvm")
 
+# ★入口族，不是单个名字★：`a2_launch_jvm_with_argv_entry` 是「按次指定入口」那条
+# （R1 用，见 a2_launch.h 的 A2LaunchEntry）。只匹配 `a2_launch_jvm_with_argv` 会
+# **看不见它** —— 因为后面紧接的是 `_entry(` 而不是 `(`，`\b` 也断不开下划线。
+# 漏检的后果正是 O1 被绕开：多出一条能建 VM 的路，边界脚本却报绿。
+JVM_ENTRY_RE = re.compile(r"\ba2_launch_jvm_with_argv(?:_entry)?\s*\(")
+JVM_ENTRY_DECL_RE = re.compile(
+    r"^\s*(?:extern\s+)?(?:int|void|BOOL)\s+a2_launch_jvm_with_argv(?:_entry)?\s*\(")
+
+# 入口族的结构性补充校验（见 check_r3_entry_family）：两份文件的路径。
+LAUNCH_IMPL   = os.path.join("Natives", "Context", "a2_launch.m")
+LAUNCH_HEADER = os.path.join("Natives", "Context", "a2_launch.h")
+
 # ★允许装配、不允许策略★：A2JvmHostNative 只把三个真实函数填进函数表，
 # 里面没有一处「什么时候建 VM」的判断（那些判断全在 A2JvmHost）。它必须在 Bridge，
 # 因为 ADR-002 只允许 Bridge 贴 Natives；放 Player 就多出一条隐式直达通道。
@@ -249,7 +261,7 @@ def check_r3(sources):
     对它套这条规则没有意义。声明/定义行用「行首是返回类型」判掉。
     """
     issues = []
-    decl_re = re.compile(r"^\s*(?:extern\s+)?(?:int|void|BOOL)\s+%s\s*\(" % re.escape(JVM_ENTRY))
+    decl_re = JVM_ENTRY_DECL_RE
     for rel in sources:
         if not rel.startswith("Air2" + os.sep):
             continue
@@ -258,7 +270,7 @@ def check_r3(sources):
         if rel in JVM_ENTRY_ALLOWED_FILES:
             continue
         code = strip_comments(read(rel))
-        for m in re.finditer(r"\b%s\s*\(" % re.escape(JVM_ENTRY), code):
+        for m in JVM_ENTRY_RE.finditer(code):
             if rel in JVM_ENTRY_BASELINE:
                 continue
             line_start = code.rfind("\n", 0, m.start()) + 1
@@ -267,6 +279,40 @@ def check_r3(sources):
                 continue
             issues.append("%s:%d 调用了 %s（JVM 唯一入口只许在 %s；既存调用点请登记到 BASELINE 豁免表）"
                           % (rel, line_of(code, m.start()), JVM_ENTRY, JVM_ENTRY_ALLOWED_DIR))
+    return issues
+
+
+def check_r3_entry_family():
+    """R3 的结构性补充：**建 VM 的实现只能有一份**，公开入口只能有两个。
+
+    为什么必须单独查：`a2_launch_jvm_with_argv_entry` 是为了让「这一次启动走
+    JLI/JNI」成为参数而不是全局偏好（O5：不出现第二套状态）。它和原入口在
+    `a2_launch.m` 里都只是一行转调 `a2_launch_jvm_with_argv_impl` ——
+    「入口唯一」于是变成「**impl 唯一**」。
+
+    这条契约只靠注释守不住：复制一份 impl 再「顺手改一点」，编译照过、边界照绿，
+    但进程里就真的多出第二条建 VM 的路，而 O1（JVM 只建一次、入口唯一）的全部
+    结论都建立在「只有一条路」上。这里用文件事实把它钉住。
+    """
+    issues = []
+    impl = strip_comments(read(LAUNCH_IMPL))
+    header = strip_comments(read(LAUNCH_HEADER))
+
+    static_defs = re.findall(r"^static\s+int\s+(a2_launch_jvm_with_argv\w*)\s*\(", impl, re.M)
+    if len(static_defs) != 1:
+        issues.append("%s 里建 VM 的实现（static int …）应恰好 1 份，实际 %d 份：%s"
+                      % (LAUNCH_IMPL, len(static_defs), ", ".join(static_defs) or "无"))
+
+    public_defs = re.findall(r"^int\s+(a2_launch_jvm_with_argv\w*)\s*\(", impl, re.M)
+    if len(public_defs) != 2:
+        issues.append("%s 的公开入口应恰好 2 个（a2_launch_jvm_with_argv / …_entry），实际 %d 个：%s"
+                      % (LAUNCH_IMPL, len(public_defs), ", ".join(public_defs) or "无"))
+
+    decls = re.findall(r"^int\s+(a2_launch_jvm_with_argv\w*)\s*\(", header, re.M)
+    if sorted(decls) != sorted(public_defs):
+        issues.append("入口声明与实现不一致：%s 声明 [%s]，%s 定义 [%s]"
+                      % (LAUNCH_HEADER, ", ".join(decls) or "无",
+                         LAUNCH_IMPL, ", ".join(public_defs) or "无"))
     return issues
 
 
@@ -340,6 +386,7 @@ def main():
     issues += check_r1(sources)
     issues += check_r2(sources)
     issues += check_r3(sources)
+    issues += check_r3_entry_family()
     issues += check_r4(sources)
     adapt_issues, adapt_total = check_r5(sources)
     issues += adapt_issues

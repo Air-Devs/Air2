@@ -86,11 +86,40 @@ int a2_fallback_gate(const char *reason, const char *loc, const char *details);
 ///   -9  = ★[VS-GAP][G6] classpath 与 R3 摄取不一致（版本/路径漂移）⇒ **阻断启动**（不得回退）
 ///   -13 = ★[JLI-LAUNCH] JLI_Launch 已返回但 rc≠0（主类/启动器异常退出）
 ///   -14 = ★[JLI-LAUNCH] JLI 入口入参非法（javaHome/主类/argv 为空）⇒ 不启动、也不回退
-///   （★返回码分配★：-10/-11/-12 已被渲染器 / JRE 档位 / GL 桥的阻断码占用，本单取 -13/-14）
+///   -15 = ★[RT-ENTRY] 按次**要求 JLI**，但 JLI 不可用（libjli 打不开 / 缺 JLI_Launch）
+///         ⇒ **拒绝回退**到 JNI_CreateJavaVM（要求 JLI 的调用方不能接受静默换路）
+///   -16 = ★[RT-ENTRY] 传入的入口策略值不认识 ⇒ 不猜、不按 Auto 处理，直接拒绝启动
+///   （★返回码分配★：-10/-11/-12 已被渲染器 / JRE 档位 / GL 桥的阻断码占用，
+///     -13/-14 归 JLI 入口，-15/-16 归按次入口策略）
 ///   -5..-7 = 主类 main dispatch 失败（FindClass/GetStaticMethodID/执行抛异常；仅回退路径）
 /// ★ argc 为「条目计数」（含 argv[0]）；argv[0] 应是 "<javaHome>/bin/java"（R3 会丢弃）。
 /// ★ 主类之后出现的 `-jar` 不是 JLI 选项（是传给主类的程序参数）⇒ 归 R3 程序参数，不再是 jarMode。
 int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput input);
+
+// ----------------------------------------------------------------------------
+// ★[RT-ENTRY] 按次 JVM 入口策略★（只给 `A2JvmHostNative.forceEntry` 用）
+// ----------------------------------------------------------------------------
+/// 为什么需要它：入口分流原先是**进程级**决定（偏好键 `A2ForceJNIPath` × JRE 是否 java-8），
+/// 于是「这一次启动必须走 JLI」只能靠改全局偏好 —— 那会变成进程级残留：
+/// Pojav 启动设了 JLI，下一次 self 启动就被上一轮影响。按次传入把它变成**参数**，不落任何状态。
+///
+/// ★取值与 `A2JvmEntryPolicy`（`Air2/Core/Backend/A2BackendRequest.h`）逐值对齐★：
+///   Auto=0 / JLI=1 / JNI=2。两处必须同值 —— 桥接层只做 `(int)` 透传，不做映射表；
+///   一旦有人单边调值，这里会以 -16 明确失败而不是"差一个枚举还照跑"。
+typedef NS_ENUM(int, A2LaunchEntry) {
+    /// 原逻辑：偏好键 `A2ForceJNIPath` 显式指定则从它，否则 java-8 ⇒ JLI、现代 ⇒ JNI。
+    A2LaunchEntryAuto = 0,
+    /// 必须 `JLI_Launch`。JLI 不可用时返回 `-15`，**不回退**。
+    A2LaunchEntryJLI  = 1,
+    /// 必须 `JNI_CreateJavaVM`。诊断/排障用。
+    A2LaunchEntryJNI  = 2,
+};
+
+/// 带「按次入口策略」的启动编排。★`entryPolicy == A2LaunchEntryAuto` 时与
+/// `a2_launch_jvm_with_argv` 逐字节等价★（后者就是本函数传 Auto 的一行包装）——
+/// 这是 self 链「行为不变」的机械保证，不靠人工比对。
+int a2_launch_jvm_with_argv_entry(int argc, const char *const argv[],
+                                 A2LaunchInput input, int entryPolicy);
 
 /// 本次进程是否已经创建过 JVM（或已经尝试由 JLI 建 VM）。
 /// ★进程内 JVM 只能建一次★：游戏退出后 JVM 仍在，第二次启动必须先重启 App。
