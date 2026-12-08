@@ -274,9 +274,11 @@ static void TestPojavFacade(void) {
     [proto requestStop];
     ok(YES, @"requestStop 幂等（未启动时连调两次不崩）");
 
-    // (6) 诊断行必须能区分「没点启动」与「点了但没接线」
+    // (6) 诊断行必须能区分「没点启动」「点了但开关没开」「开了但启动失败」
+    //     wired 表示代码是否接上，armed 表示开关是否打开 —— 两者不是一回事。
     NSString *line = [be statusLine];
-    ok([line containsString:@"wired=NO"], @"statusLine 标明 wired=NO");
+    ok([line containsString:@"wired=YES"], @"statusLine 标明 wired=YES（已接线）");
+    ok([line containsString:@"armed=0"], @"statusLine 里 armed=0（默认关，未注入 provider）");
     ok([line containsString:@"entry=jli"], @"statusLine 带入口策略（jli）");
 }
 
