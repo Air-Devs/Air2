@@ -1291,4 +1291,19 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 4. 每次提交前本地必跑：`scripts/lint_structure.sh`、`check_imports.py`、`verify_backend_boundary.py`、
    `check_pojav_quarantine.py`、`verify_pbxproj.py`、`make -C JavaApp verify(-pojav)`。
 
+**本轮（2026-12-08）落地清单**（都在 `feat/dual-backend`，每个提交单独 CI 绿）：
 
+| 提交 | 内容 | 关键点 |
+|---|---|---|
+| `006cd34` | 版本矩阵与 self 能力修正 | 自研实际支持 1.0~1.12.2（lwjglx 兼容层）；1.13~1.16.5 仍只给 pojav |
+| `f0ca6f1` | 入口策略显式化（`A2JvmEntryPolicy`） | capabilities→decision→request→host 全链带 `entry`；host 无 `forceEntry` 时**明确失败**，不静默走 JNI |
+| `b94ed2b` | `A2PojavBackend` 门面（Phase 3.5） | 协议的第二个真实实现；启动路径 `NO + NotWired`，不碰 native |
+| `20c26c7` | `scripts/check_wiring_readiness.py` | 把「还差什么」变成代码事实（当前 0/4），lint 第 12 段信息性执行、自测阻塞 |
+| `3913a91` | 端到端数据流测试 | facts→policy→decision→request→门面，锁住「中间漏抄字段」这类静默错 |
+
+**接手时的三个入口**：
+1. 想知道现在到哪一步：读本章的阶段表；
+2. 想接线 Pojav：先跑 `python3 scripts/check_wiring_readiness.py`，再读
+   `A2PojavBackend.h` 头部的接线清单与 `docs/PHASE2-CUTOVER.md`；
+3. 想确认「没回归」：`bash scripts/lint_structure.sh` +
+   `python3 tests/Backend/run_backend_tests.py`（后者需 macOS）。
