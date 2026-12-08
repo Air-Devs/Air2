@@ -81,6 +81,12 @@ def include_dirs():
     for dirpath, _, files in os.walk(QUARANTINE):
         if any(f.endswith(".h") for f in files):
             dirs.append(dirpath)
+    # ★叶子层（Utils）要放进来★：隔离区允许依赖 `Air2/Utils`（纯 Foundation 的值对象/
+    #   纯函数，如 `A2LaunchMemory`），但**不允许**依赖 `UI/`、`App/`（R2）。
+    #   漏掉这一条的表现是「单测编得过、语法门编不过」—— 两边 include 路径不一致，
+    #   而给出红/绿的是后者，所以必须在这里补齐，而不是把 header 的 import 去掉。
+    #   边界仍由 verify_backend_boundary.py 的 R2 守着：这里只加路径，不放宽规则。
+    dirs.append(os.path.join(ROOT, "Air2", "Utils"))
     return dirs
 
 
