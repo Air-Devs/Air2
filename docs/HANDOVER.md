@@ -1273,13 +1273,15 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 | 0 冻结基线 | 🟡 | 分支/ADR/工程重建/lint 全绿；B1 只到「启动链+进世界 42s」，120s 未采；B2 未录 |
 | 1 协议/策略/状态机 | ✅ | `Core/Backend/` 6 组 + `tests/Backend/` 7 个测试程序，CI 真跑绿 ⇒ **Gate 1 实际已过** |
 | 2 JVM 宿主 | 🟡 | host + 载荷入口 + 5 类边界单测 ✅；**`A2LaunchRunner` 调用点未切**（无设备无法验，故意不动） |
-| 3 搬运隔离 | 🟡 | 3.1/3.4 ✅；3.2 搬 11 个源文件；**3.5 `A2PojavBackend` 未写**；3.3 依赖链接未搬 |
+| 3 搬运隔离 | 🟡 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**未接线**、启动即 `NotWired`）；3.2 搬 11 个源文件；3.3 依赖链未搬 |
 | 4 旧版本闭合 ★阻断★ | 🟡 | 仅 4.1 的路径/环境投影（48 例）；account/launcher_profiles、java-8 打包、LWJGL2 目录、policy 驱动 JRE 未做 |
 | 5 Surface | ⬜ | `A2BackendSurface` 不存在 |
 | 6 统一输入 | 🟡 | 只落零件（`A2ControlLayoutIO` / `A2KeyCodeMap` / `A2GamepadMath|Binding` + 测试）；未做 `A2InputMap` 改名与 sink |
 | 7 UI/开关/灰度 | ⬜ | 未开始 |
 
 **唯一的用户可见缺口**：1.13~1.16.5 在 Air2 内**点启动会走不通**（矩阵允许 pojav，但 Pojav 后端没接线）。
+「还差什么才能接线」不用读文档：`python3 scripts/check_wiring_readiness.py`
+（读代码事实，当前 0 / 4；已接进 lint 第 12 段，信息性不阻塞）。
 计划把 Gate 4 标成阻断项就是因为这个；它的前置是 3.5 与 Phase 4。
 
 **无人值守期间的硬约束（违反即回滚）**：

@@ -199,6 +199,21 @@ if [ -f "$ROOT/scripts/check_baseline_log.py" ]; then
     fi
 fi
 
+# ------------------------------------------------------------
+# 12. B-3 接线就绪度（信息性：未就绪不报错，但自测必须过）
+# ------------------------------------------------------------
+# 「Pojav 什么时候可以接线」以前只写在文档里，而文档会过期。这里读代码给结论。
+# ★故意不阻塞★：未就绪是当前正常状态；等它 4/4，才是该接线的信号。
+# 但**它自己的自测必须阻塞** —— 一个恒说"就绪"的检查比没有更危险（会让人提前接线）。
+echo "==> 12. B-3 接线就绪度（信息性）"
+if [ -f "$ROOT/scripts/check_wiring_readiness.py" ]; then
+    python3 "$ROOT/scripts/check_wiring_readiness.py" || true
+    if ! python3 "$ROOT/scripts/check_wiring_readiness.py" --self-test >/tmp/a2_wiring_selftest.out 2>&1; then
+        cat /tmp/a2_wiring_selftest.out
+        err "接线就绪度检查的自测失败（它的结论不再可信）"
+    fi
+fi
+
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then

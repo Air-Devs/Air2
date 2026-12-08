@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+B-3 接线就绪度检查（**信息性**，默认不阻塞 CI）
+
+为什么需要它：
+    「Pojav 后端什么时候可以接线」这件事，现在散在三个地方：`A2PojavBackend.h` 的
+    接线清单、`docs/PHASE2-CUTOVER.md` 第六节、以及 `A2JvmHostNative.m` 里那句
+    `ops.forceEntry = NULL` 的注释。这些都是**文字**，而文字会过期：
+    有人补了 forceEntry 却忘了删注释，下一个人就会以为还差三项。
+
+    这个脚本把「还差什么」变成可执行事实：读代码，逐项给结论。
+    它故意**不阻塞** CI —— 未就绪是当前正常状态；等它全绿，才是该接线的信号。
+    （用 --strict 时未就绪返回 1，供将来的接线 PR 当 Gate 用。）
+
+检查项（每项都对应一处代码事实，不猜）：
+    R1 入口可强制      `A2JvmHostNative.install` 里 `ops.forceEntry` 不是 NULL
+    R2 启动器已搬入     隔离区存在 JavaLauncher（Pojav 的建 VM + 跑 main 入口）
+    R3 jar 已进包       `gen_xcodeproj.py`（或 build.yml）引用了 air2-pojav-core.jar
+    R4 门面已接线      `A2PojavBackend` 的启动路径不再返回 NotWired
+
+另外单独报告（不属于 B-3，但接线前必须知道）：
+    · Phase 2 是否已切（`A2LaunchRunner` 仍直调 `a2_launch_jvm_with_argv` 就是没切）
+
+用法：
+    python3 scripts/check_wiring_readiness.py            # 打印表格，退出码 0
+    python3 scripts/check_wiring_readiness.py --strict   # 未就绪退出 1
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+HOST_NATIVE = os.path.join(ROOT, "Air2", "Bridge", "A2JvmHostNative.m")
+FACADE      = os.path.join(ROOT, "Air2", "Player", "Backends", "A2PojavBackend.m")
+POJAV_DIR   = os.path.join(ROOT, "Air2", "Player", "Backends", "Pojav")
+GEN_PROJ    = os.path.join(ROOT, "scripts", "gen_xcodeproj.py")
+BUILD_YML   = os.path.join(ROOT, ".github", "workflows", "build.yml")
+LAUNCH_RUN  = os.path.join(ROOT, "Air2", "Bridge", "A2LaunchRunner.m")
+
+
+def read(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def strip_comments(src):
+    """去掉 // 与 /* */，避免把注释里的示例当成代码事实。"""
+    out = []
+    i, n = 0, len(src)
+    in_line = in_block = in_str = False
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if in_line:
+            if c == "\n":
+                in_line = False
+                out.append(c)
+            else:
+                out.append(" ")
+            i += 1
+            continue
+        if in_block:
+            if c == "*" and nxt == "/":
+                in_block = False
+                out.append("  ")
+                i += 2
+                continue
+            out.append("\n" if c == "\n" else " ")
+            i += 1
+            continue
+        if in_str:
+            out.append(c)
+            if c == "\\" and nxt:
+                out.append(nxt)
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == "/" and nxt == "/":
+            in_line = True
+            out.append("  ")
+            i += 2
+            continue
+        if c == "/" and nxt == "*":
+            in_block = True
+            out.append("  ")
+            i += 2
+            continue
+        if c == '"':
+            in_str = True
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def check_force_entry(text=None):
+    """R1：ops.forceEntry 必须是具体函数，不能是 NULL。"""
+    code = strip_comments(read(HOST_NATIVE) if text is None else text)
+    # ★先判 NULL 再判标识符★：第一版顺序反了，`ops.forceEntry = NULL` 里的 NULL
+    #   被当成"函数名"匹配上，于是"未就绪"被报成了 ✓ —— 这种假绿比不检查更糟。
+    if re.search(r"ops\.forceEntry\s*=\s*NULL\b", code):
+        return False, "ops.forceEntry = NULL（native 还没有按次指定入口的函数）"
+    m = re.search(r"ops\.forceEntry\s*=\s*([A-Za-z_][A-Za-z0-9_]*)", code)
+    if m:
+        return True, "ops.forceEntry = %s" % m.group(1)
+    return False, "A2JvmHostNative.install 里没有给 forceEntry 赋值"
+
+
+def check_launcher_moved():
+    """R2：隔离区里必须有 Pojav 的启动器（JavaLauncher）。"""
+    if not os.path.isdir(POJAV_DIR):
+        return False, "隔离区目录不存在"
+    for dirpath, _, files in os.walk(POJAV_DIR):
+        for f in files:
+            if f.lower() in ("javalauncher.m", "javalauncher.mm"):
+                return True, os.path.relpath(os.path.join(dirpath, f), ROOT)
+    # 不按「有没有 main 类」猜：搬没搬是文件事实，别用语义推断替代
+    return False, "隔离区没有 JavaLauncher.m（Pojav 的建 VM + 跑 main 入口还没搬）"
+
+
+def check_jar_in_bundle(text=None):
+    """R3：jar 要被构建脚本引用，才算进包。"""
+    if text is not None:
+        return ("air2-pojav-core.jar" in text,
+                "合成样本：%s" % ("含 jar 引用" if "air2-pojav-core.jar" in text else "不含 jar 引用"))
+    for path in (GEN_PROJ, BUILD_YML):
+        code = read(path)
+        if "air2-pojav-core.jar" in code:
+            return True, "%s 引用了 air2-pojav-core.jar" % os.path.relpath(path, ROOT)
+    return False, "gen_xcodeproj.py / build.yml 都没引用 air2-pojav-core.jar（还没进包）"
+
+
+def check_facade_wired(text=None):
+    """R4：门面启动路径不该再报 NotWired。"""
+    code = strip_comments(read(FACADE) if text is None else text)
+    if not code:
+        return False, "A2PojavBackend.m 不存在"
+    if "A2PojavBackendErrorNotWired" in code:
+        return False, "A2PojavBackend 仍返回 NotWired（门面未接线）"
+    return True, "A2PojavBackend 不再返回 NotWired"
+
+
+def check_phase2_cut():
+    """Phase 2 状态（不属于 B-3，但决定「切后端时 JVM 会不会被建两次」）。"""
+    code = strip_comments(read(LAUNCH_RUN))
+    if re.search(r"\ba2_launch_jvm_with_argv\s*\(", code):
+        return False, "A2LaunchRunner 仍直调 a2_launch_jvm_with_argv（Phase 2 未切）"
+    return True, "A2LaunchRunner 已不再直调 native（Phase 2 已切）"
+
+
+CHECKS = [
+    ("R1 入口可强制", check_force_entry),
+    ("R2 启动器已搬入", check_launcher_moved),
+    ("R3 jar 已进包", check_jar_in_bundle),
+    ("R4 门面已接线", check_facade_wired),
+]
+
+
+def self_test():
+    """阴性/阳性对照：证明这些检查**会**翻转，而不是恒返回某个值。
+
+    为什么必须有：第一版 `ops.forceEntry = NULL` 被正则当成函数名 ⇒ 报 ✓。
+    一个只会说"就绪"的检查比没有检查更危险（它让人提前接线）。
+    """
+    cases = []
+
+    cases.append(("R1 未就绪（NULL）", check_force_entry("void f(){ ops.forceEntry = NULL; }")[0] is False))
+    cases.append(("R1 未就绪（没赋值）", check_force_entry("void f(){ ops.launch = g; }")[0] is False))
+    cases.append(("R1 就绪（具体函数）",
+                  check_force_entry("void f(){ ops.forceEntry = a2_host_force_entry_bridge; }")[0] is True))
+    cases.append(("R1 注释里的 NULL 不算数",
+                  check_force_entry("void f(){ /* ops.forceEntry = NULL; */ ops.forceEntry = g; }")[0] is True))
+
+    cases.append(("R3 未就绪（两个脚本都没引用）", check_jar_in_bundle("nope")[0] is False))
+    cases.append(("R3 就绪（引用了 jar）",
+                  check_jar_in_bundle("cp air2-pojav-core.jar x")[0] is True))
+
+    # 注意用「代码里出现」的样本，不能用注释：注释里的 NotWired 是说明文字（应当忽略）
+    cases.append(("R4 未就绪（代码里仍返回 NotWired）",
+                  check_facade_wired("return [self fail:A2PojavBackendErrorNotWired];")[0] is False))
+    cases.append(("R4 注释里的 NotWired 不算数",
+                  check_facade_wired("/* A2PojavBackendErrorNotWired */ return YES;")[0] is True))
+    cases.append(("R4 就绪（不再提 NotWired）", check_facade_wired("return YES;")[0] is True))
+
+    failed = [name for name, ok in cases if not ok]
+    for name, ok in cases:
+        print("  [%s] %s" % ("PASS" if ok else "FAIL", name))
+    if failed:
+        print("自测失败 %d 项" % len(failed))
+        return 1
+    print("自测全绿：%d 项对照均按预期翻转" % len(cases))
+    return 0
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
+
+    strict = "--strict" in sys.argv[1:]
+    quiet = bool(os.environ.get("A2_LINT_QUIET"))
+
+    results = [(name, fn()) for name, fn in CHECKS]
+    ready = sum(1 for _, (ok, _) in results if ok)
+    total = len(results)
+
+    if not quiet:
+        print("    B-3（Pojav 接线）就绪度：%d / %d" % (ready, total))
+        # 不做定宽对齐：中文宽度算不准，% -16s 会把列挤歪
+        for name, (ok, detail) in results:
+            print("      %s %s —— %s" % ("✓" if ok else "·", name, detail))
+        phase2_ok, phase2_detail = check_phase2_cut()
+        print("      %s %s —— %s" % ("✓" if phase2_ok else "·", "Phase 2 已切", phase2_detail))
+
+    if ready == total:
+        if not quiet:
+            print("    [通过] 四项前置全部就绪 ⇒ 可以开始 B-3 接线")
+        return 0
+
+    if not quiet:
+        print("    [信息] 还差 %d 项 ⇒ 现在接线只会得到一次明确的 NotWired 失败"
+              % (total - ready))
+    return 1 if strict else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

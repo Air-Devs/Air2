@@ -147,3 +147,18 @@ python3 scripts/check_baseline_log.py lastlog.txt --baseline B1 \
     —— 这是有意的：宁可接不上，也不要接上半条错路。
   - 覆盖这条的测试：`tests/Backend/jvm_host_tests.m` 的「6c. 强制入口」
     （三例：无法兑现⇒失败且不置位、能兑现⇒原样传下去、`Auto`⇒与加字段前一致）。
+
+---
+
+## 七、接线前先跑这个
+
+```bash
+python3 scripts/check_wiring_readiness.py          # 表格：还差哪几项
+python3 scripts/check_wiring_readiness.py --strict # 当 Gate 用（未就绪退出 1）
+```
+
+它读四处**代码事实**（不是文档）：`A2JvmHostNative` 的 `ops.forceEntry` 是否还是 NULL、
+隔离区有没有 `JavaLauncher.m`、`air2-pojav-core.jar` 有没有被构建脚本引用、
+`A2PojavBackend` 是否还返回 `NotWired`；另外单独报 Phase 2 有没有切。
+当前 0 / 4，属预期。它自己的阴阳性自测在 `lint_structure.sh` 第 12 段**阻塞**执行 ——
+避免出现「检查恒绿、于是提前接线」。
