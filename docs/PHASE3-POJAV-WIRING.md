@@ -33,31 +33,39 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ---
 
-## 2. S1：搬 B-3 文件集（≈10,200 行，18 个文件）
+## 2. S1：搬 B-3 文件集 —— **分三批，因为闭包不闭合**
 
-来源 `origin/fix/logging-pojav-renderer`，落到 `Air2/Player/Backends/Pojav/Contract/`：
+来源 `origin/fix/logging-pojav-renderer`。下表是**解 `#import` 实测**得出的，
+不是按目录猜的（第一版按目录猜，写成"一次搬 18 个文件"，实际搬不动 —— 见 B-3c）。
 
-| 文件 | 行数 | 备注 |
-|---|---:|---|
-| `Context/utils.h` / `.m` | 653 / 2187 | 路径、环境、字符串工具（`getPrefObject` 在这里） |
-| `Context/environ.h` | 108 | 30+ 项全局变量声明，**只搬头**（定义散在 `utils.m`/`JavaLauncher.m`） |
-| `Context/jni.h` | 1142 | 上游自带的 JNI 头副本，**必须用它**（不要换成系统头，签名细节不同） |
-| `Context/JavaLauncher.h` / `.m` | 83 / 3508 | 启动算法：JLI 建 VM + 拼 argv |
-| `Context/PLProfiles.h` / `.m` | 52 / 257 | 账号/实例档案（接线时改成壳，见 S3） |
-| `Context/PLPreferences.h` / `.m` | 63 / 623 | 偏好（同上） |
-| `Context/LauncherPreferences.h` / `.m` | 82 / 564 | 偏好 UI 侧 |
-| `Context/AmeLaunchProgress.h` / `.m` | 83 / 146 | 启动进度（转调 `a2_progress_*`） |
-| `Support/ios_uikit_bridge.h` / `.m` | 46 / 345 | UIKit 桥 |
-| `Support/PLLogOutputView.h` / `.m` | 31 / 269 | 日志视图 |
+| 批次 | 文件 | 行数 | 依赖缺口 → 处理 |
+|---|---|---:|---|
+| **a** | `Context/jni.h` | 1142 | 无。★必须用上游这份★，系统头签名细节不同 |
+| **a** | `Context/environ.h` | 108 | 只依赖 `jni.h`（**定义**散在 `utils.m` / `JavaLauncher.m`，见 S2） |
+| **a** | `Context/AmeLaunchProgress.h/.m` | 83/146 | 无（内部转调 `a2_progress_*`） |
+| **a** | `Context/utils.h/.m` | 653/2187 | `LauncherPreferences.h`（同批） |
+| **a** | `Context/PLProfiles.h/.m` | 52/257 | `A2JREManager.h` 本仓没有 → `A2-ADAPT[datasource]` 改接 `A2JavaRuntimeCatalog` |
+| **a** | `Context/PLPreferences.h/.m` | 63/623 | `config.h`（上游头，随批搬）；`UIKit+hook.h` 在 `Natives/Support`（R2 允许：非 `UI/`、非 `App/`） |
+| **a** | `Context/LauncherPreferences.h/.m` | 82/564 | 同上 + `A2JREManager` 同 `PLProfiles` |
+| **a** | `Support/ios_uikit_bridge.h` | 46 | **只要头**：`JavaLauncher.m` 依赖它 |
+| **a** | `Support/PLLogOutputView.h` | 31 | 同上 |
+| **b** | `Context/JavaLauncher.h/.m` | 83/3508 | `ZinkConfig.h`（渲染器，Phase 5 才定）、`A2MemorySettings.h` → 改接 `A2LaunchMemory` |
+| **c** | `Support/ios_uikit_bridge.m` | 345 | import `SurfaceViewController.h` **和** `A2RootViewController.h`（`Air2/App/` ⇒ ★R2 直接违规★）⇒ 必须改接，不能原样搬 |
+| **c** | `Support/PLLogOutputView.m` | 269 | import `SurfaceViewController.h` + `PLCrashView.h` |
 
-**验证**：`python3 scripts/check_pojav_quarantine.py` 的 `[headers]` / 语法段全过。
-这一步只需要"能编译"，不需要能启动 —— 编译不过就别往下走。
+**结论**：
+
+- **B-3a 可以现在就做**（不需要设备、不需要 `SurfaceViewController`）：搬完后
+  `python3 scripts/check_pojav_quarantine.py` 必须在 macOS runner 上**真的**跑过语法门
+  （本机 Linux 会打印"跳过"，那不是绿）；
+- **B-3b 要先定适配方案**（`ZinkConfig` 的临时替身 / `A2MemorySettings` 的转调），
+  否则 `JavaLauncher.m` 一进来就编不过 —— 而它 3508 行，不建议边搬边改；
+- **B-3c 与 S7 同批**；`ios_uikit_bridge.m` 的 `A2RootViewController` 引用必须改成
+  协议注入（隔离区不得 import `App/`），否则 `verify_backend_boundary.py` R2 会红。
 
 > ★不要搬 `Controls/`（38 个文件）★：ADR-028 已裁决控件只留主线一套。
-> `Input/input_bridge_v3.m` 与 `GyroInput.m` 都 import `SurfaceViewController.h`，
-> 属于 S7（surface）那一批，不在 B-3。
-
----
+> `Input/input_bridge_v3.m` 与 `GyroInput.m` 同样 import `SurfaceViewController.h`，
+> 属于 S7 那一批。
 
 ## 3. S2：`environ` 的接法（ADR-027）
 
