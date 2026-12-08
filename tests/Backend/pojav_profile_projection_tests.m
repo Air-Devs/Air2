@@ -339,7 +339,12 @@ static void TestInvalidTypes(void) {
     ok(p.selectedProfile[@"bar"] == nil, @"NSNumber 值被丢弃（profile 只存字符串）");
     eqStr(p.selectedProfile[@"renderer"], @"metallum", @"字符串值保留");
     ok(anyContains(p.warnings, @"foo"), @"warning 点名被丢弃的键");
-    ok(anyContains(p.warnings, @"NSDate"), @"warning 带上类型（便于定位是谁写进来的）");
+    // ★不许写死 "NSDate"★：Foundation 大量类是类簇，`[NSDate dateWithTimeIntervalSince1970:]`
+    //   拿到的是 `__NSTaggedDate`，字符串里根本没有 "NSDate" 这个子串 ——
+    //   第一版就是这么红的（CI 上 88/89，唯一一条）。断言「带上实际类型」才对。
+    NSString *dateClass = NSStringFromClass([now class]);
+    ok(anyContains(p.warnings, dateClass),
+       [NSString stringWithFormat:@"warning 带上实际类型（%@）", dateClass]);
 
     // 不修改调用方传入的字典
     eqInt((NSInteger)raw.count, 3, @"投影不修改入参字典");
