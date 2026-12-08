@@ -1074,3 +1074,54 @@
   1. 本 ADR + 修订设计文档 §15-2（已做）；
   2. `A2GamepadInput` 纯逻辑（摇杆方向/死区/映射查找）先写行为断言再实现；
   3. 真机验：同一份布局文件，分别用 self 与 pojav 会话加载，截图比对按钮位置一致。
+
+---
+
+## ADR-029：Pojav 的「档案 / 偏好」层用壳，不搬上游 `.m`（推翻 SOURCES.md §4 的「✅ 搬」）
+
+- **状态**：已接受（2026-12-08，B-3a 搬运时实测得出）
+- **日期**：2026-12-08
+- **背景**：
+  `SOURCES.md` §4 的适配表原写「`PLProfiles` / `PLPreferences` / `LauncherPreferences`
+  保留接口、替换内脏」，隐含前提是「把这些 `.m` 搬进来再改内脏」。
+  B-3a 逐文件解 import 之后，这个前提不成立：
+
+  | 文件 | 行数 | 搬进来立刻撞上的东西 |
+  |---|---:|---|
+  | `PLProfiles.m` | 257 | `#import "A2JREManager.h"` —— **本仓没有这个头**（本仓是 `A2JavaRuntimeCatalog`） |
+  | `LauncherPreferences.m` | 564 | 同上 + `config.h` + `UIKit+hook.h` |
+  | `PLPreferences.m` | 623 | 同上（`config.h` / `UIKit+hook.h`） |
+
+  也就是说，原样搬进来要**先为 `A2JREManager` 造一层适配**，而那一层只服务于
+  「上游 `.m` 的内部实现」—— 一个我们马上要替换掉的东西。
+
+- **决定**：
+  1. **不搬这三个 `.m`**。只搬它们的**头**（`PLProfiles.h` / `PLPreferences.h` /
+     `LauncherPreferences.h`，已在 B-3a 落地），因为 `JavaLauncher.m` / `utils.m`
+     只需要**接口**；
+  2. 实现改成**壳**：`PLProfiles` 壳转调 `PojavProfileProjection`（已落地，9 组 89 条断言），
+     `PLPreferences` 壳转调 `A2Settings.objectValueForKey:` / `updateObjectValue:forKey:error:`
+     （已落地，27 条断言）；
+  3. 于是 `A2JREManager` 的适配**根本不需要做** —— `javaMajor` 由调用方作为
+     `catalogJavaMajor` 传给投影，投影不认识 JRE 目录，也不需要认识。
+
+- **理由**：
+  - 「保留接口、替换内脏」的本意是**调用方一行不改**，而不是「上游 `.m` 一定要在场」。
+    头在、签名在，调用方就已经不用改了；`.m` 是谁写的不影响这一点。
+  - 上游 `.m` 里真正有价值的是**取值优先级**（profile → 设置 → 默认），而它已经被
+    抽成纯函数并逐条断言过。剩下的字典读写与 JSON 保存，本仓有更好的实现
+    （`A2Settings` 会做 JSON 类型校验，上游是静默丢值）。
+  - 少搬 1444 行，且少一层只为过渡存在的适配器。
+
+- **代价 / 风险**：
+  - 上游 `.m` 里有一些**没有被接口暴露**的行为（例如 `PLProfiles.save` 的
+    `jsonSanitizedObject:` 会把 `NSDate` 转成 ISO8601 字符串）。壳里不需要它们 ——
+    因为投影保证输出是 JSON 合法值，不需要"事后清洗"。
+  - 若将来真机发现某个行为只在那个 `.m` 内部（靠日志才能看出），
+    处理方式是**补进投影并加断言**，不是把 `.m` 搬回来。
+
+- **落地顺序**：
+  1. 本 ADR + 修订 `SOURCES.md` §4 与 `docs/PHASE3-POJAV-WIRING.md` 的 S3（已做）；
+  2. B-3b 只剩 `JavaLauncher.m` 一件大事（`ZinkConfig` → Phase 5，`A2MemorySettings`
+     → `A2LaunchMemory`）；
+  3. B-3c（`ios_uikit_bridge.m` / `PLLogOutputView.m`）与 S7 同批。

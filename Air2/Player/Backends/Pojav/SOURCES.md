@@ -107,8 +107,8 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 
 | Pojav 侧 | 搬不搬 | 处理方式 | reason |
 |---|---|---|---|
-| `PLProfiles` | ✅ 搬 | 保留 `+current` / `selectedProfile` 等接口，内部读写改成本仓账号与实例模型 | `datasource` |
-| `PLPreferences` / `LauncherPreferences` | ✅ 搬 | 同上，内部落到 `A2Settings` | `datasource` |
+| `PLProfiles` | 🟡 **只搬头**（ADR-029） | 接口保留；实现改成 `PojavProfileProjection` 的壳。**不搬 `.m`**（它要 `A2JREManager`，而投影不需要认识 JRE 目录） | `datasource` |
+| `PLPreferences` / `LauncherPreferences` | 🟡 **只搬头**（ADR-029） | 接口保留；实现改成 `A2Settings.objectValueForKey:` / `updateObjectValue:forKey:error:` 的壳。不搬 `.m`（省 1187 行，且避免为 `A2JREManager` 造只服务过渡的适配器） | `datasource` |
 | `A2MemorySettings` | ✅ 搬 | 内部转调 `A2LaunchMemory` | `datasource` |
 | `AmeLaunchProgress` | ✅ 搬 | 内部转调 C 层 `a2_progress_*`（本仓的等价设施） | `wiring` |
 | `A2GameLaunchCoordinator` | ✅ 搬 | 内部转调 `A2LaunchSession` | `wiring` |

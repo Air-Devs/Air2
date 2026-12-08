@@ -86,6 +86,9 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ## 4. S3：两个壳转调（不写第二套真相）
 
+决策见 **ADR-029**：`PLProfiles.m` / `PLPreferences.m` / `LauncherPreferences.m` **不搬**
+（它们要 `A2JREManager.h`，本仓没有；而壳不需要认识 JRE 目录）。搬的只有三个头。
+
 | 壳 | 转调到 | 现状 |
 |---|---|---|
 | `PLProfiles` | `PojavProfileProjection`（已落地，9 组 89 条断言） | 壳内只剩：读本仓设置 → 调投影 → 取 `launcherProfiles` / `resolved*` |
