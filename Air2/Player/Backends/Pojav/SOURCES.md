@@ -135,7 +135,7 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `A2JvmHost` 的 `gJvmUsedInProcess` | `A2JvmHost.jvmAlreadyCreated` | ✅ 齐（Phase 2 已备） |
 | `A2MemorySettings`（mode/ratio/manualMB/effectiveHeapMB/`jvmHeapArgument`） | `A2Settings.memoryMode` + `ramAllocationMB` + `A2LaunchMemory`（ceiling/xmx/gc） | ✅ 可拼，不用补 API |
 | `AmeLaunchProgress`（8 个函数，含 fraction/key） | `a2_progress_enter/fail`（只有阶段，没有比例） | 🟡 适配器内自持 fraction，只在阶段切换时调到 C 层 |
-| `PLProfiles`（`+current` / `selectedProfile` / `save`） | `A2AccountManager` + `A2Settings.currentAccountID` | 🟡 需要把当前账号投影成 Pojav 的 profile 字典（只读即可） |
+| `PLProfiles`（`+current` / `selectedProfile` / `save`） | `A2AccountManager` + `A2Settings.currentAccountID` | ✅ **内脏已做**：`PojavProfileProjection`（纯函数，见 §4.2）。剩壳：`PLProfiles.m` 里只剩「读设置 → 调本类 → 取结果」三行 |
 | `PLPreferences` / `LauncherPreferences`（`getObject:` / `setObject:value:`） | `A2Settings` 只有 bool/double/string | 🔴 **真缺口（但很小）**：`A2Settings.m:176/260` 已有私有的 `objectForKey:` / `setObject:forKey:`，B-3 时公开即可 —— 同时按 JSON 可序列化类型收紧（`config.json` 塞不进 NSData/NSDate，否则 `saveStoreLocked` 会静默丢值） |
 | `A2GameLaunchCoordinator`（`shared` / `launching` / `currentTask` / `steps` / `launchVersion:`） | `A2LaunchSession`（只有 `startCurrentVersionWithCompletion:`） | 🟡 先只接 `launching` 与 `launchVersion:` 两处（Surface 里 7 处引用只用到这两类语义），`steps` 留空数组 |
 | `ameInstallCrashCapture` | `A2CrashGuard` | ❌ 删调用（O3） |
@@ -143,6 +143,42 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 **结论**：真正的缺口只有一个 `getObject:/setObject:value:`。它必须在 B-3 之前定方案，
 否则 `PLPreferences.m` 一搬进来就会为了「先跑起来」而在隔离区里私自开一条 plist/JSON 路径 ——
 那正是 O5 要防的「第二套偏好真相」。
+
+### 4.2 `PLProfiles` 的「内脏」已经先做完了（2026-12-08）
+
+`PLProfiles.m` 只有 257 行，但被 100 处调用，且它**自己已经 import 了本仓的
+`A2Settings.h` / `A2VersionManager.h`**（那个分支改过一半），只差 `A2JREManager.h`
+（本仓叫 `A2JavaRuntimeCatalog`）和 `utils.h`（B-3）。所以原样搬要等 B-3。
+
+真正**有分支**的只有「一个键的值从哪一层来」这段（`PLProfiles.m:67-131`）。
+把它抽成纯函数之后，接线时 `PLProfiles.m` 只剩三行。
+
+`PojavProfileProjection` 覆盖的键，全部来自**实际读取点**而不是"常用项"推测：
+
+| 键 | 上游读取点 | 本类属性 |
+|---|---|---|
+| `lastVersionId` | `JavaLauncher.m:2575` / `:1691` / `:1846` | `launcherProfiles` |
+| `renderer` | `:632` / `:1522` | `resolvedRenderer` |
+| `javaArgs` | `:875` | `resolvedJavaArgs` |
+| `javaVersion` | `:1506` | `resolvedJavaVersion` |
+| `graphicsApi` | `:1747` | `resolvedGraphicsApi` |
+| `lwjglVersion` | `:2578` | `lwjglVersion` |
+| `serverIp` | `PLProfiles.m:236` | `launcherProfiles` |
+
+顺带记下三件读代码读出来的事（都写进了单测）：
+
+1. **`javaVersion` 的 JRE 反推是死代码。** `PLProfiles.m:80-88` 的 `valueDefaults`
+   里写死 `@"javaVersion": @"0"`，且先于 `:105-118` 那段 JRE 反推执行 ——
+   于是 profile 没写 javaVersion 时，JRE 版本**完全不参与决策**（`JavaLauncher.m:1506`
+   拿到 0 就跳过钳制）。本类按意图实现（用目录结论）并**记 warning**，
+   有测试钉住这个分歧。
+2. **`lwjglVersion` 的 26.x 判定靠主版本号**（`ResolveLwjglVersion`@`:1083`），
+   别名（`latest-release`）提不出主版本 ⇒ 落 333。本类把这条做成显式 warning。
+3. **`gameDir` 默认 `"."`**（`PLProfiles.m:83`）在 iOS 上是只读 app 目录，存档会
+   **静默**写失败。本类保留该默认但把 warning 写得很刺眼。
+
+> 这三条都不会崩，只会「安静地不对」。它们是 Phase 4 里最值得先钉住的一类问题 ——
+> 钉在纯函数上，一次 `run_backend_tests.py` 就能验，不需要设备。
 
 ---
 

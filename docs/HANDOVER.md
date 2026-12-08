@@ -1300,6 +1300,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 | `b94ed2b` | `A2PojavBackend` 门面（Phase 3.5） | 协议的第二个真实实现；启动路径 `NO + NotWired`，不碰 native |
 | `20c26c7` | `scripts/check_wiring_readiness.py` | 把「还差什么」变成代码事实（当前 0/4），lint 第 12 段信息性执行、自测阻塞 |
 | `3913a91` | 端到端数据流测试 | facts→policy→decision→request→门面，锁住「中间漏抄字段」这类静默错 |
+| 本轮 | `PojavProfileProjection`（Phase 4.1 续） | 上游 `PLProfiles` 的内脏做成纯函数：`launcher_profiles.json` + 6 个键的取值优先级；查出上游三处「安静地不对」（javaVersion 死代码 / 别名判不出主版本 / gameDir 默认只读目录） |
 
 **接手时的三个入口**：
 1. 想知道现在到哪一步：读本章的阶段表；

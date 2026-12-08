@@ -45,6 +45,9 @@ IMPL_JVM_HOST     = os.path.join(JVM, "A2JvmHost.m")
 # 反过来：正因为它在隔离区里、日常构建完全不碰它，才更需要单测盯着。
 POJAV_DIR         = os.path.join(ROOT, "Air2", "Player", "Backends", "Pojav")
 IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
+# profile 投影 = 上游 PLProfiles（257 行 / 100 处调用）的「内脏」。
+# 它同样是纯逻辑：不吃 UIKit、不读环境、不写盘，所以能被单测直接链接。
+IMPL_POJAV_PROFILE = os.path.join(POJAV_DIR, "PojavProfileProjection.m")
 
 # 后端协议与门面所在目录（Air2/Player/Backends/A2GameBackend.h + A2PojavBackend.*）。
 BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
@@ -76,6 +79,12 @@ PROGRAMS = [
     ("pojav_runtime_projection_tests",
      [IMPL_POJAV_PROJ],
      os.path.join(HERE, "pojav_runtime_projection_tests.m")),
+    # Phase 4.1 续：profile 投影（账号/实例/设置 ⇒ launcher_profiles.json）。
+    # 锁住「设置里改了渲染器没生效」「javaVersion 被 0 盖掉」「别名版本判不出主版本」
+    # 这三类静默错。
+    ("pojav_profile_projection_tests",
+     [IMPL_POJAV_PROFILE],
+     os.path.join(HERE, "pojav_profile_projection_tests.m")),
     # ★端到端数据流★：facts → policy → decision → request → 门面。
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。
     ("backend_flow_tests",
@@ -159,7 +168,9 @@ def check_headers_standalone(clang, tmpdir):
     # ★两个目录都查★：`A2PojavBackend.h` 在 Player/Backends，只查 Core/Backend
     # 会让它成为「唯一没人单独编过的头文件」—— 而它恰好 import 了协议头。
     targets = []
-    for d in (BACKEND, BACKENDS):
+    # 隔离区的头也一起查：它们同样「只被单测组编过」，缺 import 一样会退化
+    # （PojavProfileProjection.h 目前只依赖 Foundation，但这条不该靠人记住）。
+    for d in (BACKEND, BACKENDS, POJAV_DIR):
         if not os.path.isdir(d):
             continue
         for name in sorted(f for f in os.listdir(d) if f.endswith(".h")):
