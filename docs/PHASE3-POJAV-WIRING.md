@@ -40,9 +40,9 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 | 批次 | 文件 | 行数 | 依赖缺口 → 处理 |
 |---|---|---:|---|
-| **a** | `Context/jni.h` | 1142 | 无。★必须用上游这份★，系统头签名细节不同 |
-| **a** | `Context/environ.h` | 108 | 只依赖 `jni.h`（**定义**散在 `utils.m` / `JavaLauncher.m`，见 S2） |
-| **a** | `Context/AmeLaunchProgress.h/.m` | 83/146 | 无（内部转调 `a2_progress_*`） |
+| ~~`Context/jni.h`~~ | ~~1142~~ | ❌ **不搬**：与 `Natives/jni.h` **逐字相同**（diff 验证零差异）。同名头两份是「今天能编、改天换编译顺序就炸」；门禁的 include 已含 `Natives` |
+| **a** | `Context/environ.h` | 108 | ✅ **已搬**（`Contract/`）。只依赖 `jni.h`；**定义**散在 `utils.m` / `JavaLauncher.m`，见 S2 |
+| **a** | `Context/AmeLaunchProgress.h/.m` | 83/146 | ✅ **已搬**（`Contract/`）。自包含，是隔离区语法门覆盖的第一个 B-3 文件 |
 | **a** | `Context/utils.h/.m` | 653/2187 | `LauncherPreferences.h`（同批） |
 | **a** | `Context/PLProfiles.h/.m` | 52/257 | `A2JREManager.h` 本仓没有 → `A2-ADAPT[datasource]` 改接 `A2JavaRuntimeCatalog` |
 | **a** | `Context/PLPreferences.h/.m` | 63/623 | `config.h`（上游头，随批搬）；`UIKit+hook.h` 在 `Natives/Support`（R2 允许：非 `UI/`、非 `App/`） |
