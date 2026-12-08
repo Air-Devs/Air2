@@ -4,8 +4,8 @@
 > 它不是设计文档（设计见 `docs/DECISIONS.md` ADR-026/027/028 与
 > `/workspace/Air2-双后端与统一输入系统-设计与实施计划.md`），是**操作单**。
 >
-> 当前状态：`python3 scripts/check_wiring_readiness.py` = **0 / 4**。
-> 也就是说下面每一步都还没做，这是预期，不是故障。
+> 当前状态：`python3 scripts/check_wiring_readiness.py` = **1 / 4**（2026-12-08：R2 启动器已搬入）。
+> 剩下 R1（按次入口）/ R3（jar 进包）/ R4（门面接线）。
 
 ---
 
@@ -53,7 +53,7 @@ bash scripts/lint_structure.sh                # 基线没坏
 | **a** | `Support/ios_uikit_bridge.h` | 46 | ✅ **已搬（只要头，2026-12-08）**：`JavaLauncher.m` 依赖它；`.m` 属 B-3c |
 | **a** | `Support/PLLogOutputView.h` | 31 | ✅ **已搬（只要头，2026-12-08）** |
 | **b** | `Renderer/ZinkConfig.h/.m` | 86/652 | ✅ **已搬（原样，零改动，ADR-030）**：无自有存储，输入全走 `getPrefObject`、输出只有 `setenv` ⇒ 随包不启用 |
-| **b** | `Context/JavaLauncher.h/.m` | 83/3508 | 缺 3 件：`ZinkConfig.h`（**原样搬**）、`A2MemorySettings.h`（**改接 `PojavMemoryProjection`**，本仓同名类是 UI 设置页，勿 import）、两个 UI 头 ⇒ 方案见 **ADR-030** |
+| **b** | `Context/JavaLauncher.h/.m` | 83/3508 | ✅ **已搬（2026-12-08）**：只改 1 个 import + 4 行（内存档位 → `PojavMemoryProjection`）；其余依赖都是文件内 `static` 或 `NSClassFromString`（见下方「实测闭包」） |
 | **c** | `Support/ios_uikit_bridge.m` | 345 | import `SurfaceViewController.h` **和** `A2RootViewController.h`（`Air2/App/` ⇒ ★R2 直接违规★）⇒ 必须改接，不能原样搬 |
 | **c** | `Support/PLLogOutputView.m` | 269 | import `SurfaceViewController.h` + `PLCrashView.h` |
 
@@ -131,6 +131,25 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 **验证锚点**：日志里 `[JVM-HOST] entry=jli forced=1`；`grep "a2ForceJNI"` 不应出现
 在一次启动内被读两次。
+
+### 5.1 实施方案（2026-12-08 定，动手前先读这段）
+
+`a2_launch.m` 的入口分流现在是**全局偏好 + Java 版本**两件事决定的（`A2ForceJNIPath` × `java8`），
+所以「按次指定」不能靠再读一个偏好键 —— 那会变成进程级残留（上一次的 Pojav 启动影响下一次 self 启动）。
+
+做法（★默认路径逐字不变★）：
+
+1. 把现有实现改名成 `static int a2_launch_jvm_with_argv_impl(..., int entryPolicy)`；
+2. 公开的 `a2_launch_jvm_with_argv(...)` 变成一行包装，`entryPolicy` 传 `A2LaunchEntryAuto`
+   ⇒ **self 链的调用点一个字都不用改**（`A2LaunchRunner.m:546` 保持原样，硬约束 1 不破）；
+3. 新增 `a2_launch_jvm_with_argv_entry(..., int entryPolicy)` 只给 `A2JvmHostNative.forceEntry` 用；
+4. 分流处只加一个 `switch`：`JNI` ⇒ `a2ForceJNI=YES`，`JLI` ⇒ `a2ForceJNI=NO`，
+   `Auto` ⇒ 原逻辑（偏好 + java8）；日志里加 `entry=auto|jli|jni` 一项。
+
+**为什么这是被迫改 `a2_launch.m`**：硬约束 2 说「不动注入逻辑与入口分流」，那是冻结期的口径。
+但 R1 的语义就是「按次指定入口」，不碰分流就永远是 NULL ⇒ 永远 `EntryUnsupported`。
+因此这一条按「**默认行为不变 + 新增一条显式分支**」执行，并把判据从「没改这个文件」
+改成「改了之后 self 链行为不变」：`docs/BASELINE.md` 的 B1 45 条 argv 逐字一致 + jvm_host 单测全绿。
 
 ---
 

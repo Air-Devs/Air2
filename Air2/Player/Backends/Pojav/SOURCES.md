@@ -224,6 +224,7 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `Support/ios_uikit_bridge.h` | 46 | B-3b | ✅ 已搬（**只要头**，2026-12-08）。`JavaLauncher.m` 的最后一个纯声明缺口；`.m` 要 `App/` → B-3c |
 | `Support/PLLogOutputView.h` | 31 | B-3b | ✅ 已搬（**只要头**）。同上 |
 | `Renderer/ZinkConfig.h/.m` | 86 / 652 | B-3b | ✅ 已搬（**原样，零改动**，ADR-030）。闭包 = `LauncherPreferences.h` + `PLProfiles.h` + `utils.h`（都在 `Contract/`）+ `UIKit`/`utsname` ⇒ 语法门可独立验证；**随包不启用**（只有渲染器选 zink 才调用） |
+| `Context/JavaLauncher.h/.m` | 83 / 3526 | B-3b | ✅ 已搬（2026-12-08）。**只改 1 个 import + 4 行**：内存档位由 `PojavMemoryProjection` 承接（ADR-030）。★实测闭包★：`SurfaceViewController` 全走 `NSClassFromString`（不需 import、不触 R2）、`ameInstallCrashCapture` / `gJvmUsedInProcess` / `A2SetenvString` 都是文件内 `static`、`ThirdPartyAuthenticator` 在 `#if 0` 里 ⇒ 就绪度 R2 变 ✓ |
 | ~~`Context/jni.h`~~ | ~~1142~~ | — | ❌ **不搬**：与仓内 `Natives/jni.h` **逐字相同**（已 diff 验证，1142 行零差异）。两份同名头并存 = 「今天能编、改天换个编译顺序就炸」；`check_pojav_quarantine.py` 的 include 已含 `Natives` |
 | 其余约 82 个 | — | B-3b / B-3c | ⏳ 见 `docs/PHASE3-POJAV-WIRING.md` 的三批拆法 |
 | ~~`Controls/` 38 个~~ | ~~约 8000~~ | — | ❌ **不搬**（ADR-028） |

@@ -1273,7 +1273,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 | 0 冻结基线 | 🟡 | 分支/ADR/工程重建/lint 全绿；B1 只到「启动链+进世界 42s」，120s 未采；B2 未录 |
 | 1 协议/策略/状态机 | ✅ | `Core/Backend/` 6 组 + `tests/Backend/` 7 个测试程序，CI 真跑绿 ⇒ **Gate 1 实际已过** |
 | 2 JVM 宿主 | 🟡 | host + 载荷入口 + 5 类边界单测 ✅；**`A2LaunchRunner` 调用点未切**（无设备无法验，故意不动） |
-| 3 搬运隔离 | 🟡 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**未接线**、启动即 `NotWired`）；3.2 已搬 11 个 Phase-3.1 文件 + **B-3a 六件**（`Contract/`：`environ.h` / `AmeLaunchProgress.*` / `utils.*` / `config.h` / `LauncherPreferences.h` / `PLPreferences.h` / `PLProfiles.h`，CI 上 iOS 语法门 8/8 通过）；**B-3b** 只剩 `JavaLauncher.m`，**B-3c** 与 S7 同批 —— 拆法与每步判据见 `docs/PHASE3-POJAV-WIRING.md`，决策见 ADR-029 |
+| 3 搬运隔离 | 🟢 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**未接线**、启动即 `NotWired`）；3.2 **B-3a 完**（`Contract/` 9 件 + 两个 UI 头 + `ZinkConfig`）+ **B-3b 完**（`JavaLauncher.m` 搬入，只改 1 import + 4 行内存档位，ADR-030）；**B-3c** 与 S7 同批。就绪度 **1 / 4**（R2 ✓） |
 | 4 旧版本闭合 ★阻断★ | 🟡 | 仅 4.1 的路径/环境投影（48 例）；account/launcher_profiles、java-8 打包、LWJGL2 目录、policy 驱动 JRE 未做 |
 | 5 Surface | ⬜ | `A2BackendSurface` 不存在 |
 | 6 统一输入 | 🟡 | 只落零件（`A2ControlLayoutIO` / `A2KeyCodeMap` / `A2GamepadMath|Binding` + 测试）；未做 `A2InputMap` 改名与 sink |
@@ -1321,7 +1321,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 **协议层与门面层做完了，搬运算完 60%，接线一步没做。** 判据一条命令：
 
 ```bash
-python3 scripts/check_wiring_readiness.py    # 当前 0 / 4
+python3 scripts/check_wiring_readiness.py    # 当前 1 / 4（2026-12-08：R2 ✓）
 ```
 
 | 已成形 | 证据 |
@@ -1333,7 +1333,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 0 / 4
 | B-3a 搬运（`Contract/` 9 个文件，含 2187 行 `utils.m`） | iOS 语法门 8/8 通过（macOS runner 真跑） |
 | profile / runtime 投影（上游取值优先级做成纯函数） | 89 条断言；查出上游 3 处「安静地不对」 |
 
-**还差 4 项（即 0/4 的四项）**：`ops.forceEntry` 仍 `NULL`（R1）／隔离区没有 `JavaLauncher.m`（R2）／
+**还差 3 项（即 1/4 后的三项）**：`ops.forceEntry` 仍 `NULL`（R1）／`air2-pojav-core.jar` 没进包（R3）／门面仍返回 `NotWired`（R4）；另有 Phase 2 的 `A2LaunchRunner` 调用点未切（按纪律**故意不动**）。R2 已于 2026-12-08 变 ✓（`JavaLauncher.m` 已搬）。
 `air2-pojav-core.jar` 没进包（R3）／门面仍返回 `NotWired`（R4）；另有 Phase 2 的
 `A2LaunchRunner` 调用点未切（按纪律**故意不动**）。
 
@@ -1341,7 +1341,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 0 / 4
 
 | 序 | 动作 | 解掉 | 离线判据 | 风险 |
 |---|---|---|---|---|
-| 1 | **B-3b**：搬 `ios_uikit_bridge.h` / `PLLogOutputView.h`（只头）+ `ZinkConfig.{h,m}`，写 `PojavMemoryProjection`，再搬 `JavaLauncher.{h,m}` | R2 | `check_pojav_quarantine.py` 语法门真跑 + R2 绿 | ★最高★ 3508 行，方案已由 **ADR-030** 钉死（含 `A2MemorySettings` 同名不同物的陷阱） |
+| ~~1~~ | ~~**B-3b**~~ | ~~R2~~ | ✅ **已完成 2026-12-08**：语法门 10/10、R2 ✓ | 实际只改 1 个 import + 4 行（实测闭包见 `PHASE3-POJAV-WIRING.md` §2） |
 | 2 | **S4**：native 增「按次指定入口」函数 + 接 `ops.forceEntry` | R1 | `check_wiring_readiness.py` R1 变 ✓；单测覆盖 `EntryUnsupported`→成功两态 | 中：只新增函数，不改 `a2_launch.m` 的注入逻辑 |
 | 3 | **S3**：`PLPreferences` / `PLProfiles` 两个壳转调 | ADR-029 的落实 | `grep -c "writeToFile\|NSUserDefaults"` 不增加 | 低：纯转发 |
 | 4 | **S6**：`air2-pojav-core.jar` 进 `gen_xcodeproj.py` 脚本阶段 | R3 | `verify_pbxproj.py` + 生成器 dry-run | 低 |
