@@ -195,52 +195,66 @@ static void TestXmxSeparatedForm(void) {
     for (NSString *a in plan.arguments) {
         if ([a isEqualToString:@"-Xmx"] || [a hasPrefix:@"-Xmx"]) xmxCount++;
     }
-    eqInt(xmxCount, 2, @"-Xmx 2G 形态被认出 ⇒ 只保留原来那两个 token，没有追加");
+    // `-Xmx` 与 `2G` 是两个 token，但只有前一个以 -Xmx 开头 ⇒ 计数应为 1
+    eqInt(xmxCount, 1, @"-Xmx 2G 形态被认出 ⇒ 没有追加第三条 -Xmx");
     eqInt(plan.appendedMemoryMB, 0, @"-Xmx 2G 形态 ⇒ 不补");
 }
 
 #pragma mark - 逐条拒绝（每一条都对应一个"不报错但错"的输入）
 
-static void TestRejectNoJavaHome(void) {
-    A2BackendRequest *req = MakeRequest(nil, @[], @"/tmp/a.jar", @"A", @[], 0);
+/// ★为什么这些用低层入口★：`A2BackendRequest` 的指定初始化器里有
+/// `NSParameterAssert(mainClass.length > 0)`，Debug 下**根本构造不出非法的 request**
+/// —— 用它测「mainClass 为空被拒」只会测到 assert 崩溃。而 Release 构建定义了
+/// `NS_BLOCK_ASSERTIONS`，assert 被编译掉 ⇒ 这些防御恰恰在最需要它的构建里才生效。
+static void TestRejectViaLowLevel(void) {
     NSError *err = nil;
-    A2PojavArgvPlan *plan = [A2PojavArgvBuilder planWithRequest:req error:&err];
-    ok(plan == nil, @"javaHome 为空 ⇒ 拒绝");
+
+    ok([A2PojavArgvBuilder planWithJavaHome:nil jvmArguments:@[] classpath:@"/a.jar"
+                                  mainClass:@"A" programArguments:@[] memoryMB:0
+                                      error:&err] == nil,
+       @"javaHome 为空 ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorNoJavaHome, @"错误码 = NoJavaHome");
-    ok([err.domain isEqualToString:A2PojavArgvErrorDomain], @"错误域正确");
-}
 
-static void TestRejectRelativeJavaHome(void) {
-    A2BackendRequest *req = MakeRequest(@"java-21", @[], @"/tmp/a.jar", @"A", @[], 0);
-    NSError *err = nil;
-    ok([A2PojavArgvBuilder planWithRequest:req error:&err] == nil, @"相对 javaHome ⇒ 拒绝");
+    err = nil;
+    ok([A2PojavArgvBuilder planWithJavaHome:@"java-21" jvmArguments:@[] classpath:@"/a.jar"
+                                  mainClass:@"A" programArguments:@[] memoryMB:0
+                                      error:&err] == nil,
+       @"相对 javaHome ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorJavaHomeNotAbsolute, @"错误码 = JavaHomeNotAbsolute");
-}
 
-static void TestRejectNoMainClass(void) {
-    A2BackendRequest *req = MakeRequest(kJH, @[], @"/tmp/a.jar", nil, @[], 0);
-    NSError *err = nil;
-    ok([A2PojavArgvBuilder planWithRequest:req error:&err] == nil, @"mainClass 为空 ⇒ 拒绝");
+    err = nil;
+    ok([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[] classpath:@"/a.jar"
+                                  mainClass:nil programArguments:@[] memoryMB:0
+                                      error:&err] == nil,
+       @"mainClass 为空 ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorNoMainClass, @"错误码 = NoMainClass");
-}
 
-static void TestRejectNoClasspath(void) {
-    A2BackendRequest *req = MakeRequest(kJH, @[], nil, @"A", @[], 0);
-    NSError *err = nil;
-    ok([A2PojavArgvBuilder planWithRequest:req error:&err] == nil, @"classpath 为空 ⇒ 拒绝");
+    err = nil;
+    ok([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[] classpath:nil
+                                  mainClass:@"A" programArguments:@[] memoryMB:0
+                                      error:&err] == nil,
+       @"classpath 为空 ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorNoClasspath, @"错误码 = NoClasspath");
+
+    err = nil;
+    ok([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:nil classpath:@"/a.jar"
+                                  mainClass:@"A" programArguments:nil memoryMB:0
+                                      error:&err] != nil,
+       @"nil 的 jvmArguments/programArguments ⇒ 归一成空数组（不拒，也不抛）");
 }
 
+/// 四种 classpath 写法都要被认出来：漏一种就会拼出两条 -cp，而 HotSpot 不报错。
 static void TestRejectClasspathDuplicated(void) {
-    // 四种写法都要被认出来：漏一种就会拼出两条 -cp，而 HotSpot 不报错
     NSArray<NSArray<NSString *> *> *forms = @[ @[ @"-cp", @"/x.jar" ],
                                                @[ @"-classpath", @"/x.jar" ],
                                                @[ @"-classpath=/x.jar" ],
                                                @[ @"--class-path", @"/x.jar" ] ];
     for (NSArray<NSString *> *form in forms) {
-        A2BackendRequest *req = MakeRequest(kJH, form, @"/tmp/a.jar", @"A", @[], 0);
         NSError *err = nil;
-        BOOL rejected = ([A2PojavArgvBuilder planWithRequest:req error:&err] == nil);
+        BOOL rejected = ([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:form
+                                                    classpath:@"/tmp/a.jar" mainClass:@"A"
+                                             programArguments:@[] memoryMB:0
+                                                         error:&err] == nil);
         ok(rejected && err.code == A2PojavArgvErrorClasspathDuplicated,
            [NSString stringWithFormat:@"jvmArguments 含 %@ ⇒ 拒绝（ClasspathDuplicated）",
             form.firstObject]);
@@ -248,25 +262,42 @@ static void TestRejectClasspathDuplicated(void) {
 }
 
 static void TestRejectJarMode(void) {
-    A2BackendRequest *req = MakeRequest(kJH, @[ @"-jar", @"/x.jar" ], @"/tmp/a.jar", @"A", @[], 0);
     NSError *err = nil;
-    ok([A2PojavArgvBuilder planWithRequest:req error:&err] == nil, @"-jar 进选项区 ⇒ 拒绝");
+    ok([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[ @"-jar", @"/x.jar" ]
+                                  classpath:@"/tmp/a.jar" mainClass:@"A"
+                           programArguments:@[] memoryMB:0 error:&err] == nil,
+       @"-jar 进选项区 ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorJarMode, @"错误码 = JarMode");
 }
 
 static void TestRejectEmptyJvmArg(void) {
-    A2BackendRequest *req = MakeRequest(kJH, @[ @"-Dx=1", @"" ], @"/tmp/a.jar", @"A", @[], 0);
     NSError *err = nil;
-    ok([A2PojavArgvBuilder planWithRequest:req error:&err] == nil, @"VM 选项区有空串 ⇒ 拒绝");
+    ok([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[ @"-Dx=1", @"" ]
+                                  classpath:@"/tmp/a.jar" mainClass:@"A"
+                           programArguments:@[] memoryMB:0 error:&err] == nil,
+       @"VM 选项区有空串 ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorEmptyJvmArgument, @"错误码 = EmptyJvmArgument");
 }
 
 static void TestRejectAbsurdMemory(void) {
     // 8 GiB 传成字节：8589934592 MB ⇒ 若不挡，会拼出 -Xmx8589934592M
-    A2BackendRequest *req = MakeRequest(kJH, @[], @"/tmp/a.jar", @"A", @[], 8589934592);
     NSError *err = nil;
-    ok([A2PojavArgvBuilder planWithRequest:req error:&err] == nil, @"memoryMB 量级离谱 ⇒ 拒绝");
+    ok([A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[] classpath:@"/tmp/a.jar"
+                                  mainClass:@"A" programArguments:@[] memoryMB:8589934592
+                                      error:&err] == nil,
+       @"memoryMB 量级离谱 ⇒ 拒绝");
     eqInt(err.code, A2PojavArgvErrorMemoryOutOfRange, @"错误码 = MemoryOutOfRange");
+}
+
+/// 经 `A2BackendRequest` 的那条路也要有一条：证明「门面入口」与低层入口结论一致。
+static void TestRequestPathAgrees(void) {
+    A2BackendRequest *req = MakeRequest(kJH, @[], @"/tmp/a.jar", @"A", @[], 512);
+    NSError *lowErr = nil, *reqErr = nil;
+    A2PojavArgvPlan *low = [A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[]
+                                                      classpath:@"/tmp/a.jar" mainClass:@"A"
+                                               programArguments:@[] memoryMB:512 error:&lowErr];
+    A2PojavArgvPlan *viaReq = [A2PojavArgvBuilder planWithRequest:req error:&reqErr];
+    eqArgv(viaReq.arguments, low.arguments, @"两条入口组出的 argv 逐字一致");
 }
 
 #pragma mark - 边界与幂等
@@ -305,14 +336,12 @@ int main(void) {
         TestXmxNotDuplicated();
         TestXmxSeparatedForm();
         printf("== 逐条拒绝 ==\n");
-        TestRejectNoJavaHome();
-        TestRejectRelativeJavaHome();
-        TestRejectNoMainClass();
-        TestRejectNoClasspath();
+        TestRejectViaLowLevel();
         TestRejectClasspathDuplicated();
         TestRejectJarMode();
         TestRejectEmptyJvmArg();
         TestRejectAbsurdMemory();
+        TestRequestPathAgrees();
         printf("== 边界与幂等 ==\n");
         TestEmptyProgramArgs();
         TestDeterministic();

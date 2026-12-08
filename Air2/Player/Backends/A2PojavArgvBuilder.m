@@ -97,12 +97,26 @@ static BOOL A2ArgvHasMaxHeapOption(NSArray<NSString *> *jvmArguments) {
                           message:@"request 为空（没有可组装的启动请求）"
                             error:error];
     }
+    return [self planWithJavaHome:request.javaHome
+                     jvmArguments:request.jvmArguments
+                        classpath:request.classpath
+                        mainClass:request.mainClass
+                 programArguments:request.programArguments
+                         memoryMB:request.memoryMB
+                            error:error];
+}
 
++ (nullable A2PojavArgvPlan *)planWithJavaHome:(nullable NSString *)javaHome
+                                  jvmArguments:(nullable NSArray<NSString *> *)jvmArguments
+                                     classpath:(nullable NSString *)classpath
+                                     mainClass:(nullable NSString *)mainClass
+                              programArguments:(nullable NSArray<NSString *> *)programArguments
+                                      memoryMB:(NSInteger)memoryMB
+                                         error:(NSError *_Nullable *_Nullable)error {
     // ---- ① 必需字段 ----
     // 空值一律**拒绝**而不是"用默认值补"：javaHome 空会摸到 /bin/java，
     // classpath 空会得到一个必然 NoClassDefFoundError 的启动 —— 两者都在
     // JVM 深处失败，日志离现场很远。
-    NSString *javaHome = request.javaHome;
     if (javaHome.length == 0) {
         return [self failWithCode:A2PojavArgvErrorNoJavaHome
                           message:@"request.javaHome 为空"
@@ -115,20 +129,23 @@ static BOOL A2ArgvHasMaxHeapOption(NSArray<NSString *> *jvmArguments) {
                                    javaHome]
                             error:error];
     }
-    if (request.mainClass.length == 0) {
+    if (mainClass.length == 0) {
         return [self failWithCode:A2PojavArgvErrorNoMainClass
-                          message:@"request.mainClass 为空"
+                          message:@"mainClass 为空"
                             error:error];
     }
-    if (request.classpath.length == 0) {
+    if (classpath.length == 0) {
         return [self failWithCode:A2PojavArgvErrorNoClasspath
-                          message:@"request.classpath 为空"
+                          message:@"classpath 为空"
                             error:error];
     }
 
     // ---- ② 选项区合法性（每一条都是"HotSpot 不报错但行为错"的输入）----
-    NSArray<NSString *> *jvmArguments = request.jvmArguments ?: @[];
-    for (NSString *arg in jvmArguments) {
+    // nil 归一成空数组：`addObjectsFromArray:nil` 会抛异常，而 `for (x in nil)` 不会 ——
+    // 两者行为不一致比"少一个参数"难查得多。
+    NSArray<NSString *> *jvmArgs = jvmArguments ?: @[];
+    NSArray<NSString *> *progArgs = programArguments ?: @[];
+    for (NSString *arg in jvmArgs) {
         if (arg.length == 0) {
             return [self failWithCode:A2PojavArgvErrorEmptyJvmArgument
                               message:@"request.jvmArguments 里有空串（VM 选项区不允许空参数）"
@@ -152,50 +169,50 @@ static BOOL A2ArgvHasMaxHeapOption(NSArray<NSString *> *jvmArguments) {
 
     // ---- ③ 补 -Xmx（缺了才补）----
     NSInteger appendedMB = 0;
-    if (A2ArgvHasMaxHeapOption(jvmArguments)) {
+    if (A2ArgvHasMaxHeapOption(jvmArgs)) {
         // 已有 ⇒ 不动。调用方的值优先 —— 本类不是预算决策者。
-    } else if (request.memoryMB > 0) {
-        if (request.memoryMB > kA2PojavArgvMaxPlausibleMB) {
+    } else if (memoryMB > 0) {
+        if (memoryMB > kA2PojavArgvMaxPlausibleMB) {
             return [self failWithCode:A2PojavArgvErrorMemoryOutOfRange
                               message:[NSString stringWithFormat:
-                                       @"request.memoryMB=%ld 超过合理上界 %ld MB（多半是单位传成了字节）",
-                                       (long)request.memoryMB, (long)kA2PojavArgvMaxPlausibleMB]
+                                       @"memoryMB=%ld 超过合理上界 %ld MB（多半是单位传成了字节）",
+                                       (long)memoryMB, (long)kA2PojavArgvMaxPlausibleMB]
                                 error:error];
         }
-        appendedMB = request.memoryMB;
+        appendedMB = memoryMB;
     }
 
     // ---- ④ 拼接 ----
-    NSMutableArray<NSString *> *argv = [NSMutableArray arrayWithCapacity:jvmArguments.count + 8];
+    NSMutableArray<NSString *> *argv = [NSMutableArray arrayWithCapacity:jvmArgs.count + 8];
     NSString *javaBinary = [javaHome stringByAppendingPathComponent:@"bin/java"];
     [argv addObject:javaBinary];                 // argv[0]：a2_launch 的 R3 会丢弃它
-    [argv addObjectsFromArray:jvmArguments];
+    [argv addObjectsFromArray:jvmArgs];
     if (appendedMB > 0) {
         [argv addObject:[NSString stringWithFormat:@"-Xmx%ldM", (long)appendedMB]];
     }
     [argv addObject:@"-cp"];
-    [argv addObject:request.classpath];
-    [argv addObject:request.mainClass];
-    [argv addObjectsFromArray:request.programArguments ?: @[]];
+    [argv addObject:classpath];
+    [argv addObject:mainClass];
+    [argv addObjectsFromArray:progArgs];
 
     // ---- ⑤ 判据行 ----
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
     [notes addObject:[NSString stringWithFormat:@"argv0=%@", javaBinary]];
-    [notes addObject:[NSString stringWithFormat:@"jvm-args=%lu", (unsigned long)jvmArguments.count]];
+    [notes addObject:[NSString stringWithFormat:@"jvm-args=%lu", (unsigned long)jvmArgs.count]];
     if (appendedMB > 0) {
         [notes addObject:[NSString stringWithFormat:
-                          @"xmx=补 -Xmx%ldM（jvmArguments 未给；request.memoryMB=%ld）",
-                          (long)appendedMB, (long)request.memoryMB]];
-    } else if (A2ArgvHasMaxHeapOption(jvmArguments)) {
+                          @"xmx=补 -Xmx%ldM（jvmArguments 未给；memoryMB=%ld）",
+                          (long)appendedMB, (long)memoryMB]];
+    } else if (A2ArgvHasMaxHeapOption(jvmArgs)) {
         [notes addObject:@"xmx=沿用 jvmArguments 里的 -Xmx（不重复补）"];
     } else {
-        [notes addObject:@"xmx=未给（request.memoryMB<=0 且 jvmArguments 无 -Xmx）"
+        [notes addObject:@"xmx=未给（memoryMB<=0 且 jvmArguments 无 -Xmx）"
                       @"→ JVM 默认堆，iOS 上易被 jetsam 静默杀"];
     }
     [notes addObject:@"cp=唯一一处（-cp）"];
-    [notes addObject:[NSString stringWithFormat:@"main=%@", request.mainClass]];
+    [notes addObject:[NSString stringWithFormat:@"main=%@", mainClass]];
     [notes addObject:[NSString stringWithFormat:@"program-args=%lu",
-                      (unsigned long)(request.programArguments ?: @[]).count]];
+                      (unsigned long)progArgs.count]];
 
     return [[A2PojavArgvPlan alloc] initWithArguments:argv
                                                 notes:notes

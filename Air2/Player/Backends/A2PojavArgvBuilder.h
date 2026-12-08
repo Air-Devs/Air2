@@ -71,6 +71,21 @@ FOUNDATION_EXPORT NSString *const A2PojavArgvErrorDomain;
 + (nullable A2PojavArgvPlan *)planWithRequest:(A2BackendRequest *)request
                                         error:(NSError *_Nullable *_Nullable)error;
 
+/// ★低层入口（等价于上一个，只是不经过 `A2BackendRequest`）★。
+///
+/// 为什么公开它：`A2BackendRequest` 的指定初始化器里有
+/// `NSParameterAssert(mainClass.length > 0)`,**Debug 下根本构造不出非法的 request**
+/// —— 于是本类那几条「空值拒绝」就成了不可测的代码。而 Release 构建会定义
+/// `NS_BLOCK_ASSERTIONS`，assert 被编译掉 ⇒ 那些防御恰恰在最需要它的构建里才生效。
+/// 把校验放进纯函数入口，测试才能真的走一遍它们。
++ (nullable A2PojavArgvPlan *)planWithJavaHome:(nullable NSString *)javaHome
+                                  jvmArguments:(nullable NSArray<NSString *> *)jvmArguments
+                                     classpath:(nullable NSString *)classpath
+                                     mainClass:(nullable NSString *)mainClass
+                              programArguments:(nullable NSArray<NSString *> *)programArguments
+                                      memoryMB:(NSInteger)memoryMB
+                                         error:(NSError *_Nullable *_Nullable)error;
+
 @end
 
 NS_ASSUME_NONNULL_END
