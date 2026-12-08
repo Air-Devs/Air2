@@ -67,6 +67,22 @@ bash scripts/lint_structure.sh                # 基线没坏
 - **B-3c 与 S7 同批**；`ios_uikit_bridge.m` 的 `A2RootViewController` 引用必须改成
   协议注入（隔离区不得 import `App/`），否则 `verify_backend_boundary.py` R2 会红。
 
+> **B-3b 实测闭包（2026-12-08，`git show …JavaLauncher.m | grep`）** —— 比上表更轻：
+> 3508 行里对簇外的引用只有**一处**真依赖，其余都是文件内自足或字符串反射：
+>
+> | 符号 | 出现 | 形态 | 结论 |
+> |---|---:|---|---|
+> | `A2MemorySettings` | 7 | `#import` + 4 处调用（`:1871/1877/1878/1879`，同一函数内） | ★唯一真缺口★ ⇒ ADR-030 的 `PojavMemoryProjection` |
+> | `ZinkConfig` | 7 | 已在隔离区（原样搬） | ✅ 闭包自洽 |
+> | `SurfaceViewController` | 5 | 全部是 `NSClassFromString(@"SurfaceViewController")` + 注释（`:2011`） | ✅ **不需要 import** ⇒ 不触碰 R2 |
+> | `ameInstallCrashCapture` | 4 | 文件内 `static` 定义（`:297`） | ✅ 能编；O3（崩溃捕获只留 `A2CrashGuard`）属接线期的事 |
+> | `gJvmUsedInProcess` | 7 | 文件内 `static` 变量（`:928`，getter `:931`） | ✅ 能编；O1 的「谁是 JVM 唯一真相」要在 S5 之前改成问 `A2JvmHost` |
+> | `A2GameLaunchCoordinator` / `A2JITLauncher` | 0 / 0 | 不出现 | SOURCES.md §4 的计数是**整份快照**的，不是这个文件的 |
+>
+> ⇒ 搬运动作只有：加 `#import "PojavMemoryProjection.h"`、删 `#import "A2MemorySettings.h"`、
+> 改那 4 行。**探针来源是唯一需要设计的地方**（`A2LaunchRunner +currentMemoryProbe` 在 Bridge 层，
+> 隔离区不该反向依赖它 ⇒ 由门面在 S5 时经参数注入，B-3b 只留一个明确的注入点）。
+
 > ★不要搬 `Controls/`（38 个文件）★：ADR-028 已裁决控件只留主线一套。
 > `Input/input_bridge_v3.m` 与 `GyroInput.m` 同样 import `SurfaceViewController.h`，
 > 属于 S7 那一批。
