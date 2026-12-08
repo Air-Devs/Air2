@@ -1125,3 +1125,74 @@
   2. B-3b 只剩 `JavaLauncher.m` 一件大事（`ZinkConfig` → Phase 5，`A2MemorySettings`
      → `A2LaunchMemory`）；
   3. B-3c（`ios_uikit_bridge.m` / `PLLogOutputView.m`）与 S7 同批。
+
+---
+
+## ADR-030：B-3b 的适配边界 —— `JavaLauncher.m` 三处缺件分别「原样搬 / 改接 / 只搬声明」
+
+- **状态**：已接受（2026-12-08，B-3b 开工前逐 `#import` 实测得出）
+- **日期**：2026-12-08
+- **背景**：
+  `docs/PHASE3-POJAV-WIRING.md` §2 把 `JavaLauncher.h/.m`（83 / **3508** 行）列为 B-3b，
+  并写「`ZinkConfig.h`（Phase 5 才定）、`A2MemorySettings.h` → 改接 `A2LaunchMemory`」。
+  那句话是**方向**，不是方案 —— 3508 行边搬边改是这次最容易翻车的一步，所以先把
+  「到底缺什么、每一处怎么处理」钉死再动手。
+
+  实测 `JavaLauncher.m` 的 `#import`（`git show origin/fix/logging-pojav-renderer:Air2/Player/Context/JavaLauncher.m`）
+  共 11 条，本仓不缺的是 8 条（`utils.h` / `PLProfiles.h` / `LauncherPreferences.h` /
+  `AmeLaunchProgress.h` / `A2Logger.h` 已有；`config.h` / `environ.h` / `PLPreferences.h` 在 `Contract/`），
+  真正缺的只有 3 条：
+
+  | 缺件 | 上游位置/规模 | 本仓现状 | 结论 |
+  |---|---|---|---|
+  | `ZinkConfig.h` | `Air2/Player/Renderer/ZinkConfig.{h,m}`，652 行 | 无 | **原样搬**（见决定 1） |
+  | `A2MemorySettings.h` | `Air2/UI/Screens/Settings/…` | ★**同名但完全不同的类**★：本仓 `A2MemorySettings` 是**设置页构建器**（`+ (A2SettingsSection *)buildWithHost:`，声明在 `Air2/UI/Screens/Settings/A2SettingsSections.h:62`），上游那个有 `shared.effectiveHeapMB` / `deviceMemoryMB` / `processLimitMB` / `mode` 四个成员 | **改接**，且**禁止**靠 `#import "A2SettingsSections.h"` 蒙混（见决定 2） |
+  | `ios_uikit_bridge.h` / `PLLogOutputView.h` | `Air2/Player/Support/…`，46 / 31 行 | 无（B-3a 只搬了 `.m` 的同批兄弟，这两个头还没搬） | **只搬声明**（.m 属 B-3c，见决定 3） |
+
+- **决定**：
+
+  1. **`ZinkConfig` 原样搬，不写替身。** 理由：它 652 行**没有自己的存储** —— 全部输入来自
+     `getPrefObject(@"zink.…")`（`ZinkConfig.m:372/409/413/416/419/450/471/486/529/537`），
+     全部输出是 `setenv` + 一段 `activeConfigSummary` 串。而 `getPrefObject` 是
+     `PLPreferences` 的接口，其实现按 ADR-029 已经决定由壳转调 `A2Settings`
+     ⇒ **「第二套真相」的入口本来就被壳堵住了**，ZinkConfig 搬进来不新增入口。
+     ★不要为了「zink 还没做」先写一个假 ZinkConfig★：那会立刻造出第二套 zink 配置语义。
+     搬进来后它是**随包不启用**：只有渲染器选中 zink 时才被调用（`JavaLauncher.m:1588-1591`）。
+
+  2. **`A2MemorySettings` 必须改名改接，且这是一处「名字陷阱」。**
+     上游 `JavaLauncher.m` 要的是**内存档位模型**（可读的 `effectiveHeapMB` 等），
+     本仓 `A2MemorySettings` 是**设置页的一段 UI**，两者同名不同物。
+     若照字面 `#import "A2MemorySettings.h"`，本仓没有这个头 ⇒ 编译失败（这是**好事**，
+     会当场暴露）；真正的危险是有人「顺手」把它改成 `#import "A2SettingsSections.h"`
+     —— 那一步同时踩两条线：`UI/` 被隔离区 import（`verify_backend_boundary.py` R2 红），
+     且形状对不上（没有 `effectiveHeapMB`）。
+     ⇒ 做法：在隔离区新增 `PojavMemoryProjection`（纯函数），入参 = `A2MemoryProbe`
+     （`Air2/Utils/A2LaunchMemory.h`）+ `A2Settings` 的内存档位键，出参 = `heapMB` 与
+     一行可打日志的判据；`JavaLauncher.m` 的 4 处调用点（`:1868-1879`）改为调它。
+     **`.h` 同名类不共存**：隔离区不新增叫 `A2MemorySettings.h` 的文件。
+
+  3. **`ios_uikit_bridge.h` / `PLLogOutputView.h` 只搬头（声明），`.m` 仍留 B-3c。**
+     头里只有协议/函数声明，无 `SurfaceViewController` 依赖；两个 `.m` 才是 import
+     `App/` 的那两个文件。**不要**因为「反正都要搬」把头对应的 `.m` 一起搬进来。
+
+- **理由**：
+  - B-3b 的目标是「3508 行搬进来后能编、能读」，不是「把 Pojav 全搬完」。三处缺件里只有
+    `A2MemorySettings` 真的需要新代码，另两处是「搬」与「不搬」的判断。
+  - 判据全部可离线验证：`check_pojav_quarantine.py` 的 iOS 语法门（macOS runner）+
+    `verify_backend_boundary.py` 的 R2 + 新增单测。不需要设备。
+
+- **代价 / 风险**：
+  - `ZinkConfig.m` 会随包（约 30 KB 源码，非资源），但 zink 运行时（`libglxshim` /
+    `libEGL_mesa`）**现在不在包内**（只有 `libMoltenVK.dylib`）⇒ 这段代码在真机上
+    短期内跑不到。这是**已知且接受**的：它进包是为了让 `JavaLauncher.m` 闭包自洽，
+    不是为了现在启用 zink。
+  - `PojavMemoryProjection` 与上游 `A2MemorySettings` 的取值会有差异（上游有「自动/手动」
+    两档 + 设备物理内存上限）。差异点必须在投影里**逐条写注释 + 断言**，否则真机上
+    「内存比上游小」这类问题要靠猜。
+
+- **落地顺序**：
+  1. 搬两个 UI 头 + `ZinkConfig.{h,m}`（不改一行代码）；
+  2. 写 `PojavMemoryProjection` + 单测（纯函数，先有测试再改调用点）；
+  3. 搬 `JavaLauncher.{h,m}`，只改 `A2MemorySettings` 那 4 处；
+  4. 跑 `check_pojav_quarantine.py`（macOS 上必须真跑，不能是「跳过」）+
+     `verify_backend_boundary.py`。

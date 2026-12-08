@@ -50,9 +50,9 @@ bash scripts/lint_structure.sh                # 基线没坏
 | **b** | `Context/PLPreferences.m` | 623 | `config.h`（已搬）+ `UIKit+hook.h`（`Natives/Support`，R2 允许）+ `A2JREManager` 无关 → 可搬 |
 | **a** | `Context/LauncherPreferences.h` | 82 | ✅ **已搬（只要头）** |
 | **b** | `Context/LauncherPreferences.m` | 564 | `A2JREManager.h` → 同 `PLProfiles.m` 的处理 |
-| **a** | `Support/ios_uikit_bridge.h` | 46 | **只要头**：`JavaLauncher.m` 依赖它 |
-| **a** | `Support/PLLogOutputView.h` | 31 | 同上 |
-| **b** | `Context/JavaLauncher.h/.m` | 83/3508 | `ZinkConfig.h`（渲染器，Phase 5 才定）、`A2MemorySettings.h` → 改接 `A2LaunchMemory` |
+| **a** | `Support/ios_uikit_bridge.h` | 46 | **只要头**（B-3b 前置，尚未搬）：`JavaLauncher.m` 依赖它；`.m` 属 B-3c |
+| **a** | `Support/PLLogOutputView.h` | 31 | 同上（只要头，尚未搬） |
+| **b** | `Context/JavaLauncher.h/.m` | 83/3508 | 缺 3 件：`ZinkConfig.h`（**原样搬**）、`A2MemorySettings.h`（**改接 `PojavMemoryProjection`**，本仓同名类是 UI 设置页，勿 import）、两个 UI 头 ⇒ 方案见 **ADR-030** |
 | **c** | `Support/ios_uikit_bridge.m` | 345 | import `SurfaceViewController.h` **和** `A2RootViewController.h`（`Air2/App/` ⇒ ★R2 直接违规★）⇒ 必须改接，不能原样搬 |
 | **c** | `Support/PLLogOutputView.m` | 269 | import `SurfaceViewController.h` + `PLCrashView.h` |
 
@@ -61,8 +61,8 @@ bash scripts/lint_structure.sh                # 基线没坏
 - **B-3a 可以现在就做**（不需要设备、不需要 `SurfaceViewController`）：搬完后
   `python3 scripts/check_pojav_quarantine.py` 必须在 macOS runner 上**真的**跑过语法门
   （本机 Linux 会打印"跳过"，那不是绿）；
-- **B-3b 要先定适配方案**（`ZinkConfig` 的临时替身 / `A2MemorySettings` 的转调），
-  否则 `JavaLauncher.m` 一进来就编不过 —— 而它 3508 行，不建议边搬边改；
+- **B-3b 要先定适配方案**（`ZinkConfig` 原样搬 / `A2MemorySettings` → `PojavMemoryProjection`），
+  否则 `JavaLauncher.m` 一进来就编不过 —— 而它 3508 行，不建议边搬边改。方案已定：**ADR-030**；
 - **B-3c 与 S7 同批**；`ios_uikit_bridge.m` 的 `A2RootViewController` 引用必须改成
   协议注入（隔离区不得 import `App/`），否则 `verify_backend_boundary.py` R2 会红。
 

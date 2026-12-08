@@ -1254,8 +1254,8 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 | 版本段 | 自研 self | Pojav | 备注 |
 |---|---|---|---|
 | 1.0–1.12.2 | ✅ 能跑 | 未在 Air2 内验证 | self 走 **LWJGL 3.3.3 + lwjglx 兼容层 + KW gl4es**（`A2LaunchSession` 里 `wantsLWJGL2=NO`） |
-| 1.13–1.16.5 | ❌ 不能 | ✅（其他启动器验过） | 固定管线 GL 无转译接线；**当前 Air2 内无人接线 ⇒ 实际不可启动** |
-| 1.17–26.x | ✅ 能跑 | 可选/实验 | 1.20.0 不存在，下界即 1.20 / 1.20.1 |
+| 1.13–1.16.5 | ❌ 不能 | ✅（其他启动器验过） | 固定管线 GL 无转译接线；**当前 Air2 内无人接线 ⇒ 实际不可启动**。★根因是渲染器，不是启动链★（sfpew 既没进包也没接线，见第十三章） |
+| 1.17–26.x | ⚠️ 1.20.1 起 ✅ / 1.17–1.20.0 ❌ | 可选/实验 | 1.20.0 不存在，下界即 1.20 / 1.20.1。**1.17–1.20.0 同样是渲染器缺口**（GL 3.2 core 无渲染器可用），详见第十三章 |
 
 对应提交 `006cd34`：`A2BackendCapabilities` 给 self 补 java-8 + `supportsLegacyLWJGL2=YES`；
 矩阵 1.7~1.12 默认改 self、≤1.6.4 由「不支持」改 self；三段联动测试同步。
@@ -1309,3 +1309,72 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
    可执行操作单：每步改什么、验证锚点、怎么回滚）与 `docs/PHASE2-CUTOVER.md`；
 3. 想确认「没回归」：`bash scripts/lint_structure.sh` +
    `python3 tests/Backend/run_backend_tests.py`（后者需 macOS）。
+
+---
+
+## 第十三章 2026-12-08：现状、下一步、以及「什么时候算做完」
+
+> 这一章回答三个问题，答案都**只引用代码事实**（脚本输出），不引用计划文档的乐观口径。
+
+### 13.1 现在到哪了（一句话版）
+
+**协议层与门面层做完了，搬运算完 60%，接线一步没做。** 判据一条命令：
+
+```bash
+python3 scripts/check_wiring_readiness.py    # 当前 0 / 4
+```
+
+| 已成形 | 证据 |
+|---|---|
+| 协议 + 策略 + 请求 + 宿主 + 矩阵（`Core/Backend/` 6 组） | `tests/Backend/` 7 个测试程序、**478 条断言**，CI 真跑 |
+| 入口策略全链显式（`A2JvmEntryPolicy`：capabilities→decision→request→host） | host 在 `ops.forceEntry` 缺失时 **fail closed**，不静默退化 |
+| `A2PojavBackend` 门面（第二个真实实现） | 启动路径 `NO + NotWired`；不碰 native |
+| 就绪度脚本（把「还差什么」变成代码事实）+ lint 第 12 段 | `scripts/check_wiring_readiness.py`，含 9 条阴性对照自测 |
+| B-3a 搬运（`Contract/` 9 个文件，含 2187 行 `utils.m`） | iOS 语法门 8/8 通过（macOS runner 真跑） |
+| profile / runtime 投影（上游取值优先级做成纯函数） | 89 条断言；查出上游 3 处「安静地不对」 |
+
+**还差 4 项（即 0/4 的四项）**：`ops.forceEntry` 仍 `NULL`（R1）／隔离区没有 `JavaLauncher.m`（R2）／
+`air2-pojav-core.jar` 没进包（R3）／门面仍返回 `NotWired`（R4）；另有 Phase 2 的
+`A2LaunchRunner` 调用点未切（按纪律**故意不动**）。
+
+### 13.2 下一步做什么（按依赖排序，每步都有离线判据）
+
+| 序 | 动作 | 解掉 | 离线判据 | 风险 |
+|---|---|---|---|---|
+| 1 | **B-3b**：搬 `ios_uikit_bridge.h` / `PLLogOutputView.h`（只头）+ `ZinkConfig.{h,m}`，写 `PojavMemoryProjection`，再搬 `JavaLauncher.{h,m}` | R2 | `check_pojav_quarantine.py` 语法门真跑 + R2 绿 | ★最高★ 3508 行，方案已由 **ADR-030** 钉死（含 `A2MemorySettings` 同名不同物的陷阱） |
+| 2 | **S4**：native 增「按次指定入口」函数 + 接 `ops.forceEntry` | R1 | `check_wiring_readiness.py` R1 变 ✓；单测覆盖 `EntryUnsupported`→成功两态 | 中：只新增函数，不改 `a2_launch.m` 的注入逻辑 |
+| 3 | **S3**：`PLPreferences` / `PLProfiles` 两个壳转调 | ADR-029 的落实 | `grep -c "writeToFile\|NSUserDefaults"` 不增加 | 低：纯转发 |
+| 4 | **S6**：`air2-pojav-core.jar` 进 `gen_xcodeproj.py` 脚本阶段 | R3 | `verify_pbxproj.py` + 生成器 dry-run | 低 |
+| 5 | **S5**：门面接线（`launchWithRequest:` 走 request → host） | R4 → 4/4 | 单测 + 就绪度 4/4 | 中：必须保持 self 链零改动 |
+
+1–4 全部**不需要设备**；5 的代码也不需要设备，但**它的"对"只能靠真机证明**。
+
+### 13.3 什么时候能算「双后端做完」
+
+「做完」只有一个定义，就是 `docs/PHASE3-POJAV-WIRING.md` §11 的 **Gate 4** 五条
+（就绪度 4/4 + 1.13.2/1.14.4/1.16.5 进主菜单 + 1.12.2/26.2 的 self 回归不破 + B2 120s 心跳 + ADR 记账）。
+按「离线可做 / 必须设备」拆开看：
+
+| 段落 | 内容 | 所需条件 | 估时 |
+|---|---|---|---|
+| A. 代码侧到 4/4 | 上表 1–5 | 无（CI 可证） | **3–5 个无人值守轮次**（按每轮 6–10 提交、含 CI 往返，约 3–5 天机时） |
+| B. Gate 4 的真机三条 | 1.13.2 / 1.14.4 / 1.16.5 各进主菜单 | 设备 | 设备到位后 **2–4 天**（乐观） |
+| C. Phase 5 surface + 6 输入 + 7 灰度 | `SurfaceViewController` 3826 行接 ADR-028、`A2InputMap` sink、开关灰度 | 设备 | 设备到位后 **再 3–5 天** |
+| D. 回归（self 链） | 1.12.2 / 26.2 各启动一次 | 设备 | 0.5 天 |
+
+**结论口径**：设备回来后 **1 周内**可以关掉 Gate 4（B+D）；「双后端整体可用」（含 surface/输入/灰度）
+设备回来后 **2 周内**。若设备一直不回，代码侧最多再推 **3–5 轮**就撞到「必须有真机才能判对错」的墙
+—— 那之后继续写只会增加未验证代码的面积，不会再提高"一遍过"的概率。
+
+### 13.4 ★必须记在排期外的外部闸门：渲染器覆盖（2026-12-08 开发者口述）
+
+自研后端**不能启动 1.13–1.20.0**，**原因之一是渲染器**，不是启动链：
+
+| 版本段 | 唯一可能的渲染器 | 现状 |
+|---|---|---|
+| 1.13–1.16.5 | **sfpew**（SimpleFPEWrapper，固定管线→GLSL） | 随仓，但**打包通配不覆盖 `Frameworks/sfpew/`** ⇒ 连包都没进，本体零引用 |
+| 1.17–1.20.0 | **zink / ANGLE**（将来项） | zink 缺 `libglxshim` / `libEGL_mesa`（只有 `libMoltenVK`）；`libtinygl4angle` 只报 ES 语义 |
+| 1.20.1+ | metallum | ✅（已实测） |
+
+⇒ 这段缺口**不要记到本分支的账上**，也不要用「给 1.13–1.20 换默认后端」来假装解决。
+落地口径见 `docs/COMPAT-MATRIX.md` §2.1；矩阵侧的对应修改是「把承诺收窄」，不是「补代码」。
