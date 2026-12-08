@@ -1196,3 +1196,59 @@
   3. 搬 `JavaLauncher.{h,m}`，只改 `A2MemorySettings` 那 4 处；
   4. 跑 `check_pojav_quarantine.py`（macOS 上必须真跑，不能是「跳过」）+
      `verify_backend_boundary.py`。
+
+---
+
+## ADR-031：Pojav 门面「已接线但默认关」—— 开关是 provider，不是设置项直读
+
+- **状态**：已接受（2026-12-08，S5 落地当天）
+- **日期**：2026-12-08
+- **背景**：
+  B-3 的四项前置（R1 按次入口 / R2 启动器搬入 / R3 jar 进包 / R4 门面接线）已全部完成，
+  `check_wiring_readiness.py` = 4 / 4。但 **4/4 只证明「代码路径存在」，不证明「跑得起来」**：
+  这条路上一次真机启动都没有过，而它后面还压着整个 surface（S7，`SurfaceViewController`
+  3826 行未接）。如果这时让 `launchWithRequest:` 直接真启动，后果是：用户在 1.13–1.16.5
+  上点启动 ⇒ 走 Pojav 链 ⇒ JVM 起来了、主类跑了、**没有 surface** ⇒ 黑屏或崩在 Java 侧，
+  而失败现象与「后端没接线」完全一样，排查成本极高。
+
+- **决定**：
+
+  1. **门面接线完成，但默认关。** `A2PojavBackend.launchWithRequest:` 的完整路径
+     （argv → 环境 → `A2JvmHost` → JLI）已经写好并单测覆盖，但受闸门控制：
+     未注入 provider 或 provider 返回 `NO` 时，**只**返回 `A2PojavBackendErrorDisabled`，
+     一个字节的 native 都不碰 ⇒ 生产行为与接线前**逐字相同**。
+
+  2. **开关是注入的 provider，不是门面直读设置项。**
+     `+setEnablementProvider:(BOOL (^)(void))`，语义与 `A2JvmHost setNativeOps:` 同款：
+     装配在外层（App 层读 `A2Settings`），判断在内层。三个理由：
+     - 门面不依赖设置系统 ⇒ 单测能在一个进程里跑「关 → 开 → 关」三态；
+     - 设置项改了**立刻生效**（每次调用现取，不缓存）；
+     - 「谁能打开 Pojav」这件事留在 App 层，将来做灰度/A-B 不用改后端。
+
+  3. **`setenv` 归门面，且只在建 VM 之前做一次。** 这是全仓唯一一处"故意写进程全局状态"
+     的地方，理由必须写下来：Pojav 的 Java 侧靠 `System.getenv("POJAV_HOME")` 定位游戏
+     目录与 JRE，而 JVM 继承**进程**环境 —— 晚一步就设不进去。它**不跨启动泄漏**，
+     因为 O1 保证一个进程只建一次 VM，之后不会再有"另一次启动"被它影响。
+     每一处改动（旧值 → 新值）都进判据行 `[POJAV-BACKEND] launch … env=[…]`。
+
+  4. **五条错误码必须分开，不许合并成"启动失败"。** 它们对应 UI 的四种不同处置：
+     `Disabled`（去设置开）/ `WrongBackend`（开发期错误，打日志）/
+     `InvalidRequest`（显示具体字段名）/ `AlreadyCreated`（**引导重启**，不是报错）/
+     `LaunchFailed`（走 relaunch）。合并之后 UI 只能显示"未知错误"。
+
+- **理由**：
+  - 「已接线」与「已启用」是两件事，混在一起就无法表达"代码好了但还不能放用户用"这个真实状态；
+  - 默认关让**回滚变成一行**（`setEnablementProvider:nil`），不需要改代码、不需要发版；
+  - 4/4 是 Gate 4 的第一条，不是最后一条 —— 剩下四条全部要设备。
+
+- **代价 / 风险**：
+  - 「默认关」会被误读成"还没做"。⇒ 用 `statusLine` 的 `wired=YES armed=0` 两个字段区分，
+    并在 `docs/PHASE3-POJAV-WIRING.md` §6.2 写明五条状态与 UI 处置的对应表。
+  - 开关打开后仍可能失败：argv/环境这一层已被 41 条断言覆盖，但 **JLI 真建 VM +
+    主类跑起来**这一段没有离线判据。⇒ 打开开关的前提是 Gate 4 第 2/3 条先过。
+
+- **落地顺序**：
+  1. ✅ 门面接线 + 默认关 + 9 组单测（`pojav_backend_tests`，41 条断言）；
+  2. ⬜ App 层注入 provider（读设置项 `backend.pojav.enabled`，默认 NO）—— 与 S7 同批；
+  3. ⬜ 设备回来后：先只对 1.16.5 打开开关跑一次，日志确认
+     `[POJAV-BACKEND] launch … outcome=0`，再放开 1.13.2 / 1.14.4。

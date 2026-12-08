@@ -1273,7 +1273,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 | 0 冻结基线 | 🟡 | 分支/ADR/工程重建/lint 全绿；B1 只到「启动链+进世界 42s」，120s 未采；B2 未录 |
 | 1 协议/策略/状态机 | ✅ | `Core/Backend/` 6 组 + `tests/Backend/` 7 个测试程序，CI 真跑绿 ⇒ **Gate 1 实际已过** |
 | 2 JVM 宿主 | 🟡 | host + 载荷入口 + 5 类边界单测 ✅；**`A2LaunchRunner` 调用点未切**（无设备无法验，故意不动） |
-| 3 搬运隔离 | 🟢 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**未接线**、启动即 `NotWired`）；3.2 **B-3a 完**（`Contract/` 9 件 + 两个 UI 头 + `ZinkConfig`）+ **B-3b 完**（`JavaLauncher.m` 搬入，只改 1 import + 4 行内存档位，ADR-030）；**B-3c** 与 S7 同批。就绪度 **3 / 4**（R2 ✓ / R1 ✓ / R3 ✓） |
+| 3 搬运隔离 | 🟢 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**已接线但默认关**（ADR-031））；3.2 **B-3a 完**（`Contract/` 9 件 + 两个 UI 头 + `ZinkConfig`）+ **B-3b 完**（`JavaLauncher.m` 搬入，只改 1 import + 4 行内存档位，ADR-030）；**B-3c** 与 S7 同批。就绪度 **4 / 4**（R1/R2/R3/R4 全 ✓，但门面**默认关**，见 ADR-031） |
 | 4 旧版本闭合 ★阻断★ | 🟡 | 仅 4.1 的路径/环境投影（48 例）；account/launcher_profiles、java-8 打包、LWJGL2 目录、policy 驱动 JRE 未做 |
 | 5 Surface | ⬜ | `A2BackendSurface` 不存在 |
 | 6 统一输入 | 🟡 | 只落零件（`A2ControlLayoutIO` / `A2KeyCodeMap` / `A2GamepadMath|Binding` + 测试）；未做 `A2InputMap` 改名与 sink |
@@ -1281,7 +1281,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 
 **唯一的用户可见缺口**：1.13~1.16.5 在 Air2 内**点启动会走不通**（矩阵允许 pojav，但 Pojav 后端没接线）。
 「还差什么才能接线」不用读文档：`python3 scripts/check_wiring_readiness.py`
-（读代码事实，当前 3 / 4；已接进 lint 第 12 段，信息性不阻塞）。
+（读代码事实，当前 4 / 4；已接进 lint 第 12 段，信息性不阻塞）。
 计划把 Gate 4 标成阻断项就是因为这个；它的前置是 3.5 与 Phase 4。
 
 **无人值守期间的硬约束（违反即回滚）**：
@@ -1321,7 +1321,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 **协议层与门面层做完了，搬运算完 60%，接线一步没做。** 判据一条命令：
 
 ```bash
-python3 scripts/check_wiring_readiness.py    # 当前 3 / 4（2026-12-08：R2 ✓ / R1 ✓ / R3 ✓）
+python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 ```
 
 | 已成形 | 证据 |
@@ -1329,11 +1329,12 @@ python3 scripts/check_wiring_readiness.py    # 当前 3 / 4（2026-12-08：R2 �
 | 协议 + 策略 + 请求 + 宿主 + 矩阵（`Core/Backend/` 6 组） | `tests/Backend/` 7 个测试程序、**478 条断言**，CI 真跑 |
 | 入口策略全链显式（`A2JvmEntryPolicy`：capabilities→decision→request→host） | host 在 `ops.forceEntry` 缺失时 **fail closed**，不静默退化 |
 | `A2PojavBackend` 门面（第二个真实实现） | 启动路径 `NO + NotWired`；不碰 native |
-| 就绪度脚本（把「还差什么」变成代码事实）+ lint 第 12 段 | `scripts/check_wiring_readiness.py`，含 9 条阴性对照自测 |
+| 就绪度脚本（把「还差什么」变成代码事实）+ lint 第 12 段 | `scripts/check_wiring_readiness.py`，含 10 条阴性对照自测；**4 / 4** |
+| 门面接线（request → argv → 环境 → host） | `pojav_backend_tests` 9 组 41 条；★默认关★，生产行为不变 |
 | B-3a 搬运（`Contract/` 9 个文件，含 2187 行 `utils.m`） | iOS 语法门 8/8 通过（macOS runner 真跑） |
 | profile / runtime 投影（上游取值优先级做成纯函数） | 89 条断言；查出上游 3 处「安静地不对」 |
 
-**还差 1 项（即 3/4 后的那一项）**：门面仍返回 `NotWired`（R4）；另有 Phase 2 的 `A2LaunchRunner` 调用点未切（按纪律**故意不动**）。R2 ✓（`JavaLauncher.m` 已搬）、R1 ✓（`ops.forceEntry` 已接按次入口）、R3 ✓（`air2-pojav-core.jar` 已进脚本阶段）。
+**四项全部就绪（4 / 4）**，但请把这句话读完整：4/4 证明的是**代码路径存在**，不是**跑得起来**。门面接了线但**默认关**（ADR-031），生产行为与接线前逐字相同；Gate 4 剩下四条全部需要设备（见 `PHASE3-POJAV-WIRING.md` §11）。另有 Phase 2 的 `A2LaunchRunner` 调用点未切（按纪律**故意不动**）。
 `air2-pojav-core.jar` 没进包（R3）／门面仍返回 `NotWired`（R4）；另有 Phase 2 的
 `A2LaunchRunner` 调用点未切（按纪律**故意不动**）。
 
@@ -1345,7 +1346,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 3 / 4（2026-12-08：R2 �
 | ~~2~~ | ~~**S4**：native 增「按次指定入口」+ 接 `ops.forceEntry`~~ | ~~R1~~ | ✅ **已完成 2026-12-08**：R1 ✓；`a2_launch.m` 拆成 impl + 两个一行包装，Auto 逐字不变；`-15/-16` 两条 fail-closed 分支；R3 边界改成「入口族」+ impl 唯一性校验（4 条阴性对照） | 改动落在 `a2_launch.m`：只加 3 个判断 + 1 个日志分支，注入逻辑与 argv 组装零改动 |
 | 3 | **S3**：`PLPreferences` / `PLProfiles` 两个壳转调 | ADR-029 的落实 | `grep -c "writeToFile\|NSUserDefaults"` 不增加 | 低：纯转发 |
 | ~~4~~ | ~~**S6**：`air2-pojav-core.jar` 进包~~ | ~~R3~~ | ✅ **已完成 2026-12-08**：`make -s verify-pojav` 前置（25 类/主类/无混入三条判据）+ 拷贝 + `test -f`；`verify_pbxproj.py` 通过 | 无（jar 仅 66 KB） |
-| 5 | **S5**：门面接线（`launchWithRequest:` 走 request → host） | R4 → 4/4 | 单测 + 就绪度 4/4 | 中：必须保持 self 链零改动 |
+| ~~5~~ | ~~**S5**：门面接线~~ | ~~R4~~ | ✅ **已完成 2026-12-08**：`pojav_backend_tests` 9 组 41 条断言；★默认关★（`setEnablementProvider:nil`），生产行为不变 | 真机前不开开关（ADR-031） |
 
 1–4 全部**不需要设备**；5 的代码也不需要设备，但**它的"对"只能靠真机证明**。
 
@@ -1378,3 +1379,18 @@ python3 scripts/check_wiring_readiness.py    # 当前 3 / 4（2026-12-08：R2 �
 
 ⇒ 这段缺口**不要记到本分支的账上**，也不要用「给 1.13–1.20 换默认后端」来假装解决。
 落地口径见 `docs/COMPAT-MATRIX.md` §2.1；矩阵侧的对应修改是「把承诺收窄」，不是「补代码」。
+
+### 13.5 ★4 / 4 之后还差什么★（2026-12-08 实测，四条都不在"代码能力"上）
+
+就绪度 4/4 只说明**四段代码路径都存在**，不说明"点一下就能进游戏"。逐条查过：
+
+| # | 缺什么 | 怎么看出来的（命令） | 什么时候能解 |
+|---|---|---|---|
+| 1 | **没人注入 enablement provider** ⇒ 门面永远 `Disabled` | `grep -rn "setEnablementProvider" Air2/ --include=*.m` ⇒ 只有 `A2PojavBackend.m` 自己 | 与 S7 同批：App 层读设置项 `backend.pojav.enabled`（默认 NO）后注入 |
+| 2 | **没人实例化门面** ⇒ 整套 `A2PojavBackend` 不会被调用 | `grep -rn "A2PojavBackend alloc\|id<A2GameBackend>" Air2/` ⇒ **0 命中** | Phase 2（`A2LaunchRunner` 切到 `A2JvmHost` + 协调方）—— 按纪律**故意不动** |
+| 3 | **surface 未接** ⇒ 即使 JVM 起来也没有画面 | `docs/PHASE3-POJAV-WIRING.md` §8（S7，3826 行） | 设备回来后 |
+| 4 | **1.13–1.16.5 的渲染器不在包里** ⇒ 后端就绪也起不来 | `docs/COMPAT-MATRIX.md` §2.1；`ls Libraries/Frameworks/sfpew/` 与打包通配不重叠 | 外部闸门（zink/ANGLE/sfpew 打包），不属于本分支 |
+
+**结论口径**：本分支的"代码侧"到这里就到底了。第 1/2 条还能写（不需要设备，但会动
+self 链的调用点 —— 那是 Phase 2 的范围，且一旦有 bug 影响**所有版本**，与本轮"稳"的目标相反）；
+第 3/4 条必须有设备或外部依赖。再往下写只是**增加未验证代码面积**，不会提高"一遍过"的概率。

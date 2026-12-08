@@ -4,8 +4,9 @@
 > 它不是设计文档（设计见 `docs/DECISIONS.md` ADR-026/027/028 与
 > `/workspace/Air2-双后端与统一输入系统-设计与实施计划.md`），是**操作单**。
 >
-> 当前状态：`python3 scripts/check_wiring_readiness.py` = **1 / 4**（2026-12-08：R2 启动器已搬入）。
-> 剩下 R1（按次入口）/ R3（jar 进包）/ R4（门面接线）。
+> 当前状态：`python3 scripts/check_wiring_readiness.py` = **4 / 4**（2026-12-08）。
+> 五步全部做完 —— 剩下的全是**必须真机**的（见 §11 Gate 4 的表）。
+> 门面虽然接了线，但**默认关**（`setEnablementProvider:nil`），生产行为与接线前一致。
 
 ---
 
@@ -17,7 +18,7 @@ bash scripts/lint_structure.sh                # 基线没坏
 ```
 
 判据只看代码：`ops.forceEntry` 是否还是 `NULL`、隔离区有没有 `JavaLauncher.m`、
-`air2-pojav-core.jar` 有没有被构建脚本引用、`A2PojavBackend` 是否还返回 `NotWired`。
+`air2-pojav-core.jar` 有没有被构建脚本引用、`A2PojavBackend` 是否已经接线。
 改完一步就跑一次，不要把四项一起做完再验 —— 那样出错时不知道是哪一步。
 
 ---
@@ -118,7 +119,7 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ## 5. S4：强制入口（`ops.forceEntry`）—— ✅ 已完成（2026-12-08）
 
-> 结论先写：R1 已 ✓（`check_wiring_readiness.py` = **2 / 4**）。
+> 结论先写：R1 已 ✓（当时是 **2 / 4**，现在整条链已 4 / 4）。
 > `A2JvmHostNative.install` 里现在是 `ops.forceEntry = a2_host_force_entry_bridge;`，
 > 它转调 `a2_launch_jvm_with_argv_entry(...)`（native 新增的按次入口）。
 
@@ -180,18 +181,49 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ---
 
-## 6. S5：门面接线（`A2PojavBackend`）
+## 6. S5：门面接线（`A2PojavBackend`）—— ✅ 已完成（2026-12-08，★默认关★）
 
-`launchWithRequest:onEvent:` 现在返回 `NO` + `DidFail(NotWired)`。接线后顺序必须是：
+就绪度 **4 / 4**。`launchWithRequest:onEvent:` 现在真的走
+`request → argv → 环境 → A2JvmHost`，但**受一个默认关闭的闸门控制**：
 
-1. `PojavRuntimeProjection` → 环境字典（`POJAV_HOME` / `POJAV_GAME_DIR` / `MG_DIR_PATH` …）；
-2. `PojavProfileProjection` → `launcher_profiles.json`（写盘**一次**，由协调方做）；
-3. `setenv` 一次（进程级、不可回滚，只在这里做）；
-4. `A2BackendRequestBuilder` 出 request → `A2JvmHost launchWithRequest:onEvent:`；
-5. 进度/失败经 `onEvent` 上报（`DidStart` / `DidFail`，不要两次上报同一个失败）。
+```objc
+[A2PojavBackend setEnablementProvider:^BOOL{ /* 读设置项 */ }];   // 不设 = 关
+```
 
-**判据（真机）**：1.13.2 与 1.16.5 各启动一次，日志里
-`[POJAV-PROJ] usable=1` + `[POJAV-PROFILE] lwjgl=333 java=8` + `[JVM-HOST] entry=jli` 三行齐全。
+关着的时候只返回 `A2PojavBackendErrorDisabled`，**一个字节的 native 都不碰** ——
+生产行为与接线前逐字相同。为什么默认关：这条路上的代码（argv / 环境 / JLI）
+没有一次真机启动验证过；而"能启动"与"能跑完一局"之间隔着一整个 surface（S7）。
+
+### 6.1 职责分工（★别把这几件事塞回门面★）
+
+| 步骤 | 谁做 | 为什么 |
+|---|---|---|
+| 1. 环境字典（`POJAV_HOME` / `POJAV_GAME_DIR` / `MG_DIR_PATH`…） | **协调方**（`PojavRuntimeProjection`） | 它要看版本、实例、JRE 位置；后端只执行 |
+| 2. `launcher_profiles.json` 写盘**一次** | **协调方**（`PojavProfileProjection`） | 写盘是会话准备，不是每次启动都该重做 |
+| 3. `setenv` 一次 | **门面** | 必须紧挨着建 VM：JVM 继承进程环境，晚一步就设不进去 |
+| 4. `request → argv` | **门面**（`A2PojavArgvBuilder`） | 纯函数，39 条断言，不需要设备 |
+| 5. 交给 `A2JvmHost`（`entryPolicy`=JLI） | **门面** | O1：不许自己调 `pJLI_Launch` |
+| 6. 事件上报 `DidLaunch` / `DidFail` | **门面** | 失败原因必须能显示给用户 |
+
+### 6.2 五条状态与 UI 处置（一一对应，别合并）
+
+| 错误码 | 含义 | UI 该做什么 |
+|---|---|---|
+| `Disabled` | 已接线、开关没开 | 去设置里打开（或说明"该版本暂不可用"） |
+| `WrongBackend` | 协调方装错了后端 | 开发期错误，打日志 |
+| `InvalidRequest` | request 组不出命令行 | 显示 `localizedDescription`（带具体字段名） |
+| `AlreadyCreated` | 本进程已建过 VM | **引导重启 App**（不是报错） |
+| `LaunchFailed` | native 返回非 0 | 走 `A2LauncherRelaunch` |
+
+### 6.3 判据
+
+**离线（已全绿）**：`tests/Backend/pojav_backend_tests.m` 9 组 41 条断言 ——
+关态不碰 native（`forceEntry`/`launch` 计数都为 0）、provider=NO 同款、非法 request 不进
+native、★`entryPolicy` 必须是 `JLI(1)`★、argv 里只有一处 `-cp`、`POJAV_HOME` 在调用前
+已生效、native 非 0 ⇒ `LaunchFailed`、二次启动 ⇒ `AlreadyCreated`。
+
+**真机（待设备）**：1.13.2 与 1.16.5 各启动一次，日志里
+`[POJAV-BACKEND] launch argc=… env=… entry=jli outcome=0` 一行 + 游戏进主菜单。
 
 ---
 
@@ -230,9 +262,9 @@ air2-lwjgl-patch.jar`。第三件是实测补的 —— Pojav 的 Java 侧 `impo
 | 步骤 | 回滚方式 |
 |---|---|
 | S1/S2 | 目录整体删除即可（隔离区不进主 target，`gen_xcodeproj.py` 已排除） |
-| S3 | 壳改回"直接读旧文件"→ **不允许**；正确做法是回滚到"未接线、返回 NotWired" |
+| S3 | 壳改回"直接读旧文件"→ **不允许**；正确做法是关掉开关（`setEnablementProvider:nil`） |
 | S4 | `ops.forceEntry = NULL` 一行回退，门面随即回到 fail closed |
-| S5 | `A2PojavBackend.launchWithRequest:` 回到 `return NO`（一行） |
+| S5 | `setEnablementProvider:nil` **即刻关掉**（无需改代码、无需发版）—— 这正是"默认关"的另一个用途 |
 | S6 | 从生成器删脚本阶段，重生成工程 |
 
 **共同前提**：自研链（`A2LaunchRunner` → `a2_launch_jvm_with_argv`）在以上任何一步都**不许改**。
@@ -258,8 +290,20 @@ air2-lwjgl-patch.jar`。第三件是实测补的 —— Pojav 的 Java 侧 `impo
 
 ## 11. 完成判据（Gate 4）
 
-1. `check_wiring_readiness.py` = 4 / 4；
+1. ✅ `check_wiring_readiness.py` = **4 / 4**（2026-12-08）；
 2. 1.13.2 / 1.14.4 / 1.16.5 各进主菜单（截图 + 日志锚点）；
 3. 1.12.2（self，lwjglx）与 26.2（self，JNI）**回归不受影响**（B1 的 45 条 argv 仍逐字一致）；
 4. `docs/BASELINE.md` 的 B2 从"未录制"改为有 120s 心跳；
-5. `docs/DECISIONS.md` 增 ADR：Pojav 后端**已接线**（替换"门面未接线"的现状说明）。
+5. ✅ `docs/DECISIONS.md` 增 **ADR-031**：门面已接线、默认关；
+   ★其余四条（2/3/4）都必须真机★，见下表。
+
+| 判据 | 状态 | 需要什么 |
+|---|---|---|
+| 1. 就绪度 4/4 | ✅ | 无（CI 可证） |
+| 2. 1.13.2 / 1.14.4 / 1.16.5 进主菜单 | ⬜ | 设备 + 渲染器（1.13–1.16.5 只有 sfpew，而 sfpew 现在**不进包**） |
+| 3. 1.12.2 / 26.2 的 self 回归 | ⬜ | 设备 |
+| 4. B2 120s 心跳 | ⬜ | 设备 |
+| 5. ADR 记账 | ✅ | 无 |
+
+★注意第 2 条是**双重闸门**★：后端已就绪，但 1.13–1.16.5 还缺渲染器
+（`docs/COMPAT-MATRIX.md` §2.1）。两道闸门缺一道，这一条都过不了。
