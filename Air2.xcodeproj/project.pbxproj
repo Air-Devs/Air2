@@ -1968,7 +1968,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nAPP=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH\"\nLIB=\"$SRCROOT/Libraries\"\nmkdir -p \"$APP/Frameworks\" \"$APP/libs\" \"$APP/java_runtimes\"\nfor f in \"$LIB\"/Renderers/*.dylib \"$LIB\"/Frameworks/lib*; do\n  [ -f \"$f\" ] || continue\n  cp -f \"$f\" \"$APP/Frameworks/\"\ndone\nfor d in \"$LIB\"/Frameworks/*.framework; do\n  [ -d \"$d\" ] || continue\n  rm -rf \"$APP/Frameworks/$(basename \"$d\")\"\n  cp -R \"$d\" \"$APP/Frameworks/$(basename \"$d\")\"\ndone\nif [ -f \"Assets/Air2JIT69.js\" ]; then cp -f \"Assets/Air2JIT69.js\" \"$APP\"/UniversalJIT26.js; cp -f \"Assets/Air2JIT69.js\" \"$APP\"/universal.js; cp -f \"Assets/Air2JIT69.js\" \"$APP\"/Air2JIT69.js; fi\nif [ -f \"Assets/Air2JIT69Ext.js\" ]; then cp -f \"Assets/Air2JIT69Ext.js\" \"$APP\"/UniversalJIT26Extension.js; cp -f \"Assets/Air2JIT69Ext.js\" \"$APP\"/Air2JIT69Ext.js; fi\ncp -f \"Air2/Assets/AppIcons\"/*.png \"$APP\"/ 2>/dev/null || true\nfor d in \"$LIB\"/Jars/lwjgl-*; do\n  [ -d \"$d\" ] || continue\n  mkdir -p \"$APP/libs/$(basename \"$d\")\"\n  cp -f \"$d\"/*.jar \"$APP/libs/$(basename \"$d\")/\"\ndone\nif [ -d \"$LIB/Agent\" ]; then\n  for f in \"$LIB\"/Agent/*.jar; do\n    [ -f \"$f\" ] || continue\n    cp -f \"$f\" \"$APP/libs/\"\n  done\nfi\nif [ -d \"$SRCROOT/Assets/shaderpacks\" ]; then\n  mkdir -p \"$APP/Assets\"\n  rm -rf \"$APP/Assets/shaderpacks\"\n  cp -R \"$SRCROOT/Assets/shaderpacks\" \"$APP/Assets/shaderpacks\"\n  echo \"note: shaderpacks -> $APP/Assets/shaderpacks\"\nfi\nif [ -d \"$LIB/java_runtimes\" ]; then\n  for r in \"$LIB\"/java_runtimes/*; do\n    [ -d \"$r\" ] || continue\n    rm -rf \"$APP/java_runtimes/$(basename \"$r\")\"\n    cp -R \"$r\" \"$APP/java_runtimes/$(basename \"$r\")\"\n  done\nelse\n  echo \"warning: Libraries/java_runtimes 缺失 —— 先跑 scripts/stage_runtime.sh 再出包\" >&2\nfi\necho \"note: runtime bundle -> $APP/{Frameworks,libs,java_runtimes}\"\n";
+			shellScript = "set -e\nAPP=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH\"\nLIB=\"$SRCROOT/Libraries\"\nmkdir -p \"$APP/Frameworks\" \"$APP/libs\" \"$APP/java_runtimes\"\nfor f in \"$LIB\"/Renderers/*.dylib \"$LIB\"/Frameworks/lib* \"$LIB\"/Frameworks/sfpew/*.dylib; do\n  [ -f \"$f\" ] || continue\n  cp -f \"$f\" \"$APP/Frameworks/\"\ndone\nif [ ! -f \"$APP/Frameworks/libSimpleFPEWrapper.dylib\" ]; then\n  echo \"error: 包内缺 Frameworks/libSimpleFPEWrapper.dylib —— 1.13–1.16.5 将无法启动（见 COMPAT-MATRIX §1）\" >&2\n  exit 1\nfi\nif [ \"$(wc -c < \"$APP/Frameworks/libSimpleFPEWrapper.dylib\")\" -lt 1000000 ]; then\n  echo \"error: Frameworks/libSimpleFPEWrapper.dylib 体积异常（<1MB，疑似占位文件）\" >&2\n  exit 1\nfi\nfor d in \"$LIB\"/Frameworks/*.framework; do\n  [ -d \"$d\" ] || continue\n  rm -rf \"$APP/Frameworks/$(basename \"$d\")\"\n  cp -R \"$d\" \"$APP/Frameworks/$(basename \"$d\")\"\ndone\nif [ -f \"Assets/Air2JIT69.js\" ]; then cp -f \"Assets/Air2JIT69.js\" \"$APP\"/UniversalJIT26.js; cp -f \"Assets/Air2JIT69.js\" \"$APP\"/universal.js; cp -f \"Assets/Air2JIT69.js\" \"$APP\"/Air2JIT69.js; fi\nif [ -f \"Assets/Air2JIT69Ext.js\" ]; then cp -f \"Assets/Air2JIT69Ext.js\" \"$APP\"/UniversalJIT26Extension.js; cp -f \"Assets/Air2JIT69Ext.js\" \"$APP\"/Air2JIT69Ext.js; fi\ncp -f \"Air2/Assets/AppIcons\"/*.png \"$APP\"/ 2>/dev/null || true\nfor d in \"$LIB\"/Jars/lwjgl-*; do\n  [ -d \"$d\" ] || continue\n  mkdir -p \"$APP/libs/$(basename \"$d\")\"\n  cp -f \"$d\"/*.jar \"$APP/libs/$(basename \"$d\")/\"\ndone\nif [ -d \"$LIB/Agent\" ]; then\n  for f in \"$LIB\"/Agent/*.jar; do\n    [ -f \"$f\" ] || continue\n    cp -f \"$f\" \"$APP/libs/\"\n  done\nfi\nif [ -d \"$SRCROOT/Assets/shaderpacks\" ]; then\n  mkdir -p \"$APP/Assets\"\n  rm -rf \"$APP/Assets/shaderpacks\"\n  cp -R \"$SRCROOT/Assets/shaderpacks\" \"$APP/Assets/shaderpacks\"\n  echo \"note: shaderpacks -> $APP/Assets/shaderpacks\"\nfi\nif [ -d \"$LIB/java_runtimes\" ]; then\n  for r in \"$LIB\"/java_runtimes/*; do\n    [ -d \"$r\" ] || continue\n    rm -rf \"$APP/java_runtimes/$(basename \"$r\")\"\n    cp -R \"$r\" \"$APP/java_runtimes/$(basename \"$r\")\"\n  done\nelse\n  echo \"warning: Libraries/java_runtimes 缺失 —— 先跑 scripts/stage_runtime.sh 再出包\" >&2\nfi\necho \"note: runtime bundle -> $APP/{Frameworks,libs,java_runtimes}\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -2346,7 +2346,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "c7d7d3c";
+				CURRENT_PROJECT_VERSION = "2339684";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2397,7 +2397,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "c7d7d3c";
+				CURRENT_PROJECT_VERSION = "2339684";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";

@@ -167,6 +167,8 @@ def pbx_escape_script(text):
 #
 # 源：
 #   · Libraries/Renderers/*.dylib 与 Libraries/Frameworks/lib* —— 随仓（BSD-3 / GPL-3，见 docs/DEPENDENCIES.md）
+#   · Libraries/Frameworks/sfpew/*.dylib —— 随仓（LGPL-3.0）；★源在子目录、落点平铺★，
+#     见 ① 的注释（1.13–1.16.5 的唯一对口渲染器）
 #   · Libraries/Jars/lwjgl-*/      —— 随仓（BSD-3）
 #   · Libraries/java_runtimes/     —— ★不入 git★（119 MB「防石山」）；由 scripts/stage_runtime.sh
 #                                     从本地 Amethyst 构建产物就位（★不上云★）。
@@ -182,10 +184,26 @@ def runtime_stage_script():
         'LIB="$SRCROOT/Libraries"',
         'mkdir -p "$APP/Frameworks" "$APP/libs" "$APP/java_runtimes"',
         # ① 渲染器 + LWJGL native → <App>/Frameworks（= -Djava.library.path）
-        'for f in "$LIB"/Renderers/*.dylib "$LIB"/Frameworks/lib*; do',
+        #   ★第三个通配（Frameworks/sfpew/*.dylib）是 2026-12-08 补的★：sfpew 的产物在
+        #   `Libraries/Frameworks/sfpew/` 这一层**子目录**里，前两个通配都够不着它 ⇒
+        #   1.13–1.16.5 段唯一对口的渲染器（固定管线→GLSL）连包都进不去，后端再就绪也起不来
+        #   （docs/COMPAT-MATRIX.md §1 与 §2.1）。★落点必须平铺到 Frameworks/★：
+        #   `a2_sfpew_host_load(frameworksPath)` 传的就是 `<App>/Frameworks`，不接受子目录。
+        'for f in "$LIB"/Renderers/*.dylib "$LIB"/Frameworks/lib* "$LIB"/Frameworks/sfpew/*.dylib; do',
         '  [ -f "$f" ] || continue',
         '  cp -f "$f" "$APP/Frameworks/"',
         'done',
+        # ①a 包内自证：sfpew 必须在包里（★防「通配写错但没人发现」★—— 这条缺失只会在
+        #     真机选 SFPEW 时表现为「包内缺 Frameworks/libSimpleFPEWrapper.dylib」，
+        #     而那时已经在测试现场了）。体积下限挡「空文件/占位文件」。
+        'if [ ! -f "$APP/Frameworks/libSimpleFPEWrapper.dylib" ]; then',
+        '  echo "error: 包内缺 Frameworks/libSimpleFPEWrapper.dylib —— 1.13–1.16.5 将无法启动（见 COMPAT-MATRIX §1）" >&2',
+        '  exit 1',
+        'fi',
+        'if [ "$(wc -c < "$APP/Frameworks/libSimpleFPEWrapper.dylib")" -lt 1000000 ]; then',
+        '  echo "error: Frameworks/libSimpleFPEWrapper.dylib 体积异常（<1MB，疑似占位文件）" >&2',
+        '  exit 1',
+        'fi',
         # ①b [RENDER-SEL] 渲染器的 .framework 依赖（GL4ES → ANGLE：libEGL / libGLESv2）
         #     ★为什么单独一段★：上面那段只搬**文件**（`[ -f ]`），.framework 是**目录**，
         #     会被 `[ -f ] || continue` 跳过 ⇒ 兼容底渲染器 dlopen 时会因 @rpath 解析不到
