@@ -28,10 +28,10 @@
 | T0 | 打出"可测的包" | 无（离线） | 包内四套 JRE + sfpew + pojav 三件套 | 打包 | 0.5 天 |
 | T1 | **self 回归 26.2**（B1） | T0 | `check_baseline_log.py` 8/8 PASS，argv=46 | 自研链 | 10 min |
 | T2 | self 回归 1.12.2（lwjglx） | T0（需 java-8） | 进主菜单 | 低版本链 | 15 min |
-| T3 | 最小可见性钩子（代码） | 无 | `statusLine` 出 `wired=YES armed=1` | App 层 | 0.5 天 |
-| T4 | **pojav 首启 · P1（JVM 起来）** | T3 | `[POJAV-BACKEND] outcome=0` | 门面/native | 30 min |
+| T3 | 最小可见性钩子（代码） | 无 | `statusLine` 出 `wired=YES armed=1` | App 层 | ✅ 已完成 |
+| T4 | **pojav 首启 · P1（JVM 起来）** | T3 + ★Phase 2 协调方（未做）★ | `[POJAV-BACKEND] outcome=0` | 门面/native | Phase 2 后 30 min |
 | T5 | pojav 首启 · P2（有画面） | T4 + S7 | 进主菜单 | surface | 未定 |
-| T6 | 1.13.2 / 1.14.4 / 1.16.5 | T0 + T3 | 进主菜单 + `[A2-SFPEW] 已加载` | 渲染器 | 1 天 |
+| T6 | 1.13.2 / 1.14.4 / 1.16.5 | T0（含 java-8） | 进主菜单 + `[A2-SFPEW] 已加载` | 渲染器 | 1 天 |
 | T7 | 120s 心跳 + 稳定性套餐 | T4 | 无崩溃、存活 120s | 运行期 | 0.5 天 |
 
 > ★T4 和 T5 必须分开立项★。S7（`SurfaceViewController` 3826 行）没接，JVM 起得来也**必然没画面**。
@@ -46,10 +46,12 @@
 现状：`Libraries/Frameworks/sfpew/libSimpleFPEWrapper.dylib`（6.5 MB）随仓，但打包脚本两个通配
 （`Renderers/*.dylib`、`Frameworks/lib*`）都不覆盖 `Frameworks/sfpew/` 这一层子目录。
 
-- [ ] 打包脚本加一条 glob，**落点仍是 `Frameworks/`（平铺）**
-      原因：`a2_sfpew_host_load(frameworksPath)` 传的就是 `<App>/Frameworks`（见 `a2_sfpew_host.h` 参数注释）。
-- [ ] CI 加包内断言：`Payload/Air2.app/Frameworks/libSimpleFPEWrapper.dylib` 存在且 > 1 MB
-- [ ] 跑 `python3 scripts/verify_pbxproj.py` 确认工程未破
+- [x] 打包脚本加一条 glob，**落点仍是 `Frameworks/`（平铺）**
+      —— ✅ 2026-12-08 完成。原因：`a2_sfpew_host_load(frameworksPath)` 传的就是
+      `<App>/Frameworks`（见 `a2_sfpew_host.h` 参数注释），不接受子目录。
+- [x] 构建期自证：脚本阶段缺文件或 < 1 MB 直接失败 —— ✅ 同一提交
+- [x] CI 包内自证：`build.yml` 的「包内自证」步骤逐件断言（sfpew / 7 个渲染器 /
+      三个 jar / JIT Extension / 四套 JRE）—— ✅ 同一提交
 
 > 纠正一条旧口径：`docs/COMPAT-MATRIX.md` §1 写「sfpew 本体代码零引用」，这是错的。
 > 实测 `A2RendererCatalog` 已注册该候选、`A2DefaultRendererForVersion` 已有独立的 sfpew 档位、
@@ -58,12 +60,16 @@
 
 ### T0.2 pojav 三件套在包里
 
-- [ ] `Air2/Java/air2-launch.jar`、`air2-pojav-core.jar`、`air2-lwjgl-patch.jar` 三者都在
-      （`Build Java Launch Core` 阶段已带 `verify-pojav` 前置，产物 66 KB）
+- [x] `Java/air2-launch.jar`、`Java/air2-pojav-core.jar`、`Java/air2-lwjgl-patch.jar` 三者都在
+      —— ✅ 落点是 **`Java/`**（不是 `libs/`）；CI「包内自证」步骤已逐件断言。
 
-### T0.3 四套 JRE ★别只 stage 25★
+### T0.3 四套 JRE ★先确认，别假设★
 
-`scripts/stage_runtime.sh` 默认只 stage `java-25-openjdk`，8/17/21 要 `A2_JRE_EXTRA` 手工补。
+**CI 产物已经是四套齐全的**（`build.yml` 的「下载 JRE 运行时」循环拉 java8/17/21/25，
+并对每套断言 `lib/server/libjvm.dylib`）。所以：**用 CI 的 IPA 就不用管这条**。
+
+只有一种情况要自己补：本地手工打包（`scripts/stage_runtime.sh` 默认只 stage 25，
+8/17/21 要 `A2_JRE_EXTRA`）。
 
 | 要测的版本 | 需要 | 缺了会怎样 |
 |---|---|---|
@@ -71,7 +77,8 @@
 | 1.13.2 / 1.14.4 / 1.16.5 | **java-8** | 在 JRE 闸门被挡，日志是"未内置"，不会崩 —— 很容易被误读成"后端不支持" |
 | 1.17 / 1.20.1 | java-17 / java-21 | 同上 |
 
-- [ ] `ls Payload/Air2.app/java_runtimes/` 看到 4 个目录
+- [ ] `ls Payload/Air2.app/java_runtimes/` 看到 4 个目录（CI 产物应当已是）
+- [ ] 若只有 1 个 ⇒ 你用的是本地手工包，回去看 `scripts/stage_runtime.sh` 的 `A2_JRE_EXTRA`
 
 ### T0.4 装包与采证通道
 
@@ -128,22 +135,31 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ---
 
-## 5. T3：最小可见性钩子（代码，无设备也能写）
+## 5. T3：最小可见性钩子（代码）—— ✅ 已完成 2026-12-08
 
-没有这一步，T4/T6 全部测不到东西。三处，总共 20–40 行，**不碰 self 链**：
+没有这一步，T4/T6 全部测不到东西。**现状（已落地，ADR-032）**：
 
-- [ ] **注入点**：App 启动处调 `[A2PojavBackend setEnablementProvider:^BOOL{ return 设置项 backend.pojav.enabled; }]`
-      —— 设置项**默认 NO**（ADR-031 的纪律：默认关，生产行为逐字不变）
-- [ ] **实例化点**：一个诊断入口（设置 → 关于 → 诊断 里加一行"尝试 Pojav 后端"），
-      只在 Debug 构建可见，构造 `A2PojavBackend` 并调 `launchWithRequest:`
-- [ ] **自证**：`statusLine` 必须打出 `[POJAV-BACKEND] wired=YES armed=1`；`armed=0` 说明 provider 没生效或返回 NO
+- ✅ **注入点**：`A2PojavBackendDiagnostics +installEnablementProvider`，
+  在 `A2AppDelegate didFinishLaunching` 调一次；provider 每次现取开关（不缓存）
+- ✅ **开关**：`backend.pojav.enabled`（`NSUserDefaults`，★默认 NO★）；
+  设置 › 诊断 › 游戏后端 ›「Pojav 后端（实验）」
+- ✅ **自证**：同一分组的「打印后端状态」→ 日志出现
+  `[POJAV-BACKEND] probe provider=installed armed=1 | [POJAV-BACKEND] wired=YES …`
+- ✅ **判读**：`python3 scripts/check_pojav_log.py <log> --mode probe`
 
-**为什么不做成"自动选后端"**：那属于 Phase 2（`A2LaunchRunner` 调用点切换），一旦有 bug 影响**所有版本**，
-与本轮"稳"的目标相反。诊断入口是"手动、可回滚、零生产影响"的最小形态。
+★它**不做的事**（很重要，别误解）★：**不构造 request、不启动 JVM**。
+`A2BackendRequest` 的产出（plan 产出 / 内存预算 / JRE 解析）属于协调方（Phase 2），
+在这里复制就是「第二份真相」。诊断页 footer 也写明了这一点：
+打开开关**不会改变任何启动行为**，`armed=1` 只说明开关链路通了。
 
 ---
 
 ## 6. T4：pojav 首启 · P1（只判"JVM 起来"）
+
+> ★当前阻塞★：这一条**现在测不了**。T3 只做到「开关 + 探测」，真正调
+> `launchWithRequest:` 的协调方属 Phase 2（`A2LaunchRunner` 切到 `A2JvmHost`），还没做。
+> 在它落地之前，日志里不会有 `[POJAV-BACKEND] launch` 行 —— 这不是 bug，不要白找。
+> 下面这张归因表在 Phase 2 之后**原样可用**，先留着。
 
 **参数必须与 B1 完全一致**：26.2 + metallum + java-25。唯一变量是后端。
 
@@ -186,7 +202,9 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ## 8. T6：1.13.2 / 1.14.4 / 1.16.5（Gate 4 第 2 条）
 
-**双重闸门**：后端就绪（✅）+ 渲染器（T0.1 sfpew 进包）。
+> ★这一段**现在就能测**，不用等 Phase 2★ —— sfpew 是 **self 链**的渲染器档位
+> （`A2DefaultRendererForVersion` 在 `A2LaunchSession` 里选它），与 pojav 后端无关。
+> 所以「1.13–1.16.5 能不能进主菜单」这道题，设备回来的第一轮就有答案。
 
 - [ ] 实例里**显式选 SFPEW**（默认推导不会自动选它：`A2DefaultRendererForVersion` 只在
       "实例显式选了 SFPEW 且 ≤1.16" 时才给这个档位）
@@ -236,17 +254,18 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ## 11. 没有设备时还能推什么（按性价比排序）
 
-| # | 动作 | 离线判据 | 动 self 链？ | 价值 |
+| # | 动作 | 离线判据 | 动 self 链？ | 状态 |
 |---|---|---|---|---|
-| **D1** | **sfpew 进包**（T0.1） | CI 包内清单断言 + `verify_pbxproj.py` | 否 | ★最高★ 唯一能**实质**解除 Gate 4 第 2 条一道闸门的动作，且一行 glob |
-| **D2** | 最小可见性钩子（T3） | 单测：provider=nil/NO/YES 三态 `statusLine` | 否 | 设备回来后**立刻能测**，省掉一轮往返 |
-| **D3** | pojav 日志判读器 | 用 T4 的锚点表写成脚本（仿 `check_baseline_log.py`） | 否 | 真机一轮就能判对错，不用回来人肉看 3000 行 |
-| **D4** | 诊断包 CI（四套 JRE + sfpew） | workflow_dispatch 出包 + 包内断言 | 否 | 设备回来当天直接装，不等打包 |
-| **D5** | S3：两个壳转调（`PLPreferences`/`PLProfiles`） | `grep -c "writeToFile\|NSUserDefaults"` 不增加 | 轻微（偏好读法） | 中：解 ADR-029，但真机前不动更稳 |
-| **D6** | 单测扩容（argv 边界 / 内存极端值） | 断言数增加、FAIL=0 | 否 | 低但免费 |
+| **D1** | **sfpew 进包**（T0.1） | 构建期自证 + CI 包内自证 + `verify_pbxproj.py` | 否 | ✅ 2026-12-08 |
+| **D2** | 最小可见性钩子（T3，ADR-032） | 7 条单测断言（provider 三态 + 探测行格式） | 否 | ✅ 2026-12-08 |
+| **D3** | pojav 日志判读器 | `check_pojav_log.py --self-test` 6 条进 lint 第 11 段 | 否 | ✅ 2026-12-08 |
+| **D4** | 诊断包 CI | `build.yml`「包内自证」逐件断言（sfpew/渲染器/三 jar/JIT Ext/四套 JRE） | 否 | ✅ 2026-12-08 |
+| **D5** | S3：两个壳转调（`PLPreferences`/`PLProfiles`） | `grep -c "writeToFile\|NSUserDefaults"` 不增加 | 轻微（偏好读法） | ⬜ 未做 |
+| **D6** | 单测扩容（argv 边界 / 内存极端值） | 断言数增加、FAIL=0 | 否 | ⬜ 未做 |
 
-**做完 D1–D4 就到墙了。** 之后继续写只会增加未验证代码面积，不会提高"一遍过"的概率 ——
-因为剩下的对错只能由真机回答。
+**D1–D4 已全部做完。** 剩下的 D5 有轻微 self 链风险（偏好读法），D6 收益递减 ——
+真正的下一道墙是 **Phase 2 协调方**（`A2LaunchRunner` 切 `A2JvmHost`），
+它一旦落地，T4 才可执行；在那之前继续写只会增加未验证面积。
 
 ### 停止线（现在**不要**做）
 
@@ -261,7 +280,10 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 ## 12. 一页速查
 
 ```
-有设备：T0 打包 → T1 26.2 回归(10min) → T2 1.12.2 → T3 钩子 → T4 26.2 pojav 同参 → T6 1.13/1.14/1.16 → T7 稳定性
-没设备：D1 sfpew 进包 → D2 钩子 → D3 日志判读器 → D4 诊断包 CI → 到墙
-判据：check_baseline_log.py（self）/ [POJAV-BACKEND] outcome=0（pojav P1）/ [A2-SFPEW] 已加载（1.13-1.16）
+有设备：T0 打包 → T1 26.2 回归(10min) → T2 1.12.2 → T3 已就绪(开开关+探测)
+        → T6 1.13/1.14/1.16（★这一段现在就能测，走 self 链的 sfpew 档位★）
+        → T4/T5 等 Phase 2 协调方 → T7 稳定性
+没设备：D1 sfpew 进包 ✅ / D2 诊断层 ✅ / D3 判读器 ✅ / D4 包内自证 ✅ → 到墙（下一道墙=Phase 2）
+判据：check_baseline_log.py（self）/ check_pojav_log.py --mode probe|launch（pojav）/ [A2-SFPEW] 已加载（1.13-1.16）
 ```
+

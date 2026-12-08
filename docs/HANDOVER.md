@@ -1386,16 +1386,16 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 
 | # | 缺什么 | 怎么看出来的（命令） | 什么时候能解 |
 |---|---|---|---|
-| 1 | **没人注入 enablement provider** ⇒ 门面永远 `Disabled` | `grep -rn "setEnablementProvider" Air2/ --include=*.m` ⇒ 只有 `A2PojavBackend.m` 自己 | 与 S7 同批：App 层读设置项 `backend.pojav.enabled`（默认 NO）后注入 |
-| 2 | **没人实例化门面** ⇒ 整套 `A2PojavBackend` 不会被调用 | `grep -rn "A2PojavBackend alloc\|id<A2GameBackend>" Air2/` ⇒ **0 命中** | Phase 2（`A2LaunchRunner` 切到 `A2JvmHost` + 协调方）—— 按纪律**故意不动** |
+| 1 | ~~**没人注入 enablement provider**~~ | ✅ **2026-12-08 已解**：`A2PojavBackendDiagnostics` 在 `A2AppDelegate` 注入，开关 `backend.pojav.enabled`（默认 NO）；诊断页有开关 + 探测行（ADR-032） | 已完成 |
+| 2 | ~~**没人实例化门面**~~ | ⚠️ **部分解**：探测行会实例化（`grep "A2PojavBackend alloc"` 现为 1 命中），但**没有任何调用点会真调 `launchWithRequest:`** —— 那属 Phase 2 协调方 | Phase 2 |
 | 3 | **surface 未接** ⇒ 即使 JVM 起来也没有画面 | `docs/PHASE3-POJAV-WIRING.md` §8（S7，3826 行） | 设备回来后 |
 | 4 | ~~**1.13–1.16.5 的渲染器不在包里**~~ | ✅ **2026-12-08 已解**：`gen_xcodeproj.py` 补第三个通配 `Frameworks/sfpew/*.dylib` + 包内自证（缺文件 / <1 MB 直接构建失败）；「本体零引用」的旧口径已作废（实测 10+ 处引用） | 只剩真机（T6） |
 
-**结论口径**：本分支的"代码侧"到这里就到底了。第 1/2 条还能写（不需要设备，但会动
-self 链的调用点 —— 那是 Phase 2 的范围，且一旦有 bug 影响**所有版本**，与本轮"稳"的目标相反）；
-第 3 条必须有设备。第 4 条**已于 2026-12-08 解掉**（sfpew 进包）。
+**结论口径（2026-12-08 晚更新）**：四条里 **第 1、4 条已解**，第 2 条**部分解**
+（能实例化了，但没人真调 `launchWithRequest:`），第 3 条必须有设备。
 
-★但这不等于"没设备就只能停"★：还有 **4 件纯增量、不动 self 链、有离线判据**的活
-（sfpew 进包 ✅ 已做 / 最小可见性钩子 / pojav 日志判读器 / 诊断包 CI），
-清单与判据见 `docs/DEVICE-TEST-PLAN.md` §11（D1–D6）。**这 4 件做完才是真的到墙**：
-之后继续写只会增加未验证代码面积，不会提高"一遍过"的概率。
+★「没设备就只能停」这个判断已经被推翻过一次★：D1–D4 四件纯增量、不动 self 链、有离线
+判据的活**已全部做完**（sfpew 进包 / 诊断层与开关 / pojav 判据脚本 / CI 包内自证），
+清单与判据见 `docs/DEVICE-TEST-PLAN.md` §11。**现在的下一道墙是 Phase 2 协调方**
+（`A2LaunchRunner` 切 `A2JvmHost`）—— 它一旦落地，T4（pojav 首启）才可执行；
+在那之前继续写只会增加未验证代码面积，不会提高"一遍过"的概率。
