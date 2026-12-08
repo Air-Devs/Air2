@@ -46,13 +46,16 @@ IMPL_JVM_HOST     = os.path.join(JVM, "A2JvmHost.m")
 POJAV_DIR         = os.path.join(ROOT, "Air2", "Player", "Backends", "Pojav")
 IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
 
-# 后端协议头所在目录（Air2/Player/Backends/A2GameBackend.h）。
+# 后端协议与门面所在目录（Air2/Player/Backends/A2GameBackend.h + A2PojavBackend.*）。
 BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
+IMPL_POJAV_BACKEND = os.path.join(BACKENDS, "A2PojavBackend.m")
 
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
+    # 链接 request：capabilities/policy 的 description 与判据行要调
+    # A2JvmEntryPolicyName（定义在 A2BackendRequest.m）—— 少了它链接期就缺符号。
     ("backend_policy_tests",
-     [IMPL_CAPABILITIES, IMPL_FACTS, IMPL_MATRIX, IMPL_POLICY],
+     [IMPL_CAPABILITIES, IMPL_FACTS, IMPL_MATRIX, IMPL_POLICY, IMPL_REQUEST],
      os.path.join(HERE, "backend_policy_tests.m")),
     ("backend_session_tests",
      [IMPL_SESSION],
@@ -77,7 +80,7 @@ PROGRAMS = [
     # **从不参与编译**。这个 mock 实现让它被编一次，并且一旦有人给协议加
     # 第四个 required 方法，这里会缺实现而直接编不过。
     ("backend_protocol_tests",
-     [IMPL_CAPABILITIES, IMPL_REQUEST],
+     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND],
      os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 
@@ -148,28 +151,35 @@ def check_headers_standalone(clang, tmpdir):
 
     头文件自洽是 Objective-C 里最容易退化、也最容易用一次编译就守住的性质。
     """
-    headers = sorted(f for f in os.listdir(BACKEND) if f.endswith(".h"))
-    if not headers:
+    # ★两个目录都查★：`A2PojavBackend.h` 在 Player/Backends，只查 Core/Backend
+    # 会让它成为「唯一没人单独编过的头文件」—— 而它恰好 import 了协议头。
+    targets = []
+    for d in (BACKEND, BACKENDS):
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(f for f in os.listdir(d) if f.endswith(".h")):
+            targets.append((d, name))
+    if not targets:
         print("[headers] 没找到头文件，跳过")
         return True
 
     failed = []
-    for name in headers:
+    for d, name in targets:
         cmd = [clang, "-fsyntax-only", "-x", "objective-c-header", "-fobjc-arc"] + \
-              ["-I", BACKEND, os.path.join(BACKEND, name)]
+              ["-I", BACKEND, "-I", BACKENDS, "-I", JVM, os.path.join(d, name)]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0:
-            failed.append((name, p.stderr))
+            failed.append((os.path.join(os.path.basename(d), name), p.stderr))
 
     if failed:
-        print("\n[headers] ✗ %d / %d 个头文件不能独立编译：" % (len(failed), len(headers)))
+        print("\n[headers] ✗ %d / %d 个头文件不能独立编译：" % (len(failed), len(targets)))
         for name, err in failed:
             print("\n--- %s ---" % name)
             for ln in [l for l in err.splitlines() if l.strip()][:8]:
                 print("  " + ln)
         return False
 
-    print("[headers] ✓ %d 个头文件均可独立编译" % len(headers))
+    print("[headers] ✓ %d 个头文件均可独立编译" % len(targets))
     return True
 
 

@@ -117,19 +117,25 @@ static BOOL gA2HostMarked = NO;
     //   -Duser.home / -Djava.io.tmpdir 三条，而现象是「进游戏了，但存档/配置
     //   写到了别处」—— 这种 bug 在真机上要花几天才定位得到。
     const BOOL needInput = (nativeInput != NULL);
-    if (needInput && gA2Ops.launchWithInput == NULL) {
-        if (error) {
-            *error = [self errorWithCode:A2JvmHostErrorNativeOpsMissing
-                                 message:@"带了 native 载荷，但函数表没有 launchWithInput（会丢 -Duser.dir 等注入）"];
+    // ★强制入口那条分支自己就带载荷★：forceEntry 的签名里已经有 nativeInput，
+    //   所以「要求 JLI/JNI 且能兑现」时不需要 launchWithInput 也在场
+    //   （第一版漏了这个例外，测试当场红：JLI + 载荷被误判成 NativeOpsMissing）。
+    const BOOL usingForceEntry = (entryPolicy != A2JvmEntryPolicyAuto);
+    if (!usingForceEntry) {
+        if (needInput && gA2Ops.launchWithInput == NULL) {
+            if (error) {
+                *error = [self errorWithCode:A2JvmHostErrorNativeOpsMissing
+                                     message:@"带了 native 载荷，但函数表没有 launchWithInput（会丢 -Duser.dir 等注入）"];
+            }
+            return A2JvmLaunchOutcomeFailed;
         }
-        return A2JvmLaunchOutcomeFailed;
-    }
-    if (!needInput && gA2Ops.launch == NULL && gA2Ops.launchWithInput == NULL) {
-        if (error) {
-            *error = [self errorWithCode:A2JvmHostErrorNativeOpsMissing
-                                 message:@"未注入 native 函数表（A2JvmHostNative 未装配）"];
+        if (!needInput && gA2Ops.launch == NULL && gA2Ops.launchWithInput == NULL) {
+            if (error) {
+                *error = [self errorWithCode:A2JvmHostErrorNativeOpsMissing
+                                     message:@"未注入 native 函数表（A2JvmHostNative 未装配）"];
+            }
+            return A2JvmLaunchOutcomeFailed;
         }
-        return A2JvmLaunchOutcomeFailed;
     }
     // ★入口策略必须兑现，不许退化★：要求 JLI/JNI 但函数表没有 forceEntry 时，
     //   退化成「按 Java 版本分流」会静默换掉启动器 —— Pojav（java-21）本来要 JLI，

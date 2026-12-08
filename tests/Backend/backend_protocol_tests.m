@@ -23,6 +23,7 @@
 #import <Foundation/Foundation.h>
 
 #import "A2GameBackend.h"
+#import "A2PojavBackend.h"
 
 static int gPass = 0;
 static int gFail = 0;
@@ -197,6 +198,88 @@ static void TestRegistryMatchesProtocol(void) {
        @"★policy 能返回的 backendID 集合与注册表完全一致★");
 }
 
+// ---------------------------------------------------------------------------
+// 6. 真实实现（A2PojavBackend 门面）
+// ---------------------------------------------------------------------------
+//
+// 为什么要测一个「还没接线」的实现：
+//   协议目前只有一个 mock 实现 ⇒ 「形状对不对」只能靠人读。加了门面之后，
+//   ① 协议多一个 required 方法这里就编不过；② 「两次 capabilities 等价」
+//      「requestStop 幂等」「失败必须带原因」这些协议里写不下的约束，终于有地方钉。
+//
+// ★这个测试同时是本轮改动的"反向护栏"★：门面当前必须**失败**（未接线）。
+//   哪天它开始"能启动"了，这条会红 —— 那时应该同时改的是
+//   docs/PHASE2-CUTOVER.md 的接线清单，而不是把断言删掉。
+
+static void TestPojavFacade(void) {
+    A2PojavBackend *be = [[A2PojavBackend alloc] init];
+
+    // (1) 协议一致性 + 能力是注册表里的同一份
+    id<A2GameBackend> proto = be;
+    A2BackendCapabilities *c1 = proto.capabilities;
+    A2BackendCapabilities *c2 = proto.capabilities;
+    ok(c1 == c2, @"门面两次 capabilities 返回同一对象（比「等价」更强）");
+    ok([c1.backendID isEqualToString:A2BackendIDPojav], @"门面的能力表是 pojav");
+    ok(c1.entryPolicy == A2JvmEntryPolicyJLI, @"★门面声明的入口是 JLI★（不许退化）");
+    ok(c1.threadPolicy == A2JvmThreadPolicyMain, @"门面声明主线程策略");
+
+    // (2) 装错后端：明确失败，且带 WrongBackend（不是 NotWired —— 两种原因不一样）
+    __block NSInteger events = 0;
+    __block NSError *seen = nil;
+    A2BackendRequest *selfReq = MakeRequest();   // backendID = self
+    BOOL ok1 = [proto launchWithRequest:selfReq onEvent:^(A2BackendEvent e, NSError *err) {
+        events++;
+        seen = err;
+        ok(e == A2BackendEventDidFail, @"装错后端 ⇒ 事件是 DidFail");
+    }];
+    ok(ok1 == NO, @"装错后端 ⇒ 返回 NO（没有启动）");
+    ok(events == 1 && [seen.domain isEqualToString:A2PojavBackendErrorDomain] &&
+       seen.code == A2PojavBackendErrorWrongBackend,
+       @"装错后端的 error 是 WrongBackend");
+
+    // (3) 正确的 pojav 请求：仍然失败（未接线），原因必须是 NotWired
+    A2BackendRequest *pojavReq = [[A2BackendRequest alloc] initWithBackendID:A2BackendIDPojav
+                                                                   versionID:@"1.16.5"
+                                                                    javaHome:@"/A2T/java-8"
+                                                                   javaMajor:8
+                                                                threadPolicy:A2JvmThreadPolicyMain
+                                                                 entryPolicy:A2JvmEntryPolicyJLI
+                                                                    memoryMB:2048
+                                                                   mainClass:@"net.kdt.pojavlaunch.PojavLauncher"
+                                                                   classpath:@"/A2T/air2-pojav-core.jar"
+                                                                jvmArguments:@[]
+                                                            programArguments:@[]
+                                                                     gameDir:@"/A2T/game"
+                                                                    dataHome:@"/A2T/data"
+                                                                 environment:@{}
+                                                           accountProjection:nil];
+    events = 0;
+    seen = nil;
+    BOOL ok2 = [proto launchWithRequest:pojavReq onEvent:^(A2BackendEvent e, NSError *err) {
+        events++;
+        seen = err;
+        ok(e == A2BackendEventDidFail, @"未接线 ⇒ 事件是 DidFail");
+    }];
+    ok(ok2 == NO, @"★未接线 ⇒ 返回 NO（绝不假装已启动）★");
+    ok(events == 1 && seen.code == A2PojavBackendErrorNotWired,
+       @"未接线的 error 是 NotWired（能直接显示给用户）");
+    ok([seen.localizedDescription containsString:@"尚未接线"], @"错误文案说明了原因");
+
+    // (4) onEvent 为空不许崩（协议允许可空）
+    BOOL ok3 = [proto launchWithRequest:pojavReq onEvent:nil];
+    ok(ok3 == NO, @"onEvent 为空时仍返回 NO，不崩");
+
+    // (5) requestStop 幂等：没启动过、连调两次都不得崩
+    [proto requestStop];
+    [proto requestStop];
+    ok(YES, @"requestStop 幂等（未启动时连调两次不崩）");
+
+    // (6) 诊断行必须能区分「没点启动」与「点了但没接线」
+    NSString *line = [be statusLine];
+    ok([line containsString:@"wired=NO"], @"statusLine 标明 wired=NO");
+    ok([line containsString:@"entry=jli"], @"statusLine 带入口策略（jli）");
+}
+
 int main(void) {
     @autoreleasepool {
         printf("== 能力表是纯数据 ==\n");
@@ -209,6 +292,8 @@ int main(void) {
         TestFailurePath();
         printf("== 注册表与协议对齐 ==\n");
         TestRegistryMatchesProtocol();
+        printf("== Pojav 门面（未接线）==\n");
+        TestPojavFacade();
 
         printf("\n[backend_protocol_tests] PASS=%d FAIL=%d\n", gPass, gFail);
     }
