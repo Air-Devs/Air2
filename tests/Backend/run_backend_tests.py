@@ -203,8 +203,14 @@ def check_headers_standalone(clang, tmpdir):
 
     failed = []
     for d, name in targets:
+        # ★用与程序同一套 INCLUDE_DIRS★：写死三个目录会让「隔离区 import 了 Utils
+        #   叶子层」这种合法依赖在自检里炸（PojavMemoryProjection.h → A2LaunchMemory.h
+        #   就是这么被抓出来的：程序编得过、头自检过不去，因为两处 include 路径不同）。
+        includes = []
+        for inc in INCLUDE_DIRS:
+            includes += ["-I", inc]
         cmd = [clang, "-fsyntax-only", "-x", "objective-c-header", "-fobjc-arc"] + \
-              ["-I", BACKEND, "-I", BACKENDS, "-I", JVM, os.path.join(d, name)]
+              includes + [os.path.join(d, name)]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0:
             failed.append((os.path.join(os.path.basename(d), name), p.stderr))

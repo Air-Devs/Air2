@@ -102,7 +102,7 @@ static void TestManual() {
                                                            requestedMB:100
                                                                   mode:A2LaunchMemoryModeManual];
     eqInt(tiny.effectiveHeapMB, 256, @"手动档：100 < 下限 ⇒ 抬到 256");
-    ok(!tiny.clampedByCeiling, @"手动档：被下限抬起 ⇒ clamped 仍为 0（该字段只表示"被顶压"）");
+    ok(!tiny.clampedByCeiling, @"手动档：被下限抬起 ⇒ clamped 仍为 0（该字段只表示「被顶压」）");
 
     // 手动档但没给值（0 / 负数）⇒ 上游语义等同自动档
     PojavMemoryPlan *zero = [PojavMemoryProjection planWithAvailableMB:3000
@@ -139,7 +139,7 @@ static void TestFallback() {
                                                                     mode:A2LaunchMemoryModeAuto];
     eqInt(byPhys.processLimitMB, 3686, @"退化①：available=0 ⇒ 6144×0.6=3686");
     eqInt(byPhys.effectiveHeapMB, 3686, @"退化①：xmx = 3686");
-    ok([byPhys.probeSource isEqualToString:@"default"], @"退化①：probeSource=default（不是绿，是"没读数"）");
+    ok([byPhys.probeSource isEqualToString:@"default"], @"退化①：probeSource=default（不是绿，是「没读数」）");
 
     PojavMemoryPlan *none = [PojavMemoryProjection planWithAvailableMB:0
                                                             physicalMB:0
