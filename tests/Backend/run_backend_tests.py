@@ -48,10 +48,17 @@ IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
 # profile 投影 = 上游 PLProfiles（257 行 / 100 处调用）的「内脏」。
 # 它同样是纯逻辑：不吃 UIKit、不读环境、不写盘，所以能被单测直接链接。
 IMPL_POJAV_PROFILE = os.path.join(POJAV_DIR, "PojavProfileProjection.m")
+# 内存档位投影 = 上游 A2MemorySettings（内存模型）的「形状翻译」（ADR-030 决定 2）。
+# 它只调 A2LaunchMemory 的预算函数，自己不实现公式 ⇒ 也要把那个实现链进来。
+IMPL_POJAV_MEMORY = os.path.join(POJAV_DIR, "PojavMemoryProjection.m")
 
 # config.json 值合法性判据（Core/Settings/A2SettingsValue）。纯 Foundation，可单独链接。
 SETTINGS          = os.path.join(ROOT, "Air2", "Core", "Settings")
 IMPL_SETTINGS_VALUE = os.path.join(SETTINGS, "A2SettingsValue.m")
+
+# Utils 叶子层（A2LaunchMemory = 「-Xmx 怎么算」的唯一实现）。纯 Foundation。
+UTILS             = os.path.join(ROOT, "Air2", "Utils")
+IMPL_LAUNCH_MEMORY = os.path.join(UTILS, "A2LaunchMemory.m")
 
 # 后端协议与门面所在目录（Air2/Player/Backends/A2GameBackend.h + A2PojavBackend.*）。
 BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
@@ -89,6 +96,11 @@ PROGRAMS = [
     ("pojav_profile_projection_tests",
      [IMPL_POJAV_PROFILE],
      os.path.join(HERE, "pojav_profile_projection_tests.m")),
+    # 内存档位投影：锁住「-Xmx 太小 ⇒ 进世界 OOM」「-Xmx 太大 ⇒ jetsam 静默 kill」
+    # 这两类**不报错**的失败，顺带把 ADR-030 记的「本仓比上游保守」钉成断言。
+    ("pojav_memory_projection_tests",
+     [IMPL_POJAV_MEMORY, IMPL_LAUNCH_MEMORY],
+     os.path.join(HERE, "pojav_memory_projection_tests.m")),
     # ★端到端数据流★：facts → policy → decision → request → 门面。
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。
     ("backend_flow_tests",
@@ -108,7 +120,7 @@ PROGRAMS = [
      os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 
-INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR, SETTINGS]
+INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR, SETTINGS, UTILS]
 
 
 def find_clang():

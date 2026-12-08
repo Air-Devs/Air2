@@ -63,7 +63,8 @@ typedef NS_ENUM(NSInteger, A2LaunchMemoryMode) {
 /// 再低 JVM 起不来，且任何设备都拿得出 256MB。
 FOUNDATION_EXPORT const NSInteger A2LaunchMemoryMinXmxMB;
 /// 堆上限保护（MB）。★未真机标定★：iOS 单进程吃不到更大的堆；arm64 堆 < 32G 才保持压缩指针
-/// （`-XX:+UseCompressedOops` 生效区）。取 4096 作保守天花板，防止配置/读数异常造出离谱 `-Xmx`。
+/// （`-XX:+UseCompressedOops` 生效区）。取 **6144** 作天花板（大内存设备 + entitlement 放开到 6G；
+/// 2026-12-08 修正：此处原写 4096，与 `.m` 里的 6144 不一致 —— 以 `.m` 为准）。
 FOUNDATION_EXPORT const NSInteger A2LaunchMemoryMaxXmxMB;
 /// 原生预留（MB）。出处：老线 `LauncherPreferences.m` ame173 —— JVM 非堆 + 渲染面 + 系统开销。
 FOUNDATION_EXPORT const NSInteger A2LaunchMemoryNativeReserveMB;
