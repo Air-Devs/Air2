@@ -1273,7 +1273,7 @@ legacy GL 1.12.2/gl4es、fog gate、UI 主线程守卫、1.0-1.6.4 修复）。
 | 0 冻结基线 | 🟡 | 分支/ADR/工程重建/lint 全绿；B1 只到「启动链+进世界 42s」，120s 未采；B2 未录 |
 | 1 协议/策略/状态机 | ✅ | `Core/Backend/` 6 组 + `tests/Backend/` 7 个测试程序，CI 真跑绿 ⇒ **Gate 1 实际已过** |
 | 2 JVM 宿主 | 🟡 | host + 载荷入口 + 5 类边界单测 ✅；**`A2LaunchRunner` 调用点未切**（无设备无法验，故意不动） |
-| 3 搬运隔离 | 🟡 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**未接线**、启动即 `NotWired`）；3.2 搬 11 个源文件；3.3 依赖链未搬 |
+| 3 搬运隔离 | 🟡 | 3.1/3.4/3.5 ✅（3.5 = `A2PojavBackend` 门面，**未接线**、启动即 `NotWired`）；3.2 已搬 11 个 Phase-3.1 文件 + **B-3a 六件**（`Contract/`：`environ.h` / `AmeLaunchProgress.*` / `utils.*` / `config.h` / `LauncherPreferences.h` / `PLPreferences.h` / `PLProfiles.h`，CI 上 iOS 语法门 8/8 通过）；**B-3b** 只剩 `JavaLauncher.m`，**B-3c** 与 S7 同批 —— 拆法与每步判据见 `docs/PHASE3-POJAV-WIRING.md`，决策见 ADR-029 |
 | 4 旧版本闭合 ★阻断★ | 🟡 | 仅 4.1 的路径/环境投影（48 例）；account/launcher_profiles、java-8 打包、LWJGL2 目录、policy 驱动 JRE 未做 |
 | 5 Surface | ⬜ | `A2BackendSurface` 不存在 |
 | 6 统一输入 | 🟡 | 只落零件（`A2ControlLayoutIO` / `A2KeyCodeMap` / `A2GamepadMath|Binding` + 测试）；未做 `A2InputMap` 改名与 sink |
