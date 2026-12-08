@@ -41,6 +41,7 @@
 #import "A2VersionManager.h"    // A2Version.gameDirectory：crash-reports 落在实例目录下
 #import "A2PluginContributionHost.h"   // ★插件 Phase A★ 装配 registry/installer/贡献点表（不执行插件代码）
 #import "A2JvmHostNative.h"      // ★ADR-026★ 把 native 的 JVM 函数表装配给 A2JvmHost（唯一所有者）
+#import "A2PojavBackendDiagnostics.h"  // Pojav 门面的 provider 装配（★默认关★；ADR-031）
 
 #pragma mark - 游戏异常退出（崩溃遮罩）
 
@@ -295,6 +296,13 @@ didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id> *
     // ★插件 Phase A（bootstrap）★：只读 registry、建贡献点表、装配安装器；
     // 不建 JSCore、不执行 entry.js。首帧后的 Phase B 在 A2SceneDelegate 触发。
     [A2PluginContributionHost assembleIfNeeded];
+
+    // ★Pojav 门面的开关（ADR-031：接线完成、默认关）★
+    //   只注入 provider，★不实例化、不启动★ —— 门面在 provider 返回 NO 时一个字节的
+    //   native 都不碰，所以这里对 self 链与生产行为是零影响（`armed=0`）。
+    //   放在 AppDelegate 而不是首次使用时：provider 必须在**任何** launch 之前就位，
+    //   否则「设置里开了、这次却还是 Disabled」会变成偶发问题。
+    [A2PojavBackendDiagnostics installEnablementProvider];
 
     [A2Log log:@"AppDelegate: didFinishLaunching 完成"];
 

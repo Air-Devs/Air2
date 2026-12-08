@@ -25,6 +25,7 @@
 #import <stdlib.h>
 
 #import "A2PojavBackend.h"
+#import "A2PojavBackendDiagnostics.h"
 #import "A2BackendRequest.h"
 #import "A2JvmHost.h"
 
@@ -340,6 +341,38 @@ static void TestWrongBackend(void) {
     [A2PojavBackend setEnablementProvider:nil];
 }
 
+// 诊断层（provider 装配 + 只读探测）。
+//
+// 为什么这组必须存在：真机上「后端起不来」有三种长得一样的形态 —— 没人走到这条路径 /
+// 走到了但开关没开 / 开关开了但没人实例化门面去 launch。探测行是唯一能把第一种
+// 与前两种区分开的证据（有 probe 行 ⇒ 类已加载、门面能实例化）。
+// 同时钉住「provider 每次现取」：改开关后下一次读就必须变，不许缓存。
+static void TestDiagnosticsProbe(void) {
+    BOOL original = [A2PojavBackendDiagnostics isEnabled];   // 测完复原，不留副作用
+
+    [A2PojavBackendDiagnostics setEnabled:NO];
+    [A2PojavBackendDiagnostics installEnablementProvider];
+    ok([A2PojavBackendDiagnostics isProviderInstalled], @"注入后 isProviderInstalled = YES");
+
+    NSString *off = [A2PojavBackendDiagnostics diagnosticLine];
+    ok([off hasPrefix:@"[POJAV-BACKEND] probe"],
+       @"探测行前缀固定（docs/DEVICE-TEST-PLAN.md 的判读依据）");
+    ok([off containsString:@"provider=installed"], @"探测行标明 provider 已注入");
+    ok([off containsString:@"armed=0"], @"开关关 ⇒ armed=0");
+    ok([off containsString:@"wired=YES"], @"探测行原样带门面 statusLine（格式只写一份）");
+
+    [A2PojavBackendDiagnostics setEnabled:YES];
+    NSString *on = [A2PojavBackendDiagnostics diagnosticLine];
+    ok([on containsString:@"armed=1"], @"开关开 ⇒ armed=1（provider 每次现取，无缓存）");
+
+    [A2PojavBackendDiagnostics setEnabled:NO];
+    ok([[A2PojavBackendDiagnostics diagnosticLine] containsString:@"armed=0"],
+       @"关回去 ⇒ 立刻回到 armed=0（三态在同一进程里可跑）");
+
+    [A2PojavBackendDiagnostics setEnabled:original];
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
 static void TestStatusLineArmed(void) {
     [A2PojavBackend setEnablementProvider:nil];
     A2PojavBackend *backend = [[A2PojavBackend alloc] init];
@@ -373,6 +406,8 @@ int main(void) {
         TestWrongBackend();
         TestStatusLineArmed();
         TestRequestStopIdempotent();
+        printf("== 诊断层（provider 装配 + 探测）==\n");
+        TestDiagnosticsProbe();
 
         printf("\n合计：PASS %d / FAIL %d\n", gPass, gFail);
         return gFail == 0 ? 0 : 1;

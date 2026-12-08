@@ -185,6 +185,7 @@
     } else if (index == 2) {
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildLaunchChainSectionWithHost:self]];
+        [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildBackendSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildDuoSimSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2OnDevicePairingSettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2JITSettings buildWithHost:self]];

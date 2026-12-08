@@ -39,6 +39,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// 关闭时仍走原来的启动链，开箱行为不变。
 + (A2SettingsSection *)buildLaunchChainSectionWithHost:(UIViewController *)host;
 
+/// 游戏后端：Pojav 门面的排障开关 + 只读状态探测。★默认关★（ADR-031）。
+///
+/// 开关只决定「门面是否允许真启动」；探测行只实例化门面并打印 `statusLine`，
+/// 不启动 JVM（理由见 `A2PojavBackendDiagnostics.h`）。
++ (A2SettingsSection *)buildBackendSectionWithHost:(UIViewController *)host;
+
 @end
 
 NS_ASSUME_NONNULL_END

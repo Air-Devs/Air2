@@ -131,6 +131,7 @@
 		4900FEDF237CA36497EDADA1 /* A2StikJITProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = B4F6AA3207C7A422E6499A69 /* A2StikJITProvider.m */; };
 		03EB5B273474DEE634E84727 /* A2PojavArgvBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 7C8748832E90B0CE07A57C42 /* A2PojavArgvBuilder.m */; };
 		4EC5263DF1A2A16AFE2A22B3 /* A2PojavBackend.m in Sources */ = {isa = PBXBuildFile; fileRef = 839935ABC5107F49C20AB360 /* A2PojavBackend.m */; };
+		1896B8DFF824F7B8FA369D65 /* A2PojavBackendDiagnostics.m in Sources */ = {isa = PBXBuildFile; fileRef = 91767D3455E4D5A72A8F42B6 /* A2PojavBackendDiagnostics.m */; };
 		B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */; };
 		04E96787D4BF888A17978F58 /* A2JvmHost.m in Sources */ = {isa = PBXBuildFile; fileRef = 1D8EA94B2AC3F380644307BC /* A2JvmHost.m */; };
 		B50DEE3582EF279C1AE932E9 /* A2BackgroundView.m in Sources */ = {isa = PBXBuildFile; fileRef = 872075DCD0F565557A6554D2 /* A2BackgroundView.m */; };
@@ -428,6 +429,7 @@
 		B4F6AA3207C7A422E6499A69 /* A2StikJITProvider.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2StikJITProvider.m"; sourceTree = "<group>"; };
 		7C8748832E90B0CE07A57C42 /* A2PojavArgvBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PojavArgvBuilder.m"; sourceTree = "<group>"; };
 		839935ABC5107F49C20AB360 /* A2PojavBackend.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PojavBackend.m"; sourceTree = "<group>"; };
+		91767D3455E4D5A72A8F42B6 /* A2PojavBackendDiagnostics.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PojavBackendDiagnostics.m"; sourceTree = "<group>"; };
 		2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackendRequestBuilder.m"; sourceTree = "<group>"; };
 		1D8EA94B2AC3F380644307BC /* A2JvmHost.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JvmHost.m"; sourceTree = "<group>"; };
 		872075DCD0F565557A6554D2 /* A2BackgroundView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackgroundView.m"; sourceTree = "<group>"; };
@@ -719,6 +721,7 @@
 		D9B200A0DD58AA20C2A471A9 /* A2GameBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameBackend.h"; sourceTree = "<group>"; };
 		1427DEDA3764116ECC609CD2 /* A2PojavArgvBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PojavArgvBuilder.h"; sourceTree = "<group>"; };
 		2A260D550F5256367D7E9C9E /* A2PojavBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PojavBackend.h"; sourceTree = "<group>"; };
+		AFA689EA5AB1B16F220E4103 /* A2PojavBackendDiagnostics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PojavBackendDiagnostics.h"; sourceTree = "<group>"; };
 		F2A67987D69908ACFBDE91C4 /* A2BackendRequestBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackendRequestBuilder.h"; sourceTree = "<group>"; };
 		A34E1B66C6BBB1340BDB50F7 /* A2JvmHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JvmHost.h"; sourceTree = "<group>"; };
 		930418C55810BF7B65B85AE9 /* A2BackgroundView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackgroundView.h"; sourceTree = "<group>"; };
@@ -1543,9 +1546,11 @@
 			children = (
 				7C8748832E90B0CE07A57C42 /* A2PojavArgvBuilder.m */,
 				839935ABC5107F49C20AB360 /* A2PojavBackend.m */,
+				91767D3455E4D5A72A8F42B6 /* A2PojavBackendDiagnostics.m */,
 				D9B200A0DD58AA20C2A471A9 /* A2GameBackend.h */,
 				1427DEDA3764116ECC609CD2 /* A2PojavArgvBuilder.h */,
 				2A260D550F5256367D7E9C9E /* A2PojavBackend.h */,
+				AFA689EA5AB1B16F220E4103 /* A2PojavBackendDiagnostics.h */,
 			);
 			path = Backends;
 			sourceTree = "<group>";
@@ -2101,6 +2106,7 @@
 				4900FEDF237CA36497EDADA1 /* A2StikJITProvider.m in Sources */,
 				03EB5B273474DEE634E84727 /* A2PojavArgvBuilder.m in Sources */,
 				4EC5263DF1A2A16AFE2A22B3 /* A2PojavBackend.m in Sources */,
+				1896B8DFF824F7B8FA369D65 /* A2PojavBackendDiagnostics.m in Sources */,
 				B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */,
 				04E96787D4BF888A17978F58 /* A2JvmHost.m in Sources */,
 				B50DEE3582EF279C1AE932E9 /* A2BackgroundView.m in Sources */,
@@ -2346,7 +2352,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "2339684";
+				CURRENT_PROJECT_VERSION = "063f874";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2397,7 +2403,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "2339684";
+				CURRENT_PROJECT_VERSION = "063f874";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";

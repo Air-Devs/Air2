@@ -31,6 +31,7 @@
 #import "A2Toast.h"
 #import "A2ThemeManager.h"
 #import "A2Log.h"
+#import "A2PojavBackendDiagnostics.h"   // 开关与探测的唯一读写点（UI 只调用，不拼 key）
 
 @implementation A2DiagnosticsSettings
 
@@ -156,6 +157,45 @@
     [section addRow:row];
 
     section.footerText = @"仅供排障使用：两条链的行为差异会影响 JIT/渲染器加载，非必要不要长期开启。";
+    return section;
+}
+
++ (A2SettingsSection *)buildBackendSectionWithHost:(UIViewController *)host {
+    A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"游戏后端"];
+
+    // 开关：只调诊断层的 setEnabled（key 的唯一读写点在那儿，这里不拼字符串）
+    A2SettingsRow *toggle = [[A2SettingsRow alloc] init];
+    toggle.symbolName = @"cpu";
+    toggle.title = @"Pojav 后端（实验）";
+    toggle.subtitle = @"开：门面允许真启动；关：一个字节的 native 都不碰（默认关）";
+    toggle.accessory = A2SettingsRowAccessorySwitch;
+    toggle.on = [A2PojavBackendDiagnostics isEnabled];
+    toggle.onToggle = ^(BOOL isOn) {
+        [A2PojavBackendDiagnostics setEnabled:isOn];
+        [A2Toast show:(isOn ? @"Pojav 后端：开（下次启动路径生效）"
+                            : @"Pojav 后端：关（与接线前完全相同）")
+               inView:host.view];
+    };
+    [section addRow:toggle];
+
+    // 探测：实例化门面 + 打印 statusLine。★不启动 JVM★
+    A2SettingsRow *probe = [[A2SettingsRow alloc] init];
+    probe.symbolName = @"stethoscope";
+    probe.title = @"打印后端状态";
+    probe.subtitle = @"把 armed / entry / java 与 provider 状态写进日志（不启动 JVM）";
+    probe.accessory = A2SettingsRowAccessoryDisclosure;
+    probe.onTap = ^{
+        NSString *line = [A2PojavBackendDiagnostics diagnosticLine];
+        // 判据行本身可能很长（含 java 列表），Toast 只给去向前提，全文去日志里看。
+        [A2Toast show:@"已写入日志（设置 › 关于 › 日志）" inView:host.view];
+        [A2Log log:@"[POJAV-BACKEND] 探测结果：%@", line];
+    };
+    [section addRow:probe];
+
+    // ★必须写清"打开也不会有启动发生"★：协调方（Phase 2）还没接，
+    //   否则测试者会以为开了开关就该走 Pojav，然后把"没变化"读成"开关坏了"。
+    section.footerText = @"目前只有开关与探测：还没有调用点会真的走这条路（协调方属 Phase 2），"
+                         "所以打开它不会改变任何启动行为。日志里出现 armed=1 只说明开关链路是通的。";
     return section;
 }
 

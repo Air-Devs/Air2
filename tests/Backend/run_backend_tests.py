@@ -66,6 +66,10 @@ IMPL_POJAV_BACKEND = os.path.join(BACKENDS, "A2PojavBackend.m")
 # Pojav argv 组装（S5a）。★放主 target、不放隔离区★：它是新写的适配层
 # （不是搬来的上游代码），门面要调它 ⇒ 必须进包 ⇒ 必须能被主 target 编到。
 IMPL_POJAV_ARGV    = os.path.join(BACKENDS, "A2PojavArgvBuilder.m")
+# 门面的外层装配 + 只读探测（provider 注入 / diagnosticLine）。
+# ★它必须进这份链接清单★：否则测试里 `installEnablementProvider` 无符号，
+# 而「开关链路通不通」正是设备回来第一件要判的事（DEVICE-TEST-PLAN T3）。
+IMPL_POJAV_DIAG    = os.path.join(BACKENDS, "A2PojavBackendDiagnostics.m")
 
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
@@ -114,7 +118,8 @@ PROGRAMS = [
     # 这一步**没有真机可验**，所以把"启动前的全部判断"钉死：关闭态不碰 native、
     # 非法 request 不进 native、入口策略必须是 JLI(1)、环境在调用前已生效。
     ("pojav_backend_tests",
-     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST],
+     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV,
+      IMPL_POJAV_DIAG, IMPL_JVM_HOST],
      os.path.join(HERE, "pojav_backend_tests.m")),
     # ★端到端数据流★：facts → policy → decision → request → 门面。
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。

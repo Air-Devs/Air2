@@ -1249,6 +1249,59 @@
 
 - **落地顺序**：
   1. ✅ 门面接线 + 默认关 + 9 组单测（`pojav_backend_tests`，41 条断言）；
-  2. ⬜ App 层注入 provider（读设置项 `backend.pojav.enabled`，默认 NO）—— 与 S7 同批；
+  2. ✅ App 层注入 provider（读排障开关 `backend.pojav.enabled`，默认 NO）
+     —— 已落为 `A2PojavBackendDiagnostics`，见 **ADR-032**；
   3. ⬜ 设备回来后：先只对 1.16.5 打开开关跑一次，日志确认
      `[POJAV-BACKEND] launch … outcome=0`，再放开 1.13.2 / 1.14.4。
+
+---
+
+## ADR-032：Pojav 开关的装配点与边界 —— 诊断层只做「注入 + 只读探测」，不做启动
+
+- **状态**：已接受（2026-12-08，D2 落地当天）
+- **日期**：2026-12-08
+- **背景**：
+  ADR-031 把开关定义成**注入的 provider**，但它的「落地顺序第 2 条（App 层注入）」一直空着。
+  实测后果有两条，都足以让设备回来的第一轮测试白跑：
+
+  ```bash
+  grep -rn "setEnablementProvider" Air2/ --include=*.m   # 只有门面自己 ⇒ 没人注入
+  grep -rn "A2PojavBackend alloc\|A2GameBackend>" Air2/  # 0 命中 ⇒ 没人实例化
+  ```
+
+  ⇒ 门面永远返回 `Disabled`，且整套 `A2PojavBackend` 一次都不会被调用。
+  更要紧的是**排障可读性**：真机上「后端起不来」有三种形态，在日志里几乎一模一样 ——
+  压根没走到这条路径 / 走到了但开关没开 / 开关通了但没人去 launch。分不开就只能猜。
+
+- **决定**：
+
+  1. **新增 `Air2/Player/Backends/A2PojavBackendDiagnostics`**（门面外层，主 target，
+     不是隔离区）。职责只有两件：`+installEnablementProvider`（把开关接成 provider）
+     与 `+diagnosticLine`（实例化门面 + 打只读状态）。
+  2. **开关存 `NSUserDefaults`（键 `backend.pojav.enabled`），不进 `A2Settings`。**
+     理由：A2Settings 是**用户可见**的设置（config.json + 设置页 + 迁移面），
+     而这是排障开关 —— 与「自研启动链（`debug.rt_p1_runtime`）」「Duo 形态模拟」同族。
+     ★读写点只有 `isEnabled`/`setEnabled:` 两个方法★，设置页只调用、不拼 key，
+     所以不构成第二份真相。
+  3. **探测行格式固定为** `[POJAV-BACKEND] probe provider=… armed=… | <门面 statusLine 原文>`。
+     后半段**逐字拼接**，格式只在 `A2PojavBackend.m` 写一份 —— 两处各写一份就是两份真相。
+     该格式是 `scripts/check_pojav_log.py` 的唯一判据来源。
+  4. **装配点固定在 `A2AppDelegate` 的 `didFinishLaunching`**，早于任何 launch。
+     放在这里而不是首次使用时：否则会出现「设置里开了、这次却还是 Disabled」的偶发问题。
+  5. **★这一层不做启动★**：`launchWithRequest:` 需要一个 `A2BackendRequest`，
+     而 request 的产出（plan 产出 / 内存预算 / JRE 解析）属于协调方（Phase 2）。
+     在这里复制那套准备逻辑就是 ADR-026 第一条禁止的「第二份真相」。
+
+- **理由**：
+  - 「代码路径存在」（4/4）与「开关链路能通」是两件事：后者能**离线**证明，前者不能；
+  - 探测行是唯一能把「压根没走到」与「走到了但没开」分开的证据（有 probe 行
+    ⇒ 类已加载、门面能实例化）；
+  - 不做启动 ⇒ 这一步对 self 链与生产行为**零影响**（provider 返回 NO 时
+    一个字节的 native 都不碰），回滚是一行 `setEnablementProvider:nil`。
+
+- **落地顺序**：
+  1. ✅ 诊断层 + provider 注入 + 7 条单测断言（`pojav_backend_tests` 的 `TestDiagnosticsProbe`）；
+  2. ✅ `A2AppDelegate` 注入 + 诊断页「游戏后端」分组的开关与探测行；
+  3. ✅ `scripts/check_pojav_log.py`（判据脚本，6 条自测，已进 lint 第 11 段）；
+  4. ⬜ **真启动**：Phase 2 协调方（`A2LaunchRunner` 切到 `A2JvmHost`）——
+     到那一步 `--mode launch` 才有东西可判。
