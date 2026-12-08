@@ -195,12 +195,24 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ---
 
-## 7. S6：jar 进包
+## 7. S6：jar 进包 —— ✅ 已完成（2026-12-08）
 
-`air2-pojav-core.jar` 现在能独立编译（`make verify-pojav`，25 类）但**没进 bundle**。
-接进 `gen_xcodeproj.py` 的脚本阶段后，`check_wiring_readiness.py` 的 R3 变 ✓。
+`air2-pojav-core.jar` 已进 `gen_xcodeproj.py` 的脚本阶段（`Build Java Launch Core`），
+就绪度 R3 ✓（**3 / 4**）。
 
-**为什么这条不能提前做**：现在没有任何代码用这个 jar，提前进包只让 IPA 变大 5–10MB。
+做法（三条判据都保留，不是"拷贝即完事"）：
+
+1. 脚本阶段里先 `make -s verify-pojav`（25 个 `net/kdt/**` 顶层类 + 主类 `PojavLauncher` 在
+   + 包内 0 处 `dev/airdevs`），**放在拷贝之前** —— jar 编不出来就不该继续走到"拷一个旧文件"；
+2. `cp -f build/air2-pojav-core.jar "$DEST/"` + `test -f` 逐条校验（与三个既有 jar 同款）；
+3. 目标目录 `<Air2.app>/Java/`（与 `air2-launch.jar` 同目录）。
+
+**运行期 classpath 是三件套，不是两件**：`air2-launch.jar : air2-pojav-core.jar :
+air2-lwjgl-patch.jar`。第三件是实测补的 —— Pojav 的 Java 侧 `import`
+`org.lwjgl.glfw.CallbackBridge`，而 iOS 上能用的实现在补丁 jar 里；加了少了它，
+症状是 `NoClassDefFoundError` 出现在 JVM 深处。
+
+**体积**：jar 本体 66 KB（不是计划书估的 5–10 MB）⇒ 早进包没有成本问题。
 
 ---
 

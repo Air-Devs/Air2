@@ -103,6 +103,14 @@ JAVA_PATCH_JAR_NAME = "air2-lwjgl-patch.jar"
 # ★自研 GLFW 最小集 jar★（[A2-OWNGLFW-1]）：覆盖官方 org.lwjgl.glfw.GLFW / Callbacks /
 # GLFWNativeCocoa，必须与补丁 jar 同列 classpath 最前（A2LaunchRunner 按 jar 名自动加入 front 项）。
 JAVA_OWNGLFW_JAR_NAME = "air2-ownglfw.jar"
+# ★Pojav 后端 Java 核心★（ADR-026 §6.5）：25 个 `net/kdt/**` 顶层类，独立 jar、独立源根。
+#   为什么不并进主 jar：主 jar 的 `verify` 断言「包内 0 处 net/kdt/pojavlaunch」——
+#   那是「Java 侧已是自研」的机器判据。并进去就得删判据，删了就再没东西挡
+#   「自研类被 Pojav 类悄悄顶替」。两个 jar ⇒ 两条判据同时成立。
+#   运行期 classpath（Pojav 会话）= air2-launch.jar : air2-pojav-core.jar : air2-lwjgl-patch.jar
+#   （第三个是实测补的：Pojav 的 Java 侧 import org.lwjgl.glfw.CallbackBridge，
+#     iOS 上能用的实现在补丁 jar 里）。
+JAVA_POJAV_JAR_NAME = "air2-pojav-core.jar"
 JAVA_PHASE_SCRIPT = (
     "set -e\n"
     "cd \"$SRCROOT/JavaApp\"\n"
@@ -112,6 +120,9 @@ JAVA_PHASE_SCRIPT = (
     "make -s verify-lwjgl BOOTJDK=\"$BOOT\"\n"
     # 自研 GLFW 最小集：编译 + 薄 JNI 对齐 + 包内自证 + native⇄Java 事件通道对齐（缺一即失败）
     "make -s verify-ownglfw BOOTJDK=\"$BOOT\"\n"
+    # Pojav 后端 Java 核心：25 个顶层类 + 主类在 + 无自研类混入（三条判据，缺一即失败）。
+    # ★放在拷贝之前★：jar 编不出来就不该让构建继续走到「拷一个旧文件」。
+    "make -s verify-pojav BOOTJDK=\"$BOOT\"\n"
     # CONTENTS_FOLDER_PATH 在 -target 构建下可能为空 ⇒ 显式兜底，避免把 jar 写到
     # BUILT_PRODUCTS_DIR 根上（那样 IPA 里没有它，且构建不报错 —— 静默失败最难查）。
     "CFP=\"$CONTENTS_FOLDER_PATH\"\n"
@@ -124,9 +135,12 @@ JAVA_PHASE_SCRIPT = (
     "test -f \"$DEST/" + JAVA_PATCH_JAR_NAME + "\"\n"
     "cp -f build/" + JAVA_OWNGLFW_JAR_NAME + " \"$DEST/\"\n"
     "test -f \"$DEST/" + JAVA_OWNGLFW_JAR_NAME + "\"\n"
+    "cp -f build/" + JAVA_POJAV_JAR_NAME + " \"$DEST/\"\n"
+    "test -f \"$DEST/" + JAVA_POJAV_JAR_NAME + "\"\n"
     "echo \"note: Java 启动核心 -> $DEST/" + JAVA_JAR_NAME + "\"\n"
     "echo \"note: LWJGL 补丁类 -> $DEST/" + JAVA_PATCH_JAR_NAME + "\"\n"
     "echo \"note: 自研 GLFW 最小集 -> $DEST/" + JAVA_OWNGLFW_JAR_NAME + "\"\n"
+    "echo \"note: Pojav 后端 Java 核心 -> $DEST/" + JAVA_POJAV_JAR_NAME + "\"\n"
 )
 
 
