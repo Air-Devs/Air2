@@ -223,7 +223,7 @@ static void TestPojavFacade(void) {
     ok(c1.entryPolicy == A2JvmEntryPolicyJLI, @"★门面声明的入口是 JLI★（不许退化）");
     ok(c1.threadPolicy == A2JvmThreadPolicyMain, @"门面声明主线程策略");
 
-    // (2) 装错后端：明确失败，且带 WrongBackend（不是 NotWired —— 两种原因不一样）
+    // (2) 装错后端：明确失败，且带 WrongBackend（不是 Disabled —— 两种原因不一样）
     __block NSInteger events = 0;
     __block NSError *seen = nil;
     A2BackendRequest *selfReq = MakeRequest();   // backendID = self
@@ -237,7 +237,7 @@ static void TestPojavFacade(void) {
        seen.code == A2PojavBackendErrorWrongBackend,
        @"装错后端的 error 是 WrongBackend");
 
-    // (3) 正确的 pojav 请求：仍然失败（未接线），原因必须是 NotWired
+    // (3) 正确的 pojav 请求：仍然失败（开关默认关），原因必须是 Disabled
     A2BackendRequest *pojavReq = [[A2BackendRequest alloc] initWithBackendID:A2BackendIDPojav
                                                                    versionID:@"1.16.5"
                                                                     javaHome:@"/A2T/java-8"
@@ -258,12 +258,12 @@ static void TestPojavFacade(void) {
     BOOL ok2 = [proto launchWithRequest:pojavReq onEvent:^(A2BackendEvent e, NSError *err) {
         events++;
         seen = err;
-        ok(e == A2BackendEventDidFail, @"未接线 ⇒ 事件是 DidFail");
+        ok(e == A2BackendEventDidFail, @"开关未开 ⇒ 事件是 DidFail");
     }];
-    ok(ok2 == NO, @"★未接线 ⇒ 返回 NO（绝不假装已启动）★");
-    ok(events == 1 && seen.code == A2PojavBackendErrorNotWired,
-       @"未接线的 error 是 NotWired（能直接显示给用户）");
-    ok([seen.localizedDescription containsString:@"尚未接线"], @"错误文案说明了原因");
+    ok(ok2 == NO, @"★开关未开 ⇒ 返回 NO（绝不假装已启动）★");
+    ok(events == 1 && seen.code == A2PojavBackendErrorDisabled,
+       @"error 是 Disabled（能直接显示给用户）");
+    ok([seen.localizedDescription containsString:@"未启用"], @"错误文案说明了原因");
 
     // (4) onEvent 为空不许崩（协议允许可空）
     BOOL ok3 = [proto launchWithRequest:pojavReq onEvent:nil];

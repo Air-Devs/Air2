@@ -1,0 +1,380 @@
+//
+//  pojav_backend_tests.m
+//  Air2 —— tests/Backend：Pojav 门面的三态（关 / 开但 request 非法 / 开且能启动）
+//  Copyright (C) 2026 Air-Devs and contributors.
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+//  测什么（★直接链接真实实现★）：
+//    Air2/Player/Backends/A2PojavBackend.m
+//    Air2/Player/Backends/A2PojavArgvBuilder.m
+//    Air2/Player/Jvm/A2JvmHost.m（用假 native 函数表，不碰真 JLI）
+//
+//  为什么这组测试存在：
+//    门面接线这一步（S5b）**没有真机可验**。能做的是把"启动前的全部判断"钉死：
+//      · 开关没开时一个字节的 native 都不许碰（否则默认关就是假的）；
+//      · request 非法时不许进入 native（诊断信息只会变成"JVM 起不来"）；
+//      · 开关开了以后，**入口策略必须是 request 里那一个**（Pojav 要 JLI，
+//        退化成 JNI 能跑一阵再崩，最难查）；
+//      · 环境变量在调用 native 之前就生效（JVM 继承进程环境，晚一步就设不进去）。
+//    这四条全部不需要设备。
+//
+//  运行：python3 tests/Backend/run_backend_tests.py   （需 macOS + clang）
+//
+
+#import <Foundation/Foundation.h>
+#import <stdlib.h>
+
+#import "A2PojavBackend.h"
+#import "A2BackendRequest.h"
+#import "A2JvmHost.h"
+
+static int gPass = 0;
+static int gFail = 0;
+
+static void ok(BOOL cond, NSString *what) {
+    if (cond) {
+        gPass++;
+        printf("PASS  %s\n", what.UTF8String);
+    } else {
+        gFail++;
+        printf("FAIL  %s\n", what.UTF8String);
+    }
+}
+
+static void eqInt(NSInteger actual, NSInteger expected, NSString *what) {
+    if (actual != expected) {
+        gFail++;
+        printf("FAIL  %s\n        期望：%ld\n        实际：%ld\n",
+               what.UTF8String, (long)expected, (long)actual);
+    } else {
+        gPass++;
+        printf("PASS  %s\n", what.UTF8String);
+    }
+}
+
+static void eqStr(NSString *actual, NSString *expected, NSString *what) {
+    BOOL same = (actual == nil && expected == nil) ||
+                (actual != nil && expected != nil && [actual isEqualToString:expected]);
+    if (!same) {
+        gFail++;
+        printf("FAIL  %s\n        期望：%s\n        实际：%s\n",
+               what.UTF8String,
+               expected ? expected.UTF8String : "(nil)",
+               actual ? actual.UTF8String : "(nil)");
+    } else {
+        gPass++;
+        printf("PASS  %s\n", what.UTF8String);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 假 native：只记账，不建 VM
+// ---------------------------------------------------------------------------
+
+static int  gLaunchCalls     = 0;
+static int  gForceCalls      = 0;
+static int  gForceLastPolicy = -1;
+static int  gForceLastArgc   = 0;
+static char gForceArg0[512];
+static char gForceArgvJoined[2048];
+static int  gNativeRC        = 0;
+
+static void ResetFakeCounters(void) {
+    gLaunchCalls = 0;
+    gForceCalls = 0;
+    gForceLastPolicy = -1;
+    gForceLastArgc = 0;
+    gForceArg0[0] = '\0';
+    gForceArgvJoined[0] = '\0';
+    gNativeRC = 0;
+}
+
+/// 记下 argv 的前几项，供"argv 里到底有什么"的断言使用。
+static void CaptureArgv(int argc, const char *const argv[]) {
+    gForceLastArgc = argc;
+    gForceArg0[0] = '\0';
+    gForceArgvJoined[0] = '\0';
+    if (argc > 0 && argv != NULL && argv[0] != NULL) {
+        strncpy(gForceArg0, argv[0], sizeof(gForceArg0) - 1);
+    }
+    NSString *joined = @"";
+    for (int i = 0; i < argc && argv != NULL && argv[i] != NULL; i++) {
+        joined = [joined stringByAppendingFormat:@"%s|", argv[i]];
+    }
+    strncpy(gForceArgvJoined, joined.UTF8String ?: "", sizeof(gForceArgvJoined) - 1);
+}
+
+static int FakeLaunch(int argc, const char *const argv[]) {
+    gLaunchCalls++;
+    return gNativeRC;
+}
+
+static int FakeForceEntry(int argc, const char *const argv[], const void *nativeInput, int policy) {
+    gForceCalls++;
+    gForceLastPolicy = policy;
+    CaptureArgv(argc, argv);
+    return gNativeRC;
+}
+
+static BOOL FakeCreated(void) { return NO; }
+static void FakeMarkCreated(void) {}
+
+static void InstallFakeOps(void) {
+    [A2JvmHost resetForTesting];
+    // 整表 {0} 再逐项赋值：结构体是栈上局部变量，少赋一个字段就是野指针。
+    A2JvmHostNativeOps ops = { 0 };
+    ops.launch          = FakeLaunch;
+    ops.launchWithInput = NULL;
+    ops.created         = FakeCreated;
+    ops.markCreated     = FakeMarkCreated;
+    ops.forceEntry      = FakeForceEntry;
+    [A2JvmHost setNativeOps:ops];
+    ResetFakeCounters();
+}
+
+// ---------------------------------------------------------------------------
+// 造 request
+// ---------------------------------------------------------------------------
+
+static A2BackendRequest *MakePojavRequest(NSString *classpath) {
+    return [[A2BackendRequest alloc] initWithBackendID:@"pojav"
+                                             versionID:@"1.16.5"
+                                              javaHome:@"/A2T/jre-21"
+                                             javaMajor:21
+                                          threadPolicy:A2JvmThreadPolicyMain
+                                           entryPolicy:A2JvmEntryPolicyJLI
+                                              memoryMB:2048
+                                             mainClass:@"net.kdt.pojavlaunch.PojavLauncher"
+                                             classpath:classpath ?: @""
+                                          jvmArguments:@[ @"-Dpojav.home=/A2T/pojav" ]
+                                      programArguments:@[ @"-username", @"Steve" ]
+                                               gameDir:@"/A2T/pojav/instances/default"
+                                              dataHome:@"/A2T/pojav"
+                                           environment:@{ @"POJAV_HOME" : @"/A2T/pojav" }
+                                     accountProjection:nil];
+}
+
+/// 一次调用的结果快照（避免测试里到处写 __block 变量）。
+@interface LaunchProbe : NSObject
+@property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) NSInteger events;
+@property (nonatomic, strong) NSError *error;
+@property (nonatomic, assign) A2BackendEvent lastEvent;
+@end
+@implementation LaunchProbe
+@end
+
+static LaunchProbe *Run(A2PojavBackend *backend, A2BackendRequest *request) {
+    LaunchProbe *probe = [[LaunchProbe alloc] init];
+    probe.lastEvent = (A2BackendEvent)0;
+    probe.started = [backend launchWithRequest:request
+                                       onEvent:^(A2BackendEvent event, NSError *error) {
+        probe.events++;
+        probe.error = error;
+        probe.lastEvent = event;
+    }];
+    return probe;
+}
+
+// ---------------------------------------------------------------------------
+// 1. 关闭态：默认 + provider 返回 NO
+// ---------------------------------------------------------------------------
+
+static void TestDisabledByDefault(void) {
+    InstallFakeOps();
+    [A2PojavBackend setEnablementProvider:nil];   // 默认
+
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    LaunchProbe *probe = Run(backend, MakePojavRequest(@"/A2T/cp.jar"));
+
+    ok(probe.started == NO, @"未注入 provider ⇒ 返回 NO");
+    ok(probe.events == 1 && probe.lastEvent == A2BackendEventDidFail, @"补报一次 DidFail");
+    eqInt(probe.error.code, A2PojavBackendErrorDisabled, @"错误码 = Disabled");
+    ok([probe.error.localizedDescription containsString:@"未启用"], @"文案说明「未启用」（能显示给用户）");
+
+    // ★这一条是"默认关"的全部意义★：不碰 native。
+    eqInt(gForceCalls, 0, @"关闭态：一次 forceEntry 都没调");
+    eqInt(gLaunchCalls, 0, @"关闭态：一次 launch 都没调");
+}
+
+static void TestDisabledByProvider(void) {
+    InstallFakeOps();
+    [A2PojavBackend setEnablementProvider:^BOOL{ return NO; }];
+
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    LaunchProbe *probe = Run(backend, MakePojavRequest(@"/A2T/cp.jar"));
+    ok(probe.started == NO, @"provider 返回 NO ⇒ 仍然不启动");
+    eqInt(probe.error.code, A2PojavBackendErrorDisabled, @"错误码 = Disabled");
+    eqInt(gForceCalls, 0, @"provider=NO 也不碰 native");
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
+// ---------------------------------------------------------------------------
+// 2. 开但 request 非法：不许进 native
+// ---------------------------------------------------------------------------
+
+static void TestEnabledButInvalidRequest(void) {
+    InstallFakeOps();
+    [A2PojavBackend setEnablementProvider:^BOOL{ return YES; }];
+
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    // classpath 为空 ⇒ argv 组装阶段拒绝（A2PojavArgvErrorNoClasspath）
+    LaunchProbe *probe = Run(backend, MakePojavRequest(nil));
+
+    ok(probe.started == NO, @"开但 request 非法 ⇒ 返回 NO");
+    eqInt(probe.error.code, A2PojavBackendErrorInvalidRequest, @"错误码 = InvalidRequest");
+    ok([probe.error.localizedDescription containsString:@"classpath"],
+       @"文案点出具体字段（不是「未知错误」）");
+    eqInt(gForceCalls, 0, @"argv 没组出来 ⇒ 一次 native 都没进");
+
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
+// ---------------------------------------------------------------------------
+// 3. 开且能启动：入口策略 / argv / 环境三件事都得对
+// ---------------------------------------------------------------------------
+
+static void TestEnabledLaunch(void) {
+    InstallFakeOps();
+    unsetenv("POJAV_HOME");
+    [A2PojavBackend setEnablementProvider:^BOOL{ return YES; }];
+
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    LaunchProbe *probe = Run(backend, MakePojavRequest(@"/A2T/cp.jar"));
+
+    ok(probe.started == YES, @"开且合法 ⇒ 返回 YES");
+    ok(probe.events == 1 && probe.lastEvent == A2BackendEventDidLaunch, @"报一次 DidLaunch");
+    ok(probe.error == nil, @"成功时不带 error");
+
+    eqInt(gForceCalls, 1, @"走的是 forceEntry（不是按版本分流的 launch）");
+    eqInt(gLaunchCalls, 0, @"没有走 launch");
+    // ★最关键的一条★：Pojav 要 JLI，就必须是 JLI(1)；退化成 Auto(0) 或 JNI(2)
+    //   都能"跑一阵"，然后崩在很远的地方。
+    eqInt(gForceLastPolicy, 1, @"传给 native 的 entryPolicy = JLI(1)");
+
+    eqStr(@(gForceArg0), @"/A2T/jre-21/bin/java", @"argv[0] = <javaHome>/bin/java");
+    NSString *joined = @(gForceArgvJoined);
+    ok([joined containsString:@"-cp|/A2T/cp.jar|"], @"argv 里有且只有一处 -cp + classpath");
+    ok([joined containsString:@"-Xmx2048M"], @"memoryMB=2048 ⇒ 补了 -Xmx2048M");
+    ok([joined containsString:@"net.kdt.pojavlaunch.PojavLauncher"], @"主类在 argv 里");
+    ok([joined hasSuffix:@"-username|Steve|"], @"程序参数原序排在最后");
+
+    // 环境：门面必须在调用 native **之前**写进进程环境
+    const char *home = getenv("POJAV_HOME");
+    ok(home != NULL && strcmp(home, "/A2T/pojav") == 0,
+       @"POJAV_HOME 在建 VM 之前已写进进程环境");
+
+    // statusLine 要能区分"开了"与"没开" —— 真机排障第一眼就看它
+    ok([[backend statusLine] containsString:@"armed=1"], @"statusLine 里 armed=1");
+
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
+// ---------------------------------------------------------------------------
+// 4. native 返回非 0 与「已建过 VM」
+// ---------------------------------------------------------------------------
+
+static void TestLaunchFailed(void) {
+    InstallFakeOps();
+    [A2PojavBackend setEnablementProvider:^BOOL{ return YES; }];
+    gNativeRC = -4;   // 假装 native 建 VM 失败
+
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    LaunchProbe *probe = Run(backend, MakePojavRequest(@"/A2T/cp.jar"));
+
+    ok(probe.started == NO, @"native 非 0 ⇒ 返回 NO");
+    eqInt(probe.error.code, A2PojavBackendErrorLaunchFailed, @"错误码 = LaunchFailed");
+    eqInt(gForceCalls, 1, @"确实调了一次 native（失败也是调过）");
+
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
+static void TestAlreadyCreated(void) {
+    InstallFakeOps();
+    [A2PojavBackend setEnablementProvider:^BOOL{ return YES; }];
+
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    LaunchProbe *first = Run(backend, MakePojavRequest(@"/A2T/cp.jar"));
+    ok(first.started == YES, @"第一次启动成功");
+
+    LaunchProbe *second = Run(backend, MakePojavRequest(@"/A2T/cp.jar"));
+    ok(second.started == NO, @"同一进程第二次启动 ⇒ 返回 NO（JVM 只能建一次）");
+    eqInt(second.error.code, A2PojavBackendErrorAlreadyCreated, @"错误码 = AlreadyCreated（不是 LaunchFailed）");
+    ok([second.error.localizedDescription containsString:@"重启"],
+       @"文案告诉用户该重启（这一条直接决定 UI 显示什么）");
+    eqInt(gForceCalls, 1, @"第二次没有进 native");
+
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
+// ---------------------------------------------------------------------------
+// 5. 其它协议行为
+// ---------------------------------------------------------------------------
+
+static void TestWrongBackend(void) {
+    InstallFakeOps();
+    [A2PojavBackend setEnablementProvider:^BOOL{ return YES; }];
+
+    A2BackendRequest *wrong = [[A2BackendRequest alloc] initWithBackendID:@"self"
+                                                                versionID:@"26.2"
+                                                                 javaHome:@"/A2T/jre-21"
+                                                                javaMajor:21
+                                                             threadPolicy:A2JvmThreadPolicyDedicated
+                                                              entryPolicy:A2JvmEntryPolicyAuto
+                                                                 memoryMB:0
+                                                                mainClass:@"net.minecraft.client.main.Main"
+                                                                classpath:@"/A2T/cp.jar"
+                                                             jvmArguments:@[]
+                                                         programArguments:@[]
+                                                                  gameDir:@"/A2T/g"
+                                                                 dataHome:@"/A2T/d"
+                                                              environment:@{}
+                                                        accountProjection:nil];
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    LaunchProbe *probe = Run(backend, wrong);
+
+    ok(probe.started == NO, @"backendID=self 的 request 被拒");
+    eqInt(probe.error.code, A2PojavBackendErrorWrongBackend, @"错误码 = WrongBackend");
+    eqInt(gForceCalls, 0, @"装错后端时也不碰 native");
+
+    [A2PojavBackend setEnablementProvider:nil];
+}
+
+static void TestStatusLineArmed(void) {
+    [A2PojavBackend setEnablementProvider:nil];
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    ok([[backend statusLine] containsString:@"armed=0"], @"未启用时 statusLine 是 armed=0");
+    ok([[backend statusLine] containsString:@"wired=YES"], @"已接线（与「没接线」区分开）");
+    ok([[backend statusLine] containsString:@"entry=jli"], @"能力声明里的入口是 jli");
+}
+
+static void TestRequestStopIdempotent(void) {
+    A2PojavBackend *backend = [[A2PojavBackend alloc] init];
+    [backend requestStop];
+    [backend requestStop];
+    ok(YES, @"requestStop 连调两次不崩（幂等）");
+}
+
+int main(void) {
+    @autoreleasepool {
+        printf("== A2PojavBackend 门面单测 ==\n");
+
+        printf("== 关闭态 ==\n");
+        TestDisabledByDefault();
+        TestDisabledByProvider();
+        printf("== 开但 request 非法 ==\n");
+        TestEnabledButInvalidRequest();
+        printf("== 开且能启动 ==\n");
+        TestEnabledLaunch();
+        printf("== 失败与幂等 ==\n");
+        TestLaunchFailed();
+        TestAlreadyCreated();
+        printf("== 其它协议行为 ==\n");
+        TestWrongBackend();
+        TestStatusLineArmed();
+        TestRequestStopIdempotent();
+
+        printf("\n合计：PASS %d / FAIL %d\n", gPass, gFail);
+        return gFail == 0 ? 0 : 1;
+    }
+}

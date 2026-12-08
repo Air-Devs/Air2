@@ -110,10 +110,17 @@ PROGRAMS = [
     ("pojav_argv_builder_tests",
      [IMPL_POJAV_ARGV, IMPL_REQUEST],
      os.path.join(HERE, "pojav_argv_builder_tests.m")),
+    # Pojav 门面三态（S5b）：关 / 开但 request 非法 / 开且能启动。
+    # 这一步**没有真机可验**，所以把"启动前的全部判断"钉死：关闭态不碰 native、
+    # 非法 request 不进 native、入口策略必须是 JLI(1)、环境在调用前已生效。
+    ("pojav_backend_tests",
+     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST],
+     os.path.join(HERE, "pojav_backend_tests.m")),
     # ★端到端数据流★：facts → policy → decision → request → 门面。
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。
     ("backend_flow_tests",
-     [IMPL_CAPABILITIES, IMPL_FACTS, IMPL_MATRIX, IMPL_POLICY, IMPL_REQUEST, IMPL_POJAV_BACKEND],
+     [IMPL_CAPABILITIES, IMPL_FACTS, IMPL_MATRIX, IMPL_POLICY, IMPL_REQUEST,
+      IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST],
      os.path.join(HERE, "backend_flow_tests.m")),
     # config.json 的「值能不能写进去」判据。上游 Pojav 的 PLPreferences 是万能
     # 对象 get/set，天然会塞 NSDate/NSData；而 A2Settings 的失败方式是整次保存
@@ -125,7 +132,7 @@ PROGRAMS = [
     # **从不参与编译**。这个 mock 实现让它被编一次，并且一旦有人给协议加
     # 第四个 required 方法，这里会缺实现而直接编不过。
     ("backend_protocol_tests",
-     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND],
+     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST],
      os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 

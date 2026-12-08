@@ -31,60 +31,65 @@ FOUNDATION_EXPORT NSString *const A2PojavBackendErrorDomain;
 
 /// `error.code` 取值。
 typedef NS_ENUM(NSInteger, A2PojavBackendErrorCode) {
-    /// 还没接线：隔离区里的 Pojav 启动器（`JavaLauncher` / `SurfaceViewController`）
-    /// 尚未搬入并被本类调用。★这是当前唯一会出现的错误★。
-    A2PojavBackendErrorNotWired = 1,
+    /// 已接线，但**开关没打开**（默认状态）。关着的时候一个字节的 native 都不碰。
+    ///
+    /// ★为什么默认关★：这条路上的代码（argv 组装、环境注入、JLI 启动）都是新写的，
+    /// 还没有一次真机启动验证过。默认关 = 生产行为与接线前**逐字相同**；
+    /// 打开是一个显式动作（`+setEnablementProvider:`），由 App 层读设置项实现。
+    A2PojavBackendErrorDisabled = 1,
     /// request 的 backendID 不是 `pojav`（协调方装错了后端）。
     A2PojavBackendErrorWrongBackend = 2,
+    /// request 组不出可用命令行（字段缺失 / 选项冲突）。原因在 `userInfo` 里。
+    /// 这这一类**必须**在上真机之前拒掉，见 `A2PojavArgvBuilder` 的八条判据。
+    A2PojavBackendErrorInvalidRequest = 3,
+    /// 本进程已经建过 VM。★这不是失败★ —— UI 应引导重启 App，而不是显示错误。
+    A2PojavBackendErrorAlreadyCreated = 4,
+    /// host / native 启动失败（`rc != 0`）。VM 可能已创建，调用方应走 relaunch。
+    A2PojavBackendErrorLaunchFailed = 5,
 };
 
 /// Pojav 后端的**门面**：`A2GameBackend` 协议的第二个真实实现。
 ///
-/// ## 为什么先建门面、而不是等接线时一起写
+/// ## 它负责什么（三件事，一个都不多）
 ///
-/// 协议（`A2GameBackend`）现在只有一个 mock 实现。只有 mock 的协议等于没有协议：
-/// 形状对不对、`capabilities` 能不能两次返回等价对象、`requestStop` 幂不幂等，
-/// 全靠人读代码确认。加一个真实实现之后，这些都由编译器与单测钉住。
+/// 1. **argv**：`request` → java 命令行（`A2PojavArgvBuilder`，纯函数，39 条断言）；
+/// 2. **环境**：`request.environment` → `setenv`（Pojav 的 Java 侧读 `POJAV_HOME`）；
+/// 3. **交给唯一的 JVM 入口**：`A2JvmHost`（★不许自己调 `pJLI_Launch`★，O1）。
 ///
-/// 更重要的是：**门面是「接线」这件事唯一被允许发生的地方**。Pojav 的
-/// `JavaLauncher` / `SurfaceViewController` / `egl_bridge` 都在隔离区
-/// （`Air2/Player/Backends/Pojav/`），隔离区不进主 target；把它们接进 App 的那一层
-/// 必须是这个文件 —— 否则「隔离区」就只是目录约定，不是物理边界（O5）。
+/// ## 关于 `setenv` 的进程级副作用（★必须理解，别"顺手优化"掉★）
 ///
-/// ## 当前状态：未接线（NOT WIRED），且**故意不假装能跑**
+/// Pojav 的 Java 侧靠 `System.getenv("POJAV_HOME")` 之类定位游戏目录，而 JVM 继承
+/// 进程环境 ⇒ 这些键**必须在建 VM 之前**写进进程环境。这看起来与"不存全局状态"
+/// 相冲突，其实不然：O1 已经保证**一个进程只建一次 VM**，所以这次写入不会影响
+/// 「下一次启动」—— 不会有下一次。门面仍然把每一处改动（旧值 → 新值）打进
+/// `statusLine`/日志，因为"环境不对"这种问题在真机上只能靠这条线索。
 ///
-/// `-launchWithRequest:onEvent:` 现在返回 `NO` + `A2PojavBackendErrorNotWired`，
-/// 一个字节的 native 都不碰。这不是占位符心态，而是三条硬事实：
+/// ## 开关（为什么默认关）
 ///
-/// 1. Pojav 的启动器还没搬进来（Phase 3.2 只搬了 11 个依赖闭包自洽的文件）；
-/// 2. 它的 Java 侧（`air2-pojav-core.jar`）虽然能独立编译（`make verify-pojav`），
-///    但**还没进 app bundle**（Phase 4 的打包步骤）；
-/// 3. `A2JvmHostNative.forceEntry` 仍是 NULL —— Pojav 要求的 JLI 现在还兑现不了，
-///    host 会明确失败（`A2JvmHostErrorEntryUnsupported`）。
+/// `+setEnablementProvider:` 没设，或它返回 `NO` 时，本类**只**返回
+/// `A2PojavBackendErrorDisabled`：一个字节的 native 都不碰，行为与接线前逐字相同。
+/// 打开它需要 App 层显式注入一个 provider（通常是读设置项 `backend.pojav.enabled`）。
 ///
-/// 换句话说：**现在就让它"能启动"的唯一办法是绕过 host 自己 `pJLI_Launch`，
-/// 而那正是 O1（JVM 唯一所有者）要禁止的事**。
-///
-/// ## 接线时要做什么（按顺序，别跳）
-///
-/// 1. 在 `-launchWithRequest:onEvent:` 里组装 Pojav 的环境（`PojavRuntimeProjection`
-///    产出的字典 → `setenv`，或经 `A2BackendRequest.environment` 注入）；
-/// 2. 用 `request` 经 `A2JvmHost` 启动（**不许**自己调 `pJLI_Launch`）：
-///    `launchWithArgv:count:threadPolicy:entryPolicy:nativeInput:error:`，
-///    `entryPolicy` 取 `request.entryPolicy`（pojav 恒为 JLI）；
-/// 3. 结果经 `onEvent` 上报：`DidLaunch` / `DidFail`，失败时**不要**自行重启；
-/// 4. surface 与输入在 Phase 5 / 6 由协调方注入，本类不持有它们的生命周期。
+/// ★为什么不直接读设置项★：那样门面就依赖了设置系统，且测试里没法把"开/关"两态
+/// 都跑一遍。provider 是注入点，语义与 `A2JvmHost setNativeOps:` 同款 —— 装配在
+/// 外层，判断在内层。
 ///
 /// ## 刻意没有的东西
 ///
-/// - 没有 `isWired` / `canLaunch` 之类的查询：那会变成「第二份能力真相」，
-///   而能力真相只能有一份（`A2BackendCapabilities`）。接线状态由本类行为表达：
-///   没接线 ⇒ 启动就明确失败。
-/// - 没有单例：生命周期归协调方，后端自己不主张存在。
+/// - 没有 `isWired` / `canLaunch`：那会变成「第二份能力真相」，能力真相只能有一份
+///   （`A2BackendCapabilities`）。接线状态由**行为**表达（`Disabled` vs `DidLaunch`）。
+/// - 没有单例：生命周期归协调方。
+/// - 不做预检（版本是否装了、JRE 在不在）：那是 coordinator 的事，后端只执行。
 @interface A2PojavBackend : NSObject <A2GameBackend>
 
-/// 门面自身的诊断行（`[POJAV-BACKEND] wired=NO ...`）。真机排障时用来区分
-/// 「没点启动」与「点了但后端没接线」—— 这两种在日志里长得很像。
+/// 注入"是否允许真启动"的判据。`nil`（默认）= 不允许。
+///
+/// provider 在每次 `-launchWithRequest:onEvent:` 时**现取**，不是缓存 ——
+/// 这样设置里改完立刻生效，且测试能在一个进程里跑"关→开→关"三态。
++ (void)setEnablementProvider:(BOOL (^_Nullable)(void))provider;
+
+/// 门面自身的诊断行（`[POJAV-BACKEND] wired=YES armed=0 ...`）。真机排障时用来区分
+/// 「没点启动」「点了但开关没开」「开了但启动失败」—— 这三种在日志里长得很像。
 - (NSString *)statusLine;
 
 @end

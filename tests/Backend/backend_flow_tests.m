@@ -119,11 +119,11 @@ static void TestOldVersionFallsToPojav(void) {
     BOOL started = [be launchWithRequest:req onEvent:^(A2BackendEvent e, NSError *error) {
         events++;
         err = error;
-        ok(e == A2BackendEventDidFail, @"未接线时事件是 DidFail");
+        ok(e == A2BackendEventDidFail, @"开关未开时事件是 DidFail");
     }];
     ok(started == NO, @"★门面返回 NO：没有假装已启动★");
-    ok(events == 1 && err.code == A2PojavBackendErrorNotWired,
-       @"原因是 NotWired（而不是「未知错误」）");
+    ok(events == 1 && err.code == A2PojavBackendErrorDisabled,
+       @"原因是 Disabled（已接线但默认关，而不是 NotWired/未知错误）");
     ok(err.domain.length > 0, @"错误带 domain（UI 可按域区分处理）");
 }
 
