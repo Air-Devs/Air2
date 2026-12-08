@@ -70,6 +70,9 @@ IMPL_POJAV_ARGV    = os.path.join(BACKENDS, "A2PojavArgvBuilder.m")
 # ★它必须进这份链接清单★：否则测试里 `installEnablementProvider` 无符号，
 # 而「开关链路通不通」正是设备回来第一件要判的事（DEVICE-TEST-PLAN T3）。
 IMPL_POJAV_DIAG    = os.path.join(BACKENDS, "A2PojavBackendDiagnostics.m")
+# 诊断层用 A2Log 打判据行（★真机要看的是它落进 lastlog.txt★，NSLog 不进那份文件）。
+# A2Log.m 全静态自包含（路径/机型/控制台都走 static helper），不牵 UIKit ⇒ 可进命令行测试。
+IMPL_LOG           = os.path.join(UTILS, "A2Log.m")
 
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
@@ -119,7 +122,7 @@ PROGRAMS = [
     # 非法 request 不进 native、入口策略必须是 JLI(1)、环境在调用前已生效。
     ("pojav_backend_tests",
      [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV,
-      IMPL_POJAV_DIAG, IMPL_JVM_HOST],
+      IMPL_POJAV_DIAG, IMPL_LOG, IMPL_JVM_HOST],
      os.path.join(HERE, "pojav_backend_tests.m")),
     # ★端到端数据流★：facts → policy → decision → request → 门面。
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。
