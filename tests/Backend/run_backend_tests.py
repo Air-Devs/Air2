@@ -63,6 +63,9 @@ IMPL_LAUNCH_MEMORY = os.path.join(UTILS, "A2LaunchMemory.m")
 # 后端协议与门面所在目录（Air2/Player/Backends/A2GameBackend.h + A2PojavBackend.*）。
 BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
 IMPL_POJAV_BACKEND = os.path.join(BACKENDS, "A2PojavBackend.m")
+# Pojav argv 组装（S5a）。★放主 target、不放隔离区★：它是新写的适配层
+# （不是搬来的上游代码），门面要调它 ⇒ 必须进包 ⇒ 必须能被主 target 编到。
+IMPL_POJAV_ARGV    = os.path.join(BACKENDS, "A2PojavArgvBuilder.m")
 
 # 每项：(可执行文件名, 它需要的实现文件, 测试文件)
 PROGRAMS = [
@@ -101,6 +104,12 @@ PROGRAMS = [
     ("pojav_memory_projection_tests",
      [IMPL_POJAV_MEMORY, IMPL_LAUNCH_MEMORY],
      os.path.join(HERE, "pojav_memory_projection_tests.m")),
+    # Pojav argv 组装：request → 命令行。这一类错**全部不报错**
+    # （classpath 两处 ⇒ HotSpot 静默取后者；-Xmx 两处 ⇒ 设置里改的内存"不生效"；
+    #  javaHome 相对路径 ⇒ 摸到 /bin/java）。只能在启动前一刻拒掉。
+    ("pojav_argv_builder_tests",
+     [IMPL_POJAV_ARGV, IMPL_REQUEST],
+     os.path.join(HERE, "pojav_argv_builder_tests.m")),
     # ★端到端数据流★：facts → policy → decision → request → 门面。
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。
     ("backend_flow_tests",

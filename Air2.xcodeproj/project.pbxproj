@@ -129,6 +129,7 @@
 		6BC6B9771F474583BC578317 /* A2PairingFile.m in Sources */ = {isa = PBXBuildFile; fileRef = 60C0C052E83B35A8E83733BC /* A2PairingFile.m */; };
 		083F3649145DEAD267D9EB65 /* A2RuntimeStrings.m in Sources */ = {isa = PBXBuildFile; fileRef = 9ADD80CBDF6B4C0174001B90 /* A2RuntimeStrings.m */; };
 		4900FEDF237CA36497EDADA1 /* A2StikJITProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = B4F6AA3207C7A422E6499A69 /* A2StikJITProvider.m */; };
+		03EB5B273474DEE634E84727 /* A2PojavArgvBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 7C8748832E90B0CE07A57C42 /* A2PojavArgvBuilder.m */; };
 		4EC5263DF1A2A16AFE2A22B3 /* A2PojavBackend.m in Sources */ = {isa = PBXBuildFile; fileRef = 839935ABC5107F49C20AB360 /* A2PojavBackend.m */; };
 		B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */; };
 		04E96787D4BF888A17978F58 /* A2JvmHost.m in Sources */ = {isa = PBXBuildFile; fileRef = 1D8EA94B2AC3F380644307BC /* A2JvmHost.m */; };
@@ -425,6 +426,7 @@
 		60C0C052E83B35A8E83733BC /* A2PairingFile.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PairingFile.m"; sourceTree = "<group>"; };
 		9ADD80CBDF6B4C0174001B90 /* A2RuntimeStrings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2RuntimeStrings.m"; sourceTree = "<group>"; };
 		B4F6AA3207C7A422E6499A69 /* A2StikJITProvider.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2StikJITProvider.m"; sourceTree = "<group>"; };
+		7C8748832E90B0CE07A57C42 /* A2PojavArgvBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PojavArgvBuilder.m"; sourceTree = "<group>"; };
 		839935ABC5107F49C20AB360 /* A2PojavBackend.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PojavBackend.m"; sourceTree = "<group>"; };
 		2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackendRequestBuilder.m"; sourceTree = "<group>"; };
 		1D8EA94B2AC3F380644307BC /* A2JvmHost.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JvmHost.m"; sourceTree = "<group>"; };
@@ -715,6 +717,7 @@
 		F8715CF9554C5536C19D08F5 /* A2RuntimeStrings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RuntimeStrings.h"; sourceTree = "<group>"; };
 		E0D64207CDFD6951B32C8AC5 /* A2StikJITProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2StikJITProvider.h"; sourceTree = "<group>"; };
 		D9B200A0DD58AA20C2A471A9 /* A2GameBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameBackend.h"; sourceTree = "<group>"; };
+		1427DEDA3764116ECC609CD2 /* A2PojavArgvBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PojavArgvBuilder.h"; sourceTree = "<group>"; };
 		2A260D550F5256367D7E9C9E /* A2PojavBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PojavBackend.h"; sourceTree = "<group>"; };
 		F2A67987D69908ACFBDE91C4 /* A2BackendRequestBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackendRequestBuilder.h"; sourceTree = "<group>"; };
 		A34E1B66C6BBB1340BDB50F7 /* A2JvmHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JvmHost.h"; sourceTree = "<group>"; };
@@ -1538,8 +1541,10 @@
 		793759F5C36D114D7AFA35FE /* Backends */ = {
 			isa = PBXGroup;
 			children = (
+				7C8748832E90B0CE07A57C42 /* A2PojavArgvBuilder.m */,
 				839935ABC5107F49C20AB360 /* A2PojavBackend.m */,
 				D9B200A0DD58AA20C2A471A9 /* A2GameBackend.h */,
+				1427DEDA3764116ECC609CD2 /* A2PojavArgvBuilder.h */,
 				2A260D550F5256367D7E9C9E /* A2PojavBackend.h */,
 			);
 			path = Backends;
@@ -1947,7 +1952,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\ncd \"$SRCROOT/JavaApp\"\nBOOT=$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)\nmake -s all BOOTJDK=\"$BOOT\"\nmake -s verify BOOTJDK=\"$BOOT\"\nmake -s verify-lwjgl BOOTJDK=\"$BOOT\"\nmake -s verify-ownglfw BOOTJDK=\"$BOOT\"\nCFP=\"$CONTENTS_FOLDER_PATH\"\n[ -n \"$CFP\" ] || CFP=\"Air2.app\"\nDEST=\"$BUILT_PRODUCTS_DIR/$CFP/Java\"\nmkdir -p \"$DEST\"\ncp -f build/air2-launch.jar \"$DEST/\"\ntest -f \"$DEST/air2-launch.jar\"\ncp -f build/air2-lwjgl-patch.jar \"$DEST/\"\ntest -f \"$DEST/air2-lwjgl-patch.jar\"\ncp -f build/air2-ownglfw.jar \"$DEST/\"\ntest -f \"$DEST/air2-ownglfw.jar\"\necho \"note: Java 启动核心 -> $DEST/air2-launch.jar\"\necho \"note: LWJGL 补丁类 -> $DEST/air2-lwjgl-patch.jar\"\necho \"note: 自研 GLFW 最小集 -> $DEST/air2-ownglfw.jar\"\n";
+			shellScript = "set -e\ncd \"$SRCROOT/JavaApp\"\nBOOT=$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)\nmake -s all BOOTJDK=\"$BOOT\"\nmake -s verify BOOTJDK=\"$BOOT\"\nmake -s verify-lwjgl BOOTJDK=\"$BOOT\"\nmake -s verify-ownglfw BOOTJDK=\"$BOOT\"\nmake -s verify-pojav BOOTJDK=\"$BOOT\"\nCFP=\"$CONTENTS_FOLDER_PATH\"\n[ -n \"$CFP\" ] || CFP=\"Air2.app\"\nDEST=\"$BUILT_PRODUCTS_DIR/$CFP/Java\"\nmkdir -p \"$DEST\"\ncp -f build/air2-launch.jar \"$DEST/\"\ntest -f \"$DEST/air2-launch.jar\"\ncp -f build/air2-lwjgl-patch.jar \"$DEST/\"\ntest -f \"$DEST/air2-lwjgl-patch.jar\"\ncp -f build/air2-ownglfw.jar \"$DEST/\"\ntest -f \"$DEST/air2-ownglfw.jar\"\ncp -f build/air2-pojav-core.jar \"$DEST/\"\ntest -f \"$DEST/air2-pojav-core.jar\"\necho \"note: Java 启动核心 -> $DEST/air2-launch.jar\"\necho \"note: LWJGL 补丁类 -> $DEST/air2-lwjgl-patch.jar\"\necho \"note: 自研 GLFW 最小集 -> $DEST/air2-ownglfw.jar\"\necho \"note: Pojav 后端 Java 核心 -> $DEST/air2-pojav-core.jar\"\n";
 		};
 
 		26F00CCBB4C89AA09B7D6BE0 /* Stage Runtime Bundle */ = {
@@ -2094,6 +2099,7 @@
 				6BC6B9771F474583BC578317 /* A2PairingFile.m in Sources */,
 				083F3649145DEAD267D9EB65 /* A2RuntimeStrings.m in Sources */,
 				4900FEDF237CA36497EDADA1 /* A2StikJITProvider.m in Sources */,
+				03EB5B273474DEE634E84727 /* A2PojavArgvBuilder.m in Sources */,
 				4EC5263DF1A2A16AFE2A22B3 /* A2PojavBackend.m in Sources */,
 				B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */,
 				04E96787D4BF888A17978F58 /* A2JvmHost.m in Sources */,
@@ -2340,7 +2346,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "ee8c871";
+				CURRENT_PROJECT_VERSION = "c7d7d3c";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2391,7 +2397,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "ee8c871";
+				CURRENT_PROJECT_VERSION = "c7d7d3c";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
