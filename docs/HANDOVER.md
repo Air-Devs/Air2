@@ -1373,7 +1373,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 
 | 版本段 | 唯一可能的渲染器 | 现状 |
 |---|---|---|
-| 1.13–1.16.5 | **sfpew**（SimpleFPEWrapper，固定管线→GLSL） | 随仓，但**打包通配不覆盖 `Frameworks/sfpew/`** ⇒ 连包都没进，本体零引用 |
+| 1.13–1.16.5 | **sfpew**（SimpleFPEWrapper，固定管线→GLSL） | ★2026-12-08 修★**接线早已完成**（`A2RendererCatalog` 注册 + `A2DefaultRendererForVersion` 独立档位 + `a2_sfpew_host` 加载/compat + `A2LaunchRunner` 下发开关），唯一缺的「进包」已补（第三个 glob + 包内自证）⇒ **只剩真机验证**（`docs/DEVICE-TEST-PLAN.md` T6） |
 | 1.17–1.20.0 | **zink / ANGLE**（将来项） | zink 缺 `libglxshim` / `libEGL_mesa`（只有 `libMoltenVK`）；`libtinygl4angle` 只报 ES 语义 |
 | 1.20.1+ | metallum | ✅（已实测） |
 
@@ -1389,8 +1389,13 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 | 1 | **没人注入 enablement provider** ⇒ 门面永远 `Disabled` | `grep -rn "setEnablementProvider" Air2/ --include=*.m` ⇒ 只有 `A2PojavBackend.m` 自己 | 与 S7 同批：App 层读设置项 `backend.pojav.enabled`（默认 NO）后注入 |
 | 2 | **没人实例化门面** ⇒ 整套 `A2PojavBackend` 不会被调用 | `grep -rn "A2PojavBackend alloc\|id<A2GameBackend>" Air2/` ⇒ **0 命中** | Phase 2（`A2LaunchRunner` 切到 `A2JvmHost` + 协调方）—— 按纪律**故意不动** |
 | 3 | **surface 未接** ⇒ 即使 JVM 起来也没有画面 | `docs/PHASE3-POJAV-WIRING.md` §8（S7，3826 行） | 设备回来后 |
-| 4 | **1.13–1.16.5 的渲染器不在包里** ⇒ 后端就绪也起不来 | `docs/COMPAT-MATRIX.md` §2.1；`ls Libraries/Frameworks/sfpew/` 与打包通配不重叠 | 外部闸门（zink/ANGLE/sfpew 打包），不属于本分支 |
+| 4 | ~~**1.13–1.16.5 的渲染器不在包里**~~ | ✅ **2026-12-08 已解**：`gen_xcodeproj.py` 补第三个通配 `Frameworks/sfpew/*.dylib` + 包内自证（缺文件 / <1 MB 直接构建失败）；「本体零引用」的旧口径已作废（实测 10+ 处引用） | 只剩真机（T6） |
 
 **结论口径**：本分支的"代码侧"到这里就到底了。第 1/2 条还能写（不需要设备，但会动
 self 链的调用点 —— 那是 Phase 2 的范围，且一旦有 bug 影响**所有版本**，与本轮"稳"的目标相反）；
-第 3/4 条必须有设备或外部依赖。再往下写只是**增加未验证代码面积**，不会提高"一遍过"的概率。
+第 3 条必须有设备。第 4 条**已于 2026-12-08 解掉**（sfpew 进包）。
+
+★但这不等于"没设备就只能停"★：还有 **4 件纯增量、不动 self 链、有离线判据**的活
+（sfpew 进包 ✅ 已做 / 最小可见性钩子 / pojav 日志判读器 / 诊断包 CI），
+清单与判据见 `docs/DEVICE-TEST-PLAN.md` §11（D1–D6）。**这 4 件做完才是真的到墙**：
+之后继续写只会增加未验证代码面积，不会提高"一遍过"的概率。

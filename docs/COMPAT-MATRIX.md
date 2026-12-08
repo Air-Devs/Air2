@@ -41,7 +41,8 @@
 | 包内落点 | 内容 | 证据 |
 |---|---|---|
 | `<App>/Frameworks/` | **7 个**渲染器 dylib **全部都会进包**（`Renderers/*.dylib` 通配拷贝）：`libmetallum` / `libgl4es_114` / `libmobileglues` / `libnggl4es` / **`libnggl4es_kw`**（KW 分支，2026-12-08 清点补齐）/ `libMoltenVK` / `libtinygl4angle`，另加 `libglapi.0` / `libglslang*` / `libshaderc*` / `libspirv-cross*` / `libmithril` | `scripts/gen_xcodeproj.py:164-168`；`ls Libraries/Renderers/` 实测 16 个文件 |
-| ❌ **不进包** | `Libraries/Frameworks/sfpew/libSimpleFPEWrapper.dylib`（SimpleFPEWrapper，固定管线 → GLSL 转译，6.5 MB，LGPL-3.0）—— 打包脚本的两个通配分别是 `Renderers/*.dylib` 与 `Frameworks/lib*`，**都不覆盖 `Frameworks/sfpew/` 这一层子目录** ⇒ 该库目前**连包都进不去**，本体代码也零引用（`README.md` 自述「尚未接入启动链」） | `gen_xcodeproj.py:164-168` 的两个 glob；`grep -rn sfpew Air2/ Natives/` 无命中 |
+| ✅ **现在会进包**（2026-12-08 修） | `Libraries/Frameworks/sfpew/libSimpleFPEWrapper.dylib`（SimpleFPEWrapper，固定管线 → GLSL 转译，6.5 MB，LGPL-3.0）。**落点平铺到 `<App>/Frameworks/`**——`a2_sfpew_host_load(frameworksPath)` 传的就是这个目录。本次补的是第三个通配 `Frameworks/sfpew/*.dylib` + 一条包内自证（缺文件/小于 1 MB 直接让构建失败） | `scripts/gen_xcodeproj.py` 的 ① 段（三个 glob + `test -f` + `wc -c` 断言）；`grep -c sfpew Air2.xcodeproj/project.pbxproj` = 7 |
+| ⚠️ **旧口径已作废**（保留备查） | 此前这里写「sfpew **连包都进不去**，本体代码也零引用（`grep -rn sfpew Air2/ Natives/` 无命中）」——**「零引用」是错的**。实测：`A2RendererCatalog.m:72` 已注册候选、`A2DefaultRendererForVersion` 已有独立 sfpew 档位（要求实例显式选 + ≤1.16）、`Natives/Renderer/a2_sfpew_host.{h,m}` 已有加载与 compat 层、`A2LaunchRunner.m:355` 已下发 compat 开关、`A2LaunchSession.m:253` 已有渲染器 fallback | `grep -rn sfpew Air2/ Natives/ --include=*.m` 命中 10+ 处 |
 | `<App>/Frameworks/` | ANGLE 兼容底 `libEGL.framework` / `libGLESv2.framework`（目录，单独一段 `cp -R`） | `gen_xcodeproj.py:167-171` |
 | `<App>/Frameworks/` | LWJGL native **只有 3.4.1 一套**：`liblwjgl.dylib`、`liblwjgl_opengl`、`liblwjgl_stb`、`liblwjgl_nanovg`、`liblwjgl_spng`、`liblwjgl_tinyfd`、`liblwjgl_vma`、`libopenal`、`libSDL3.dylib`、`libvulkan.1.dylib`、`libfreetype`、`libjnidispatch.jnilib` | 实测 `Libraries/Frameworks/` |
 | `<App>/libs/lwjgl-341/` | `lwjgl.jar`（major 52 = Java 8 目标）+ `lwjgl-lwjglx.jar`（LWJGL2 API 的纯 Java 实现，含 `org.lwjgl.opengl.Display` / `input.*` / `util.glu.*`） | `gen_xcodeproj.py:183-187`；`docs/LEGACY.md:78-80` |
@@ -91,7 +92,7 @@
 | 版本段 | 自研 self 实测 | 与 §2 静态推断的差异 | 真实阻断点 |
 |---|---|---|---|
 | 1.0 – 1.12.2 | ✅ 能正常启动 | 一致（但需补 java-8，见 §5-②） | — |
-| 1.13 – 1.16.5 | ❌ 不能启动 | §2 给 mobileglues ⚠️（仅 LWJGL 版本对齐条件）⇒ **过于乐观** | **渲染器**：内置渲染器在这段都接不上，唯一对口的是 **sfpew**（固定管线转译），而 sfpew **既没进包也没接线**（§1 第二行） |
+| 1.13 – 1.16.5 | ❌ 不能启动 | §2 给 mobileglues ⚠️（仅 LWJGL 版本对齐条件）⇒ **过于乐观** | **渲染器**：内置渲染器在这段都接不上，唯一对口的是 **sfpew**（固定管线转译）。★2026-12-08 更新★：sfpew **接线早已完成，缺的只有「进包」，已补上**（§1 第二行）⇒ 本段的阻断从「双重闸门」降为**单闸门：只差真机验证**（`[待真机]`，见 `docs/DEVICE-TEST-PLAN.md` T6） |
 | 1.17 – 1.20.0 | ❌ 不能启动 | §2 给 mobileglues ✅ ⇒ **过于乐观** | **渲染器**：1.17 起强制 GL 3.2 core、无固定管线 ⇒ sfpew 也不适用；metallum 无该段类集；mobileglues 在本仓自研链上不可用。**这段与 1.13–1.16.5 不是同一个缺口**，别一起修 |
 | 1.20.1 – 26.3 | ✅ 能正常启动 | 一致（metallum） | — |
 
@@ -100,10 +101,13 @@
 1. **1.13–1.20.0 的启动缺口主要不在后端，在渲染器。** 把双后端/启动链改得再干净，这一段照样起不来；
    本分支能做的只是「不再承诺它可启动」+ 把缺口写清楚（本表），**不要**在 `A2BackendMatrix`
    里给它换默认后端来"假装解决"。
-2. **sfpew 是 1.13–1.16.5 段唯一的现成答案，但要做两件事**：① 打包脚本加一条
-   `Frameworks/sfpew/*.dylib` 的拷贝（现在连包都进不去）；② 在渲染器目录里注册它 +
-   在 GL 桥里给它一条 `libname` 通道（`dlopen` 后取 `gl*` 符号，与 gl4es 家族同型）。
-   两件都**不碰自研链现有调用点**，但都必须在真机上验（本分支无设备 ⇒ 记账，不实现）。
+2. **sfpew 是 1.13–1.16.5 段唯一的现成答案。原先记「要做两件事」，2026-12-08 逐条查过后只剩半件**：
+   - ①「打包脚本加一条 `Frameworks/sfpew/*.dylib` 的拷贝」→ ✅ **已做**（本文件 §1 第二行，含包内自证）；
+   - ②「在渲染器目录里注册 + 在 GL 桥里给它一条 `libname` 通道」→ ✅ **早就做完了**，
+     只是此前被「零引用」这句错口径盖住了：注册在 `A2RendererCatalog.m:72`，
+     `libname` 通道不是走 GL 桥的通用 dlopen，而是走专用宿主 `a2_sfpew_host`
+     （上游接入契约要求 `RTLD_LOCAL` + 不靠静态构造函数，通用通道会污染 flat namespace）。
+   ⇒ **本段剩下的唯一变量是真机**：`[A2-SFPEW] …已加载 path=…/Frameworks/libSimpleFPEWrapper.dylib 符号 gl=N egl=3`。
 3. **zink 与 ANGLE 是 1.17+ 段的将来项**（开发者口径）。现状盘点：`libMoltenVK.dylib`
    已在包内，但 `libglxshim` / `libEGL_mesa`（zink 的 EGL 半边）不在 ⇒ zink 目前**缺一半**；
    `libtinygl4angle` 在包内，但只报 **ES 语义**（§5 清单），拿不到桌面 GL 3.2+ 的 core 语义。
