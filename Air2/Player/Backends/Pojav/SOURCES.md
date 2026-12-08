@@ -216,6 +216,11 @@ merge14 的 33 个文件里没有一个与 Pojav 的 128 个同名。
 | `Support/McLanPortDetector.h/.m` | 94 / 305 | B-1 | ✅ 已搬（与上一条互补：这条从日志文本解析端口并轮询，那条只有手动端口） |
 | `Context/environ.h` | 108 | B-3a | ✅ 已搬（`Contract/`）。ADR-027：整张全局表留隔离区，只有 JVM 句柄由 host 注入 |
 | `Context/AmeLaunchProgress.h/.m` | 83 / 146 | B-3a | ✅ 已搬（`Contract/`）。自包含（只 import 自己的头），是隔离区第一个**真语法门**覆盖的文件 |
+| `Context/utils.h/.m` | 653 / 2187 | B-3a | ✅ 已搬（`Contract/`）。路径/环境/字符串工具；闭包只需 `environ.h` + `jni.h` + `LauncherPreferences.h` |
+| `Context/config.h` | 33 | B-3a | ✅ 已搬（`Contract/`）。纯宏定义 |
+| `Context/LauncherPreferences.h` | 82 | B-3a | ✅ 已搬（**只要头**）。`.m` 依赖 `A2JREManager` / `UIKit+hook` → B-3b |
+| `Context/PLPreferences.h` | 63 | B-3a | ✅ 已搬（**只要头**）。`.m` 同 B-3b；★头里的 `- (id)setObject:forKey:` 是返回值非 void 的 setter，`lint_objc` 已对隔离区做窄豁免（只这一条）★ |
+| `Context/PLProfiles.h` | 52 | B-3a | ✅ 已搬（**只要头**）。`.m` 要 `A2JREManager` → B-3b 或改写成 `PojavProfileProjection` 的壳（见 §4.2） |
 | ~~`Context/jni.h`~~ | ~~1142~~ | — | ❌ **不搬**：与仓内 `Natives/jni.h` **逐字相同**（已 diff 验证，1142 行零差异）。两份同名头并存 = 「今天能编、改天换个编译顺序就炸」；`check_pojav_quarantine.py` 的 include 已含 `Natives` |
 | 其余约 82 个 | — | B-3b / B-3c | ⏳ 见 `docs/PHASE3-POJAV-WIRING.md` 的三批拆法 |
 | ~~`Controls/` 38 个~~ | ~~约 8000~~ | — | ❌ **不搬**（ADR-028） |

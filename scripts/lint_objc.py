@@ -307,11 +307,23 @@ def check_file(path, defined_classes):
                 f"应先用 __weak typeof({var}) weak{var[0].upper()}{var[1:]} = {var};")
 
     # ---------- setter 命名检查 ----------
+    # ★隔离区豁免，且只豁免这一条★：
+    #   `Air2/Player/Backends/Pojav/` 里放的是上游 Pojav 的**逐字副本**（Phase 3 的
+    #   搬运基线），改签名会让 100 处调用点对不上，也会让「和上游 diff」失效 ——
+    #   那正是我们在 Phase 3 唯一靠得住的验证手段。
+    #   上游 `PLPreferences.h` 的 `- (id)setObject:forKey:` 就是返回值非 void 的
+    #   setter（它支持链式调用），这在隔离区里是**既有事实**，不是我们写错的。
+    #   代价：将来真接线时它仍需处理（要么改签名+改调用点，要么保留并在
+    #   PATCHES.md 记一条）。其它规则（循环引用、未声明选择器等）对隔离区照旧生效。
+    vendored = "/Backends/Pojav/" in path.replace(os.sep, "/")
     # 形如 - (非void) setXxx:(T)v; 的方法会被编译器当成属性 setter，
     # 而 ObjC 要求 setter 必须返回 void，否则报
     # "type of setter must be void"。
     # 这类方法应改用动词命名（如 selectXxx: / applyXxx:）。
     for m in re.finditer(r'^\s*-\s*\(\s*(?!void)\w[\w\s\*<>]*\)\s*(set[A-Z]\w*)\s*:', src, re.M):
+        if vendored:
+            # 只跳过「命名」这一项，不跳过整个文件 —— 见上面那段注释。
+            continue
         line = src[:m.start()].count('\n') + 1
         errors.append(
             f"第 {line} 行: {m.group(1)}: 是 setter 形式但返回非 void，"

@@ -43,10 +43,13 @@ bash scripts/lint_structure.sh                # 基线没坏
 | ~~`Context/jni.h`~~ | ~~1142~~ | ❌ **不搬**：与 `Natives/jni.h` **逐字相同**（diff 验证零差异）。同名头两份是「今天能编、改天换编译顺序就炸」；门禁的 include 已含 `Natives` |
 | **a** | `Context/environ.h` | 108 | ✅ **已搬**（`Contract/`）。只依赖 `jni.h`；**定义**散在 `utils.m` / `JavaLauncher.m`，见 S2 |
 | **a** | `Context/AmeLaunchProgress.h/.m` | 83/146 | ✅ **已搬**（`Contract/`）。自包含，是隔离区语法门覆盖的第一个 B-3 文件 |
-| **a** | `Context/utils.h/.m` | 653/2187 | `LauncherPreferences.h`（同批） |
-| **a** | `Context/PLProfiles.h/.m` | 52/257 | `A2JREManager.h` 本仓没有 → `A2-ADAPT[datasource]` 改接 `A2JavaRuntimeCatalog` |
-| **a** | `Context/PLPreferences.h/.m` | 63/623 | `config.h`（上游头，随批搬）；`UIKit+hook.h` 在 `Natives/Support`（R2 允许：非 `UI/`、非 `App/`） |
-| **a** | `Context/LauncherPreferences.h/.m` | 82/564 | 同上 + `A2JREManager` 同 `PLProfiles` |
+| **a** | `Context/utils.h/.m` | 653/2187 | ✅ **已搬**。闭包 = `environ.h` + `jni.h` + `LauncherPreferences.h`（都已在 `Contract/` / `Natives/`） |
+| **a** | `Context/PLProfiles.h` | 52 | ✅ **已搬（只要头）** |
+| **b** | `Context/PLProfiles.m` | 257 | `A2JREManager.h` 本仓没有 → 建议**不搬**，改写成 `PojavProfileProjection` 的壳（§4 的 S3），否则要接 `A2JavaRuntimeCatalog` 再造一层 |
+| **a** | `Context/PLPreferences.h` | 63 | ✅ **已搬（只要头）**。★`- (id)setObject:forKey:` 是返回值非 void 的 setter，`lint_objc` 对隔离区做了窄豁免（只这一条）★ |
+| **b** | `Context/PLPreferences.m` | 623 | `config.h`（已搬）+ `UIKit+hook.h`（`Natives/Support`，R2 允许）+ `A2JREManager` 无关 → 可搬 |
+| **a** | `Context/LauncherPreferences.h` | 82 | ✅ **已搬（只要头）** |
+| **b** | `Context/LauncherPreferences.m` | 564 | `A2JREManager.h` → 同 `PLProfiles.m` 的处理 |
 | **a** | `Support/ios_uikit_bridge.h` | 46 | **只要头**：`JavaLauncher.m` 依赖它 |
 | **a** | `Support/PLLogOutputView.h` | 31 | 同上 |
 | **b** | `Context/JavaLauncher.h/.m` | 83/3508 | `ZinkConfig.h`（渲染器，Phase 5 才定）、`A2MemorySettings.h` → 改接 `A2LaunchMemory` |
