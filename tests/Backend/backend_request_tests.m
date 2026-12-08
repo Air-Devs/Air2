@@ -40,6 +40,7 @@ static A2BackendRequest *MakeRequest(NSArray<NSString *> *jvmArgs,
                                               javaHome:@"/tmp/jre8"
                                              javaMajor:8
                                           threadPolicy:A2JvmThreadPolicyMain
+                                           entryPolicy:A2JvmEntryPolicyJLI
                                               memoryMB:2048
                                              mainClass:@"net.kdt.pojavlaunch.PojavLauncher"
                                              classpath:@"/tmp/a.jar:/tmp/b.jar"
@@ -59,14 +60,18 @@ static void testJSONShape(void) {
 
     NSSet *expected = [NSSet setWithArray:@[
         @"backendID", @"versionID", @"javaHome", @"javaMajor", @"threadPolicy",
-        @"memoryMB", @"mainClass", @"classpath", @"jvmArguments", @"programArguments",
-        @"gameDir", @"dataHome", @"environment", @"accountProjection",
+        @"entryPolicy", @"memoryMB", @"mainClass", @"classpath", @"jvmArguments",
+        @"programArguments", @"gameDir", @"dataHome", @"environment", @"accountProjection",
     ]];
-    ok([[NSSet setWithArray:json.allKeys] isEqualToSet:expected], @"JSON 键集固定为 14 个");
+    // 15 = 14 + entryPolicy（2026-12-08 新增）。★这条断言故意写死数字★：
+    //   键集是排障脚本的接口，多一个少一个都要人看一眼再改，不能随代码悄悄变。
+    ok([[NSSet setWithArray:json.allKeys] isEqualToSet:expected], @"JSON 键集固定为 15 个");
 
     ok([json[@"backendID"] isEqual:@"pojav"], @"JSON backendID = pojav");
     ok([json[@"javaMajor"] isEqual:@8], @"JSON javaMajor 是数字 8");
     ok([json[@"threadPolicy"] isEqual:@"main"], @"JSON threadPolicy 是字符串 main（不是裸数字）");
+    ok([json[@"entryPolicy"] isEqual:@"jli"],
+       @"JSON entryPolicy 是字符串 jli —— B2 从 JLI 退化成 JNI 只能从这一项看出来");
     ok([json[@"jvmArguments"] count] == 1 && [json[@"programArguments"] count] == 2,
        @"JSON 保留两组参数的数量");
     ok([NSJSONSerialization isValidJSONObject:json], @"JSONObject 可直接序列化（无非法类型）");
@@ -76,7 +81,7 @@ static void testNilAccountKeepsKeys(void) {
     A2BackendRequest *req = MakeRequest(@[], @[], nil);
     NSDictionary *json = [req JSONObject];
     ok(json[@"accountProjection"] == [NSNull null], @"accountProjection 缺失 ⇒ NSNull 占位");
-    ok(json.count == 14, @"缺失 account 时键数仍是 14（键集不随数据变）");
+    ok(json.count == 15, @"缺失 account 时键数仍是 15（键集不随数据变）");
     ok([NSJSONSerialization isValidJSONObject:json], @"含 NSNull 时仍可序列化");
 }
 
@@ -103,6 +108,34 @@ static void testThreadPolicySurface(void) {
     ok(req.javaMajor == 8, @"javaMajor 原样保留");
     ok([req.mainClass isEqual:@"net.kdt.pojavlaunch.PojavLauncher"], @"mainClass 原样保留");
     ok([req.description containsString:@"pojav"], @"description 含后端 ID（便于日志定位）");
+    ok(req.entryPolicy == A2JvmEntryPolicyJLI, @"entryPolicy 原样保留（Pojav 要 JLI）");
+}
+
+// 旧初始化器必须等价于 Auto：它是 self 链的语义，也是所有既有调用点的现状。
+// ★这条测试的意义★：将来有人给旧初始化器「顺手补个默认 JLI」时，self 链就变了。
+static void testLegacyInitializerIsAuto(void) {
+    A2BackendRequest *req = [[A2BackendRequest alloc] initWithBackendID:@"self"
+                                                              versionID:@"26.2"
+                                                               javaHome:@"/tmp/jre25"
+                                                              javaMajor:25
+                                                           threadPolicy:A2JvmThreadPolicyDedicated
+                                                               memoryMB:4096
+                                                              mainClass:@"net.minecraft.client.main.Main"
+                                                              classpath:@"/tmp/c.jar"
+                                                           jvmArguments:@[]
+                                                       programArguments:@[]
+                                                                gameDir:@"/tmp/game"
+                                                               dataHome:@"/tmp/data"
+                                                            environment:@{}
+                                                      accountProjection:nil];
+    ok(req.entryPolicy == A2JvmEntryPolicyAuto, @"旧初始化器 ⇒ entryPolicy = Auto（self 链语义）");
+    ok([[req JSONObject][@"entryPolicy"] isEqual:@"auto"], @"JSON 里也是 auto");
+}
+
+// 未知枚举值不许被静默当成 Auto（日志里必须能看出「有人传了个野值」）。
+static void testEntryPolicyNameUnknown(void) {
+    ok([A2JvmEntryPolicyName((A2JvmEntryPolicy)99) isEqual:@"unknown(99)"],
+       @"未知 entryPolicy 打印 unknown(99)，不静默当 auto");
 }
 
 int main(void) {
@@ -115,6 +148,10 @@ int main(void) {
         testDefensiveCopy();
         printf("== 字段原样保留 ==\n");
         testThreadPolicySurface();
+        printf("== 旧初始化器 = Auto ==\n");
+        testLegacyInitializerIsAuto();
+        printf("== 未知入口策略 ==\n");
+        testEntryPolicyNameUnknown();
 
         printf("\n[backend_request_tests] PASS=%d FAIL=%d\n", gPass, gFail);
     }

@@ -91,6 +91,14 @@ static void testCapabilities(void) {
     ok(pojavCaps.supportsLegacyLWJGL2 == YES, @"★pojav 支持 LWJGL2（引入它的唯一理由）");
     ok(pojavCaps.providesOwnSurface == YES, @"pojav 自带 surface");
     ok(pojavCaps.experimental == YES, @"pojav 仍标「实验」（高版本未真机验证）");
+
+    // ★入口策略是合并主线 cace9bd 之后新增的硬事实★：native 现在按 Java 版本分流
+    //   （java-8→JLI、现代→JNI），而 Pojav 上游一直是 pJLI_Launch（java-21 也如此）。
+    //   两条链在 java-21 上答案不同 ⇒ 必须显式。**这条要是翻了，B2 会静默变 JNI。**
+    ok(selfCaps.entryPolicy == A2JvmEntryPolicyAuto,
+       @"self 的入口策略是 Auto（交给 native 按 JRE 版本分流）");
+    ok(pojavCaps.entryPolicy == A2JvmEntryPolicyJLI,
+       @"★pojav 的入口策略是 JLI（不得依赖默认值）★");
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +183,14 @@ static void testPolicyGolden(void) {
         ok(d.threadPolicy == expected,
            [NSString stringWithFormat:@"%@（线程策略与能力表一致：%@）", label,
             expected == A2JvmThreadPolicyMain ? @"main" : @"dedicated"]);
+
+        // ★入口策略同理★：合并主线后 native 按 Java 版本分流，而 Pojav 要吃 JLI。
+        //   decision 不带它，接线方就只能自己判断「Pojav 要不要 JLI」—— 判断错的表现
+        //   是「VM 换了启动器、崩得很晚」，比线程策略错更难归因。
+        A2JvmEntryPolicy expectedEntry = caps[d.chosenBackendID].entryPolicy;
+        ok(d.entryPolicy == expectedEntry,
+           [NSString stringWithFormat:@"%@（入口策略与能力表一致：%@）", label,
+            A2JvmEntryPolicyName(expectedEntry)]);
     }
 
     // --- 1.12.2 的 allowed 应含 self 且默认 self（自研 lwjglx 兼容层）---
@@ -291,6 +307,8 @@ static void testPolicyOverride(void) {
                                                 capabilities:caps];
     ok([d4.criterionLine containsString:@"chosen=self"], @"判据行含 chosen=self");
     ok([d4.criterionLine containsString:@"reason=matrix.1.7-1.12"], @"判据行含 reason=rowID");
+    // 判据行必须带入口策略：真机上「这次到底走 JLI 还是 JNI」只能从这一行看。
+    ok([d4.criterionLine containsString:@"entry=auto"], @"判据行含 entry=auto（self 走版本分流）");
 }
 
 // ---------------------------------------------------------------------------

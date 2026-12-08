@@ -44,6 +44,9 @@
 //                            兼容层，pojav 走真 lwjgl-2 fat jar，两者均为 YES。
 //  · `providesOwnSurface` —— 是否需要 coordinator 注入 surface（Pojav 自己建 surface，
 //                            self 由宿主给 A2GameHostView）。
+//  · `entryPolicy`        —— JLI / JNI。Pojav = JLI（上游 `pJLI_Launch`），self = Auto
+//                            （交给 native 按 JRE 版本分流）。两者在 java-21 上答案不同，
+//                            所以必须显式，不能靠默认值。
 //  · `experimental`       —— UI 上标「实验」。它不参与选择，只影响展示与默认推荐。
 //
 
@@ -86,12 +89,30 @@ FOUNDATION_EXPORT NSString *const A2BackendIDPojav;
 ///   属于「最难从崩溃日志反推到策略」的一类。
 @property (nonatomic, assign, readonly) A2JvmThreadPolicy threadPolicy;
 
+/// 该后端要求的 **JVM 入口**策略。★同样是固有属性，不是运行期决定★。
+///
+/// 为什么它不能靠 native 的默认值：`a2_launch.m` 现在按 Java 版本分流
+/// （java-8→JLI、现代→JNI），而 Pojav 上游一直用 `JLI_Launch`（java-21 也是）。
+/// 两者在 java-21 上**给出不同答案**，且退化过程完全静默。声明在这里之后，
+/// policy 会把它带进 decision、再进 request，由 `A2JvmHost` 负责兑现或明确失败。
+@property (nonatomic, assign, readonly) A2JvmEntryPolicy entryPolicy;
+
 - (instancetype)initWithBackendID:(NSString *)backendID
                        javaMajors:(NSSet<NSNumber *> *)javaMajors
             supportsLegacyLWJGL2:(BOOL)supportsLegacyLWJGL2
                providesOwnSurface:(BOOL)providesOwnSurface
                      experimental:(BOOL)experimental
-                     threadPolicy:(A2JvmThreadPolicy)threadPolicy NS_DESIGNATED_INITIALIZER;
+                     threadPolicy:(A2JvmThreadPolicy)threadPolicy
+                      entryPolicy:(A2JvmEntryPolicy)entryPolicy NS_DESIGNATED_INITIALIZER;
+
+/// 旧形态（`entryPolicy` 取 `Auto`）。保留以兼容既有调用点；
+/// **新增后端不要用它** —— 那会把入口策略静默设成 Auto。
+- (instancetype)initWithBackendID:(NSString *)backendID
+                       javaMajors:(NSSet<NSNumber *> *)javaMajors
+            supportsLegacyLWJGL2:(BOOL)supportsLegacyLWJGL2
+               providesOwnSurface:(BOOL)providesOwnSurface
+                     experimental:(BOOL)experimental
+                     threadPolicy:(A2JvmThreadPolicy)threadPolicy;
 
 - (instancetype)init NS_UNAVAILABLE;
 

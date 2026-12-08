@@ -13,7 +13,7 @@ NSString *const A2JvmHostErrorDomain = @"A2JvmHostErrorDomain";
 
 /// 函数表 + 本地记账。
 /// ★static 而非单例★：本类没有实例状态需要跨进程共享，用单例只会多一层转发。
-static A2JvmHostNativeOps gA2Ops = { NULL, NULL, NULL, NULL };
+static A2JvmHostNativeOps gA2Ops = { NULL, NULL, NULL, NULL, NULL };
 
 /// host 自己的记账。只在 native 的 `created` 不可用时兜底 ——
 /// 但它同时承担一个更强的作用：native 返回 0 之后立刻置位，保证「同一次运行里
@@ -40,7 +40,7 @@ static BOOL gA2HostMarked = NO;
 }
 
 + (void)resetForTesting {
-    gA2Ops = (A2JvmHostNativeOps){ NULL, NULL, NULL, NULL };
+    gA2Ops = (A2JvmHostNativeOps){ NULL, NULL, NULL, NULL, NULL };
     gA2HostMarked = NO;
 }
 
@@ -56,6 +56,21 @@ static BOOL gA2HostMarked = NO;
 + (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
                                count:(int)argc
                         threadPolicy:(A2JvmThreadPolicy)policy
+                         nativeInput:(const void *_Nullable)nativeInput
+                               error:(NSError *_Nullable *_Nullable)error {
+    // 入口策略缺省为 Auto：与加入该字段之前**逐字节相同**的行为。
+    return [self launchWithArgv:argv
+                          count:argc
+                   threadPolicy:policy
+                    entryPolicy:A2JvmEntryPolicyAuto
+                    nativeInput:nativeInput
+                          error:error];
+}
+
++ (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
+                               count:(int)argc
+                        threadPolicy:(A2JvmThreadPolicy)policy
+                         entryPolicy:(A2JvmEntryPolicy)entryPolicy
                          nativeInput:(const void *_Nullable)nativeInput
                                error:(NSError *_Nullable *_Nullable)error {
     // ---- ① 入参校验（在任何副作用之前）----
@@ -116,6 +131,20 @@ static BOOL gA2HostMarked = NO;
         }
         return A2JvmLaunchOutcomeFailed;
     }
+    // ★入口策略必须兑现，不许退化★：要求 JLI/JNI 但函数表没有 forceEntry 时，
+    //   退化成「按 Java 版本分流」会静默换掉启动器 —— Pojav（java-21）本来要 JLI，
+    //   却会走 JNI。这种错不报错、崩得很晚，所以在这里明确失败（fail closed）。
+    //   取出局部变量再判空：下面调用点因此不必再读一次全局表（也避开「判空后又被改」）。
+    int (*forceEntry)(int, const char *const *, const void *, int) = gA2Ops.forceEntry;
+    if (entryPolicy != A2JvmEntryPolicyAuto && forceEntry == NULL) {
+        if (error) {
+            *error = [self errorWithCode:A2JvmHostErrorEntryUnsupported
+                                 message:[NSString stringWithFormat:
+                                          @"要求入口=%@，但函数表没有 forceEntry（会静默按 JRE 版本分流）",
+                                          A2JvmEntryPolicyName(entryPolicy)]];
+        }
+        return A2JvmLaunchOutcomeFailed;
+    }
 
     // ★先置位再调用★（与 `a2_launch.m` 在 JLI 调用前置位同一理由）：
     //   JLI_Launch 可能在建 VM 之后才失败，那时进程里同样已经有 VM 了；
@@ -124,7 +153,10 @@ static BOOL gA2HostMarked = NO;
     if (gA2Ops.markCreated != NULL) gA2Ops.markCreated();
 
     int rc = 0;
-    if (needInput) {
+    if (entryPolicy != A2JvmEntryPolicyAuto) {
+        // 只有这一条分支能保证「入口就是要求的那一个」——上面已确认 forceEntry 非空。
+        rc = forceEntry(argc, argv, nativeInput, (int)entryPolicy);
+    } else if (needInput) {
         rc = gA2Ops.launchWithInput(argc, argv, nativeInput);
     } else if (gA2Ops.launch != NULL) {
         rc = gA2Ops.launch(argc, argv);
@@ -162,6 +194,8 @@ static BOOL gA2HostMarked = NO;
     A2JvmLaunchOutcome outcome = [self launchWithArgv:cargv
                                                 count:argc
                                          threadPolicy:request.threadPolicy
+                                          entryPolicy:request.entryPolicy
+                                          nativeInput:NULL
                                                 error:error];
     free((void *)cargv);
     return outcome;

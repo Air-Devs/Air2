@@ -70,13 +70,14 @@ static void FakeMarkCreated(void) { gFakeMarkCalls++; gFakeCreatedFlag = YES; }
 
 static void InstallFakeOps(void) {
     [A2JvmHost resetForTesting];
-    A2JvmHostNativeOps ops;
+    // ★整表 {0} 再逐项赋值★：结构体是栈上局部变量，少赋一个字段就是野指针，
+    //   而它只在某条分支里才会被读 —— 崩不崩取决于测试顺序（以前就这么踩过）。
+    A2JvmHostNativeOps ops = { 0 };
     ops.launch          = FakeLaunch;
-    // ★必须显式置空★：结构体是栈上局部变量，少赋一个字段就是野指针，
-    //   而它只在「载荷非空」的分支里才会被读 —— 崩不崩取决于测试顺序。
     ops.launchWithInput = NULL;
     ops.created         = FakeCreated;
     ops.markCreated     = FakeMarkCreated;
+    ops.forceEntry      = NULL;   // 默认「不支持强制入口」，由专测自己填
     [A2JvmHost setNativeOps:ops];
     gFakeLaunchCalls = 0;
     gFakeLaunchRC    = 0;
@@ -340,7 +341,7 @@ static void TestNativeInputPayload(void) {
 
     // (3) 载荷为空、只装了带载荷的那一项 ⇒ 透传 NULL，仍能启动
     [A2JvmHost resetForTesting];
-    ops = (A2JvmHostNativeOps){ NULL, FakeLaunchWithInput, NULL, NULL };
+    ops = (A2JvmHostNativeOps){ NULL, FakeLaunchWithInput, NULL, NULL, NULL };
     [A2JvmHost setNativeOps:ops];
     gFakeInputCalls = 0;
     gFakeLastInput  = (const void *)0x1;   // 故意留个脏值
@@ -469,6 +470,84 @@ static void TestLaunchWithRequest(void) {
 }
 
 // ---------------------------------------------------------------------------
+// 6c. 强制入口（JLI / JNI）
+// ---------------------------------------------------------------------------
+//
+// 为什么必须单独钉死：合并主线 cace9bd 之后，native 按 Java 版本分流
+// （java-8→JLI、现代→JNI）。Pojav 上游一直用 JLI（java-21 也是），若经统一入口
+// 启动就会**静默**变成 JNI —— 不报错、不告警，崩得很晚，日志里也看不出来。
+// 所以这里锁两条：① 兑现不了必须失败；② 兑现得了必须真的按要求的入口走。
+
+static int gFakeForceCalls  = 0;
+static int gFakeForcePolicy = -1;
+static const void *gFakeForceInput = NULL;
+
+static int FakeForceEntry(int argc, const char *const argv[], const void *opaque, int entryPolicy) {
+    (void)argc; (void)argv;
+    gFakeForceCalls++;
+    gFakeForcePolicy = entryPolicy;
+    gFakeForceInput = opaque;
+    gFakeCreatedFlag = YES;
+    return gFakeLaunchRC;
+}
+
+static void TestEntryPolicy(void) {
+    printf("\n-- 6c. 强制入口 --\n");
+
+    NSArray<NSString *> *argv = TwoArgv();
+    int argc = 0;
+    const char **cargv = MakeCArgv(argv, &argc);
+
+    // (1) 要求 JLI，但函数表没有 forceEntry ⇒ 明确失败，且不进 native、不置位
+    InstallFakeOps();
+    NSError *err = nil;
+    A2JvmLaunchOutcome o1 = [A2JvmHost launchWithArgv:cargv count:argc
+                                         threadPolicy:A2JvmThreadPolicyMain
+                                          entryPolicy:A2JvmEntryPolicyJLI
+                                          nativeInput:NULL
+                                                error:&err];
+    ok(o1 == A2JvmLaunchOutcomeFailed && err.code == A2JvmHostErrorEntryUnsupported,
+       @"要求 JLI 但无 forceEntry ⇒ 明确失败（不静默按版本分流）");
+    ok(gFakeLaunchCalls == 0, @"★失败时没有进 native launch★");
+    ok([A2JvmHost jvmAlreadyCreated] == NO, @"★入口兑现不了时不得置位 jvmCreated★（否则会被误判为需重启）");
+
+    // (2) 装了 forceEntry ⇒ 按要求的入口调用，载荷原样传下去
+    InstallFakeOps();
+    A2JvmHostNativeOps ops = [A2JvmHost nativeOps];
+    ops.forceEntry = FakeForceEntry;
+    [A2JvmHost setNativeOps:ops];
+    gFakeForceCalls  = 0;
+    gFakeForcePolicy = -1;
+    gFakeForceInput  = NULL;
+    char fakeInput[8] = {0};
+    err = nil;
+    A2JvmLaunchOutcome o2 = [A2JvmHost launchWithArgv:cargv count:argc
+                                         threadPolicy:A2JvmThreadPolicyDedicated
+                                          entryPolicy:A2JvmEntryPolicyJLI
+                                          nativeInput:fakeInput
+                                                error:&err];
+    ok(o2 == A2JvmLaunchOutcomeOK, @"有 forceEntry ⇒ 启动 OK");
+    ok(gFakeForceCalls == 1, @"走了 forceEntry，没有走按版本分流的旧入口");
+    ok(gFakeForcePolicy == (int)A2JvmEntryPolicyJLI, @"★入口策略原样传下去（jli）★");
+    ok(gFakeForceInput == (const void *)fakeInput, @"载荷与入口策略可以同时传");
+    ok(gFakeLaunchCalls == 0, @"没有额外调用旧入口（否则会建两次 VM）");
+
+    // (3) Auto 仍走旧路径：这一条保证「新增字段没有改变 self 链的行为」
+    InstallFakeOps();
+    gFakeForceCalls = 0;
+    err = nil;
+    A2JvmLaunchOutcome o3 = [A2JvmHost launchWithArgv:cargv count:argc
+                                         threadPolicy:A2JvmThreadPolicyDedicated
+                                          entryPolicy:A2JvmEntryPolicyAuto
+                                          nativeInput:NULL
+                                                error:&err];
+    ok(o3 == A2JvmLaunchOutcomeOK && gFakeLaunchCalls == 1 && gFakeForceCalls == 0,
+       @"Auto ⇒ 行为与加字段前完全一致（走 launch，不走 forceEntry）");
+
+    free((void *)cargv);
+}
+
+// ---------------------------------------------------------------------------
 
 int main(void) {
     @autoreleasepool {
@@ -480,6 +559,7 @@ int main(void) {
         TestValidation();
         TestOpsMissing();
         TestNativeInputPayload();
+        TestEntryPolicy();
         TestCArgv();
         TestArgvFromRequest();
         TestLaunchWithRequest();

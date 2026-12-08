@@ -19,7 +19,8 @@ NSString *const A2BackendIDPojav = @"pojav";
             supportsLegacyLWJGL2:(BOOL)supportsLegacyLWJGL2
                providesOwnSurface:(BOOL)providesOwnSurface
                      experimental:(BOOL)experimental
-                     threadPolicy:(A2JvmThreadPolicy)threadPolicy {
+                     threadPolicy:(A2JvmThreadPolicy)threadPolicy
+                      entryPolicy:(A2JvmEntryPolicy)entryPolicy {
     NSParameterAssert(backendID.length > 0);
     self = [super init];
     if (self) {
@@ -29,8 +30,24 @@ NSString *const A2BackendIDPojav = @"pojav";
         _providesOwnSurface = providesOwnSurface;
         _experimental = experimental;
         _threadPolicy = threadPolicy;
+        _entryPolicy = entryPolicy;
     }
     return self;
+}
+
+- (instancetype)initWithBackendID:(NSString *)backendID
+                       javaMajors:(NSSet<NSNumber *> *)javaMajors
+            supportsLegacyLWJGL2:(BOOL)supportsLegacyLWJGL2
+               providesOwnSurface:(BOOL)providesOwnSurface
+                     experimental:(BOOL)experimental
+                     threadPolicy:(A2JvmThreadPolicy)threadPolicy {
+    return [self initWithBackendID:backendID
+                        javaMajors:javaMajors
+             supportsLegacyLWJGL2:supportsLegacyLWJGL2
+                providesOwnSurface:providesOwnSurface
+                      experimental:experimental
+                      threadPolicy:threadPolicy
+                       entryPolicy:A2JvmEntryPolicyAuto];
 }
 
 - (instancetype)init {
@@ -46,13 +63,14 @@ NSString *const A2BackendIDPojav = @"pojav";
 }
 
 - (NSString *)description {
-    return [NSString stringWithFormat:@"<A2Backend %@ java=%@ lwjgl2=%@ ownSurface=%@ exp=%@ thread=%@>",
+    return [NSString stringWithFormat:@"<A2Backend %@ java=%@ lwjgl2=%@ ownSurface=%@ exp=%@ thread=%@ entry=%@>",
             self.backendID,
             [[self.javaMajors allObjects] componentsJoinedByString:@","],
             self.supportsLegacyLWJGL2 ? @"Y" : @"N",
             self.providesOwnSurface ? @"Y" : @"N",
             self.experimental ? @"Y" : @"N",
-            self.threadPolicy == A2JvmThreadPolicyMain ? @"main" : @"dedicated"];
+            self.threadPolicy == A2JvmThreadPolicyMain ? @"main" : @"dedicated",
+            A2JvmEntryPolicyName(self.entryPolicy)];
 }
 
 // ---------------------------------------------------------------------------
@@ -72,6 +90,8 @@ NSString *const A2BackendIDPojav = @"pojav";
 //   · threadPolicy = Dedicated —— `a2_launch_jvm_with_argv` 不要求调用方在主线程，
 //     自研链的线程模型是「`a2_vmloader` 内部起 8MB 大栈线程建 VM」。把它改成 Main
 //     等于改启动链行为，不是能力声明能决定的事。
+//   · entryPolicy = Auto —— 入口交给 native 按 JRE 版本分流（java-8→JLI、现代→JNI），
+//     这正是自研链现在的既有行为，不需要覆盖。
 //
 // ★2026-12-07 修正★：此前本表写「self 无 java-8 / 不支持 LWJGL2、1.17 是硬下界」，
 //   与 A2LaunchRunner/A2LaunchSession 的实际老版本路径（lwjglx 兼容层）矛盾。
@@ -84,6 +104,9 @@ NSString *const A2BackendIDPojav = @"pojav";
 //   · threadPolicy = Main —— Pojav 的 `JLI_Launch` 靠 `-XstartOnFirstThread` 在
 //     thread 0 上建 VM（`A2LaunchRunner` 的自研 argv 也注入了这一项，但自研链的
 //     native 侧会自己处理线程；Pojav 侧不会 —— 这是两条链在**语义**上的真实差异）。
+//   · entryPolicy = JLI —— 上游 `JavaLauncher.m` 一直是 `pJLI_Launch`（含 java-21）。
+//     合并主线 cace9bd 后 native 会按版本分流（现代→JNI），**所以这一项必须显式声明**：
+//     否则 Pojav 经统一入口启动会静默从 JLI 变 JNI。
 //   · experimental = YES —— 高版本可用性未真机验证（26.3 SDL 黑屏），标「实验」；
 //     旧版本（≤1.16.5）虽然是它的主场，但整条链路在本仓仍是新接入，同样先标实验，
 //     Phase 4 Gate 通过后再谈取消标记。
@@ -94,7 +117,8 @@ static A2BackendCapabilities *A2MakeSelfCapabilities(void) {
                                       supportsLegacyLWJGL2:YES
                                          providesOwnSurface:NO
                                                experimental:NO
-                                               threadPolicy:A2JvmThreadPolicyDedicated];
+                                               threadPolicy:A2JvmThreadPolicyDedicated
+                                                entryPolicy:A2JvmEntryPolicyAuto];
 }
 
 static A2BackendCapabilities *A2MakePojavCapabilities(void) {
@@ -103,7 +127,8 @@ static A2BackendCapabilities *A2MakePojavCapabilities(void) {
                                       supportsLegacyLWJGL2:YES
                                          providesOwnSurface:YES
                                                experimental:YES
-                                               threadPolicy:A2JvmThreadPolicyMain];
+                                               threadPolicy:A2JvmThreadPolicyMain
+                                                entryPolicy:A2JvmEntryPolicyJLI];
 }
 
 + (NSDictionary<NSString *, A2BackendCapabilities *> *)registry {

@@ -52,6 +52,12 @@ typedef NS_ENUM(NSInteger, A2JvmHostErrorCode) {
     A2JvmHostErrorLaunchFailed = 4,
     /// 本进程已建过 VM，本次被拒（★不是失败★，UI 应引导重启而不是报错）。
     A2JvmHostErrorAlreadyCreated = 5,
+    /// request/调用方**要求**了 JLI 或 JNI，但函数表没有 `forceEntry` 可兑现。
+    ///
+    /// 为什么这是错误而不是「按默认值凑合跑」：native 现在按 Java 版本分流，
+    /// Pojav（java-21）要求 JLI 却会被分到 JNI —— 不报错、不告警，崩得很晚。
+    /// 宁可在这里明确失败，也不许静默换一条启动器路径。
+    A2JvmHostErrorEntryUnsupported = 6,
 };
 
 /// 一次启动的结论。★不要用 BOOL★：「已建过」不等于「失败」——前者要引导用户
@@ -82,6 +88,19 @@ typedef struct {
     /// ADR-002 规定 Player 层不贴 Natives，能贴的只有 Bridge）。
     int  (*_Nullable launchWithInput)(int argc, const char *const argv[],
                                       const void *_Nullable nativeInput);
+    /// 同一次调用 + 载荷 + **强制入口**（`A2JvmEntryPolicy` 的裸值）。
+    ///
+    /// 为什么必须有这一项：native 的入口按 Java 版本分流（java-8→JLI、现代→JNI），
+    /// 而 Pojav 的 JavaLauncher 一直要 JLI（java-21 也是）。没有这一项时，
+    /// 「Pojav 经统一入口启动」会**静默**从 JLI 变成 JNI。
+    ///
+    /// 生产装配目前留 NULL（`A2JvmHostNative`）—— 因为 native 侧还没有能按次指定入口的
+    /// 函数，只有一个全局偏好键。**留 NULL 的后果是「明确失败」，不是「悄悄退化」**：
+    /// 任何 `entryPolicy != Auto` 的 request 都会拿到 `A2JvmHostErrorEntryUnsupported`。
+    /// 接线 Pojav 前必须先补 native 的按次入口，再填这一项（见 docs/PHASE2-CUTOVER.md）。
+    int  (*_Nullable forceEntry)(int argc, const char *const argv[],
+                                 const void *_Nullable nativeInput,
+                                 int entryPolicy);
     /// `int a2_launch_jvm_created(void)`。
     BOOL (*_Nullable created)(void);
     /// `void a2_launch_mark_jvm_created(void)`。
@@ -120,6 +139,19 @@ typedef struct {
 + (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
                                count:(int)argc
                         threadPolicy:(A2JvmThreadPolicy)policy
+                         nativeInput:(const void *_Nullable)nativeInput
+                               error:(NSError *_Nullable *_Nullable)error;
+
+/// 全参版本：再指定 **JVM 入口**策略（`A2JvmEntryPolicy`）。
+///
+/// 为什么不做成 request 的隐式行为：Pojav 链要 JLI、self 链要 Auto，这是**后端**的
+/// 固有属性，必须由调用方显式传进来。传 `Auto` 时行为与上一个方法完全相同。
+/// 传 `JLI`/`JNI` 而函数表没有 `forceEntry` 时**明确失败**（`EntryUnsupported`），
+/// 绝不退化成「按版本分流」—— 那正是合并主线后新出现的静默错路。
++ (A2JvmLaunchOutcome)launchWithArgv:(const char *const *_Nullable)argv
+                               count:(int)argc
+                        threadPolicy:(A2JvmThreadPolicy)policy
+                         entryPolicy:(A2JvmEntryPolicy)entryPolicy
                          nativeInput:(const void *_Nullable)nativeInput
                                error:(NSError *_Nullable *_Nullable)error;
 

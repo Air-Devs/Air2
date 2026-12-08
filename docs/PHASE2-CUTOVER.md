@@ -131,3 +131,19 @@ python3 scripts/check_baseline_log.py lastlog.txt --baseline B1 \
     （`A2ForceJNIPath=NO`，或在 request/policy 里加「强制 JLI」字段），不得依赖默认值。
   - 当前 Phase 3 未接线，Pojav 仍走自己的 `pJLI_Launch`，**这条不影响现有行为**，
     仅登记为接线时的硬约束。
+
+- **2026-12-08 更新：这条硬约束已经变成代码，不再是"记得别忘"**。
+  新增 `A2JvmEntryPolicy`（`Auto` / `JLI` / `JNI`），链路是
+  `capabilities.entryPolicy` → `decision.entryPolicy` → `request.entryPolicy`
+  → `A2JvmHost`（判据行打 `entry=`，`-JSONObject` 也有这一项）。
+  - self = `Auto`（保持 native 按版本分流，**B1 行为一字不改**）；
+  - pojav = `JLI`（上游 `pJLI_Launch`，含 java-21）。
+  - `A2JvmHostNative` 的 `forceEntry` **刻意留 NULL**：native 侧目前只有全局偏好键，
+    没有按次指定入口的函数。留 NULL 的后果是**明确失败**
+    （`A2JvmHostErrorEntryUnsupported`），而不是静默退化。
+  - 所以 B-3 接线前必须先补 native 的按次入口函数（`a2_launch_jvm_with_argv` 的
+    变体，多一个 `A2JvmEntryPolicy` 参数），再在 `A2JvmHostNative.install` 里填
+    `ops.forceEntry`。**在那之前，任何 `entryPolicy != Auto` 的 request 都会当场失败**
+    —— 这是有意的：宁可接不上，也不要接上半条错路。
+  - 覆盖这条的测试：`tests/Backend/jvm_host_tests.m` 的「6c. 强制入口」
+    （三例：无法兑现⇒失败且不置位、能兑现⇒原样传下去、`Auto`⇒与加字段前一致）。

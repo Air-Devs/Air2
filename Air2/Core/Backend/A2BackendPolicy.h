@@ -77,6 +77,14 @@ FOUNDATION_EXPORT NSString *const A2BackendReasonFactsInvalid;          // 事�
 /// 那一刻就出现了第二个决定点，而它错了的表现是 SIGABRT + Cocoa 调用栈。
 @property (nonatomic, assign, readonly) A2JvmThreadPolicy threadPolicy;
 
+/// 选中的后端要求的 **JVM 入口**策略（同样由 capabilities 决定）。
+/// 不可启动时取 `Auto` 作占位。
+///
+/// 与 threadPolicy 同一理由：接线方如果只拿到 backendID，就得自己再判断一次
+/// 「Pojav 要用 JLI 吗」，而判断错的表现是「VM 换了启动器、游戏在很晚才崩」——
+/// 比线程策略错更难归因，因为日志里两边都只写 a2_launch。
+@property (nonatomic, assign, readonly) A2JvmEntryPolicy entryPolicy;
+
 /// `chosenBackendID != nil` 的语义糖。
 @property (nonatomic, assign, readonly, getter=isLaunchable) BOOL launchable;
 
@@ -85,6 +93,7 @@ FOUNDATION_EXPORT NSString *const A2BackendReasonFactsInvalid;          // 事�
                               javaMajor:(NSInteger)javaMajor
                              lwjglMajor:(NSInteger)lwjglMajor
                             threadPolicy:(A2JvmThreadPolicy)threadPolicy
+                             entryPolicy:(A2JvmEntryPolicy)entryPolicy
                              reasonCode:(NSString *)reasonCode
                            reasonDetail:(NSString *)reasonDetail NS_DESIGNATED_INITIALIZER;
 

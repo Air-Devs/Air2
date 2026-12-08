@@ -49,11 +49,18 @@ static void a2_host_mark_created_bridge(void) {
 @implementation A2JvmHostNative
 
 + (void)install {
-    A2JvmHostNativeOps ops;
+    // ★用 {0} 初始化整表，再逐项赋值★：以前写的是 `A2JvmHostNativeOps ops;`（未初始化），
+    //   一旦函数表新增成员而这里忘了赋值，那个成员就是**栈上的随机指针** —— 调用它
+    //   等于随机跳转。{0} 让「没赋值」稳定地等于 NULL（host 会按"缺这一项"处理）。
+    A2JvmHostNativeOps ops = { 0 };
     ops.launch          = a2_host_launch_bridge;
     ops.launchWithInput = a2_host_launch_with_input_bridge;
     ops.created         = a2_host_created_bridge;
     ops.markCreated     = a2_host_mark_created_bridge;
+    // ★刻意留 NULL★：native 目前只有全局偏好键 `A2ForceJNIPath`，没有「按次指定入口」的
+    //   函数。留 NULL 的后果是**明确失败**（A2JvmHostErrorEntryUnsupported），
+    //   而不是让 Pojav 悄悄从 JLI 退化成 JNI。接线 Pojav 前先补 native 的按次入口。
+    ops.forceEntry      = NULL;
     [A2JvmHost setNativeOps:ops];
 }
 
