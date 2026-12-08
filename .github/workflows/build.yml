@@ -165,6 +165,45 @@ jobs:
           echo "===== 编译错误摘要 ====="
           grep -E "error:|warning:.*deprecated" logs/xcodebuild.log | head -50 || true
 
+      # ★包内自证（2026-12-08）★
+      #   为什么必须在这里做：包内缺一件的后果全部是「真机上某个版本起不来」，
+      #   而在真机现场只有一次机会（装包/签名/开 JIT 都不便宜），且症状与"后端坏了"
+      #   长得一样。缺件必须在 CI 就红。
+      #   典型缺件：sfpew（1.13–1.16.5 的唯一渲染器，2026-12-08 才进包）、
+      #   pojav 核心 jar（R3）、JIT Extension 脚本（少它首帧 SIGBUS）。
+      - name: 包内自证（缺件即红，不留到真机）
+        run: |
+          set -e
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          if [ -z "$APP" ]; then echo "::error::找不到编译产物 .app"; exit 1; fi
+          echo "产物: $APP"
+          fail=0
+          need() {
+            if [ -e "$APP/$1" ]; then echo "  OK   $1"; else echo "  MISS $1 （$2）"; fail=1; fi
+          }
+          need "Frameworks/libSimpleFPEWrapper.dylib" "1.13–1.16.5 的唯一渲染器（sfpew）"
+          need "Frameworks/libmetallum.dylib"          "26.x 默认渲染器"
+          need "Frameworks/libmobileglues.dylib"       "1.17–1.21 默认渲染器"
+          need "Frameworks/libgl4es_114.dylib"         "≤1.12 固定管线"
+          need "Java/air2-launch.jar"                  "self 链启动 jar"
+          need "Java/air2-pojav-core.jar"              "pojav 后端核心 jar（R3）"
+          need "Java/air2-lwjgl-patch.jar"             "LWJGL 补丁 jar"
+          need "UniversalJIT26Extension.js"            "闰门必需，少它首帧 SIGBUS"
+          for v in 8 17 21 25; do
+            need "java_runtimes/java-$v-openjdk/lib/server/libjvm.dylib" "java-$v 运行时"
+          done
+          # 体积下限：挡占位/空文件（sfpew 实测 6.5MB）
+          sz=$(wc -c < "$APP/Frameworks/libSimpleFPEWrapper.dylib" 2>/dev/null || echo 0)
+          if [ "$sz" -lt 1000000 ]; then
+            echo "  MISS Frameworks/libSimpleFPEWrapper.dylib 体积异常（$sz 字节，疑似占位文件）"
+            fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::包内自证失败：缺件清单见上（真机上会表现为「某版本起不来」）"
+            exit 1
+          fi
+          echo "包内自证通过"
+
       - name: 打包 IPA
         run: |
           set -e

@@ -192,10 +192,17 @@ fi
 # ------------------------------------------------------------
 # 判据脚本也在腐化：改一条正则、换个锚点，它就会安静地永远判 PASS ——
 # 那时 docs/BASELINE.md 上的「已录」全是假的。用内置样本钉住它的判断力。
-echo "==> 11. 基线判据脚本自测"
+echo "==> 11. 判据脚本自测"
 if [ -f "$ROOT/scripts/check_baseline_log.py" ]; then
     if ! python3 "$ROOT/scripts/check_baseline_log.py" --self-test; then
         err "基线判据脚本自测失败（判据本身已不可信）"
+    fi
+fi
+# Pojav 后端判据（docs/DEVICE-TEST-PLAN.md 的 T3/T4）。★与基线脚本同款要求★：
+# 判据脚本自己腐化，比没有判据更危险 —— 它会让「测过了」变成一句空话。
+if [ -f "$ROOT/scripts/check_pojav_log.py" ]; then
+    if ! python3 "$ROOT/scripts/check_pojav_log.py" --self-test; then
+        err "Pojav 判据脚本自测失败（判据本身已不可信）"
     fi
 fi
 
