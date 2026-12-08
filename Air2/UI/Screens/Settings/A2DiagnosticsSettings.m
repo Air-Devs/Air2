@@ -185,10 +185,11 @@
     probe.subtitle = @"把 armed / entry / java 与 provider 状态写进日志（不启动 JVM）";
     probe.accessory = A2SettingsRowAccessoryDisclosure;
     probe.onTap = ^{
-        NSString *line = [A2PojavBackendDiagnostics diagnosticLine];
-        // 判据行本身可能很长（含 java 列表），Toast 只给去向前提，全文去日志里看。
+        // ★只调一次★：diagnosticLine 内部已经把判据行写进日志（A2Log.criterion）。
+        //   这里再 log 一遍会让同一行出现两次，判读脚本取"最后一条"虽无碍，
+        //   但日志里出现成对重复行会把时间线读歪。
+        (void)[A2PojavBackendDiagnostics diagnosticLine];
         [A2Toast show:@"已写入日志（设置 › 关于 › 日志）" inView:host.view];
-        [A2Log log:@"[POJAV-BACKEND] 探测结果：%@", line];
     };
     [section addRow:probe];
 
