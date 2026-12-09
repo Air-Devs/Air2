@@ -30,6 +30,7 @@
 #import "A2GameFiles.h"
 #import "A2Log.h"
 #import "A2GlassCard.h"
+#import "A2Switch.h"      // MD3 开关（替代系统 UISwitch）
 #import "A2Toast.h"
 #import "A2ThemeManager.h"
 #import "A2Metrics.h"
@@ -68,7 +69,9 @@ static NSString *A2ModRowMeta(A2LocalMod *mod) {
 @property (nonatomic, strong) UILabel *initialLabel;
 @property (nonatomic, strong) UILabel *nameLabel;
 @property (nonatomic, strong) UILabel *metaLabel;
-@property (nonatomic, strong) UISwitch *enableSwitch;
+// ★MD3 口径★：系统 UISwitch 的外观与 MD3 差别明显（见 A2Switch.h 头注释），
+// 会让同一 App 里出现两套开关 ⇒ 统一用自研 A2Switch。
+@property (nonatomic, strong) A2Switch *enableSwitch;
 @property (nonatomic, strong) UIButton *deleteButton;
 @property (nonatomic, assign, getter=isModEnabled) BOOL modEnabled;
 @property (nonatomic, copy, nullable) void (^onToggle)(void);
@@ -148,11 +151,14 @@ static NSString *A2ModRowMeta(A2LocalMod *mod) {
     textStack.spacing = 1;
     [self addSubview:textStack];
 
-    _enableSwitch = [[UISwitch alloc] initWithFrame:CGRectZero];
+    _enableSwitch = [[A2Switch alloc] initWithFrame:CGRectZero];
     _enableSwitch.translatesAutoresizingMaskIntoConstraints = NO;
     _enableSwitch.on = mod.isEnabled;
-    [_enableSwitch addTarget:self action:@selector(handleToggle)
-            forControlEvents:UIControlEventValueChanged];
+    // A2Switch 是 UIControl，但状态变化走 onChange（不是 ValueChanged 事件）。
+    __weak typeof(self) weakSelf = self;
+    _enableSwitch.onChange = ^(BOOL isOn) {
+        [weakSelf handleToggle];
+    };
     [self addSubview:_enableSwitch];
 
     UIImageSymbolConfiguration *cfg =
@@ -206,7 +212,7 @@ static NSString *A2ModRowMeta(A2LocalMod *mod) {
 
 - (void)setModEnabled:(BOOL)modEnabled {
     _modEnabled = modEnabled;
-    _enableSwitch.on = modEnabled;
+    // ★无回弹★：从模型恢复初值不该播动画（原来 UISwitch 赋值本来也不播）。
     [self applyTheme];
 }
 
@@ -227,7 +233,6 @@ static NSString *A2ModRowMeta(A2LocalMod *mod) {
     _initialLabel.textColor = t.cOnPrimaryContainer;
     _nameLabel.textColor = t.cOnSurface;
     _metaLabel.textColor = t.cOnSurfaceVariant;
-    _enableSwitch.onTintColor = t.cPrimary;
     _deleteButton.tintColor = t.cError;
     self.alpha = self.isModEnabled ? 1.0 : 0.55;
 }
