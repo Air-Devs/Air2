@@ -5,6 +5,7 @@
 
 #import "A2LaunchOverlay.h"
 #import "A2Log.h"
+#import "A2ThemeManager.h"   // 语义色：遮罩的强调色跟主题走（见 show 里的说明）
 
 NSNotificationName const A2LaunchStageNotification = @"A2LaunchStageNotification";
 
@@ -47,7 +48,7 @@ static UIProgressView *gProgress = nil;
     UIActivityIndicatorView *spinner =
         [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     spinner.translatesAutoresizingMaskIntoConstraints = NO;
-    spinner.color = [UIColor whiteColor];
+    spinner.color = A2ThemeManager.shared.scheme.cPrimary;   // 转圈与进度条同属「强调」，一起跟主题
     [spinner startAnimating];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -66,8 +67,14 @@ static UIProgressView *gProgress = nil;
     UIProgressView *progress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
     progress.translatesAutoresizingMaskIntoConstraints = NO;
     progress.progress = 0.05;
-    progress.progressTintColor = [UIColor colorWithRed:0.42 green:0.65 blue:1.0 alpha:1.0];
-    progress.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+    // ★为什么原来写死蓝★：启动遮罩是「盖在一级页面之上」的深色罩，文字固定白色
+    //   才能在任何壁纸上都可读，所以它刻意不跟 surface 走。
+    //   ★但进度条写死 0.42/0.65/1.0 的蓝是纯风格割裂★：换了主题（烈焰红棕 /
+    //   青野绿 / 绛紫）它仍是蓝的，像是贴进来的外来控件。⇒ 只让「强调色」跟主题走，
+    //   底板与文字保持深色/白不动（保证可读性，且不改任何布局）。
+    A2ColorScheme *scheme = A2ThemeManager.shared.scheme;
+    progress.progressTintColor = scheme.cPrimary;
+    progress.trackTintColor = [scheme.cOnSurface colorWithAlphaComponent:0.18];
 
     UILabel *hint = [[UILabel alloc] initWithFrame:CGRectZero];
     hint.translatesAutoresizingMaskIntoConstraints = NO;

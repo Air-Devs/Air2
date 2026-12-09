@@ -189,7 +189,14 @@
     s.minimumValue = min;
     s.maximumValue = max;
     s.value = value;
-    s.minimumTrackTintColor = A2ThemeManager.shared.scheme.cPrimary;
+    // ★MD3 口径★：已选段走主色（原本就有）；补上未选段的语义色 —— 原来未选段是
+    //   系统默认灰，与各页的 surfaceContainer 层级对不上，滑杆像贴进来的外来控件。
+    //   ★为什么不换 A2Slider★：它带「数值胶囊 + 微调箭头」，最小宽度约 200+，
+    //   塞进 130 宽的 customAccessoryView 会把行标题挤没；接入它要重构
+    //   A2SettingsRow 的布局（波及全部二级页面），不该混在「修风格不一」里。
+    A2ColorScheme *scheme = A2ThemeManager.shared.scheme;
+    s.minimumTrackTintColor = scheme.cPrimary;
+    s.maximumTrackTintColor = scheme.cSurfaceContainerHighest;
     [NSLayoutConstraint activateConstraints:@[
         [s.widthAnchor constraintEqualToConstant:130],
     ]];

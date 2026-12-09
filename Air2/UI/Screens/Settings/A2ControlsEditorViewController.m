@@ -5,6 +5,7 @@
 
 #import "A2ControlsEditorViewController.h"
 #import "A2OptionSheet.h"
+#import "A2InputDialog.h"   // MD3 输入弹窗（替代被禁的系统输入弹窗）
 #import "A2GameControlsView.h"
 #import "A2ControlLayoutIO.h"
 #import "A2Log.h"
@@ -114,17 +115,22 @@
 
 
 - (void)a2_addKeyTapped {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"新建按键"
-                                                              message:@"给它起个名字（之后点它两次即可绑定功能键）"
-                                                       preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"例如：潜行 / 丢弃"; }];
+    // ★MD3 口径★：系统输入弹窗被 UI-DESIGN 第七节明令禁止（不跟主题、横屏割裂）
+    //   ⇒ 用自研 A2InputDialog。空名字由 validator 挡下（原来空名也能建出一个无名按键）。
     __weak typeof(self) weakSelf = self;
-    [a addAction:[UIAlertAction actionWithTitle:@"创建" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-        NSString *name = a.textFields.firstObject.text;
-        [weakSelf.controls a2_addCustomControlWithTitle:name];
-    }]];
-    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:a animated:YES completion:nil];
+    A2InputDialog *dialog = [A2InputDialog dialogWithTitle:@"新建按键"
+                                                  message:@"给它起个名字（之后点它两次即可绑定功能键）"
+                                                    label:@"按键名称"
+                                              initialText:nil];
+    dialog.confirmTitle = @"创建";
+    dialog.validator = ^NSString *(NSString *text) {
+        return text.length ? nil : @"名字不能为空";
+    };
+    dialog.onFinish = ^(BOOL committed, NSString *text) {
+        if (!committed) return;
+        [weakSelf.controls a2_addCustomControlWithTitle:text];
+    };
+    [dialog presentFrom:self];
 }
 
 - (void)a2_deleteTapped {

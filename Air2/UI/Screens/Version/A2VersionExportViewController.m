@@ -6,6 +6,7 @@
 #import "A2VersionExportViewController.h"
 #import "A2ModPackExporter.h"
 #import "A2OptionSheet.h"
+#import "A2InputDialog.h"   // MD3 输入弹窗（替代被禁的系统输入弹窗）
 #import "A2SettingsSection.h"
 #import "A2SettingsRow.h"
 #import "A2PrimaryButton.h"
@@ -157,26 +158,19 @@
     else if ([field isEqualToString:@"简介"]) current = _packSummary;
 
     // ★标题不许为空★：field 为 nil/空串时不能弹一个没有标题的输入框（半壳）。
-    NSString *alertTitle = field.length ? field
-                                        : @"编辑信息";
-    UIAlertController *alert =
-        [UIAlertController alertControllerWithTitle:alertTitle
-                                            message:nil
-                                     preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = current;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
-                                             style:UIAlertActionStyleCancel
-                                           handler:nil]];
-
+    NSString *dialogTitle = field.length ? field
+                                         : @"编辑信息";
+    // ★MD3 口径★：系统输入弹窗（UIAlertController + addTextField…）不跟主题、
+    //   横屏下样式割裂，UI-DESIGN 第七节明令禁止 ⇒ 一律用自研 A2InputDialog。
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"确定"
-                                             style:UIAlertActionStyleDefault
-                                           handler:^(UIAlertAction *a) {
+    [A2InputDialog presentFrom:self
+                         title:dialogTitle
+                         label:field.length ? field : nil
+                   initialText:current
+                      onFinish:^(BOOL committed, NSString *text) {
+        if (!committed) return;
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
-        NSString *text = alert.textFields.firstObject.text ?: @"";
 
         if ([field isEqualToString:@"名称"]) self.packName = text;
         else if ([field isEqualToString:@"作者"]) self.packAuthor = text;
@@ -184,9 +178,7 @@
         else if ([field isEqualToString:@"简介"]) self.packSummary = text;
 
         [self refreshInfoRows];
-    }]];
-
-    [self presentViewController:alert animated:YES completion:nil];
+    }];
 }
 
 /// 更新信息行的显示值（不重建页面，避免丢焦点）

@@ -5,6 +5,7 @@
 
 #import "A2MultiplayerViewController.h"
 #import "A2GlassCard.h"
+#import "A2SegmentedControl.h"   // MD3 分段按钮（替代系统 UISegmentedControl）
 #import "A2SettingsSection.h"
 #import "A2SettingsRow.h"
 #import "A2Settings.h"
@@ -23,7 +24,9 @@ typedef NS_ENUM(NSInteger, A2MultiplayerTab) {
 };
 
 @interface A2MultiplayerViewController ()
-@property (nonatomic, strong) UISegmentedControl *tabControl;
+// ★MD3 口径★：系统 UISegmentedControl 是 iOS 原生外观（灰底 + 蓝滑块），
+// 与 MD3 的「描边胶囊 + secondaryContainer 高亮」不是一套语言 ⇒ 换自研组件。
+@property (nonatomic, strong) A2SegmentedControl *tabControl;
 @property (nonatomic, strong) UILabel *guideTitleLabel;
 @property (nonatomic, strong) UITextView *guideTextView;
 @property (nonatomic, strong) A2GlassCard *leftCard;
@@ -167,11 +170,14 @@ typedef NS_ENUM(NSInteger, A2MultiplayerTab) {
 
 /// 左侧的 Tab 切换（对应 ZL2 的 TabRow，下方带下划线指示器）
 - (void)buildGuideTabs {
-    _tabControl = [[UISegmentedControl alloc] initWithItems:@[@"用户须知", @"房主教程", @"房客教程"]];
+    _tabControl = [[A2SegmentedControl alloc] initWithTitles:@[@"用户须知", @"房主教程", @"房客教程"]];
     _tabControl.translatesAutoresizingMaskIntoConstraints = NO;
-    _tabControl.selectedSegmentIndex = 0;
-    [_tabControl addTarget:self action:@selector(tabChanged)
-          forControlEvents:UIControlEventValueChanged];
+    _tabControl.selectedIndex = 0;
+    // 变化回调走 onSegmentChange（不是 UIControlEventValueChanged）。
+    __weak typeof(self) weakSelf = self;
+    _tabControl.onSegmentChange = ^(NSInteger index) {
+        [weakSelf tabChanged];
+    };
     [_leftCard.contentView addSubview:_tabControl];
 
     [_leftCard.contentView addSubview:_guideTitleLabel];
@@ -205,11 +211,12 @@ typedef NS_ENUM(NSInteger, A2MultiplayerTab) {
 #pragma mark - Tab
 
 - (void)tabChanged {
-    [self selectTab:(A2MultiplayerTab)_tabControl.selectedSegmentIndex animated:YES];
+    [self selectTab:(A2MultiplayerTab)_tabControl.selectedIndex animated:YES];
 }
 
 - (void)selectTab:(A2MultiplayerTab)tab animated:(BOOL)animated {
-    _tabControl.selectedSegmentIndex = tab;
+    // ★设置 selectedIndex 不触发 onSegmentChange★（头注释写明）⇒ 不会递归回 tabChanged。
+    _tabControl.selectedIndex = tab;
 
     void (^update)(void) = ^{
         self.guideTitleLabel.text = [self titleForTab:tab];
@@ -277,7 +284,6 @@ typedef NS_ENUM(NSInteger, A2MultiplayerTab) {
     _guideTitleLabel.textColor = t.cOnSurface;
     _guideTextView.textColor = t.cOnSurfaceVariant;
     _guideTextView.tintColor = t.cPrimary;
-    _tabControl.selectedSegmentTintColor = t.cPrimary;
 }
 
 @end
