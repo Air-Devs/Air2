@@ -45,10 +45,14 @@ static UIProgressView *gProgress = nil;
     card.layer.cornerCurve = kCACornerCurveContinuous;
     [cover addSubview:card];
 
+    // ★强调色统一取一次★：转圈与进度条同属「强调」，一起跟主题走。
+    //   （声明必须放在两者之前 —— 之前放在进度条那段，导致 spinner 用在声明之前。）
+    A2ColorScheme *scheme = A2ThemeManager.shared.scheme;
+
     UIActivityIndicatorView *spinner =
         [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     spinner.translatesAutoresizingMaskIntoConstraints = NO;
-    spinner.color = A2ThemeManager.shared.scheme.cPrimary;   // 转圈与进度条同属「强调」，一起跟主题
+    spinner.color = scheme.cPrimary;
     [spinner startAnimating];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -72,7 +76,6 @@ static UIProgressView *gProgress = nil;
     //   ★但进度条写死 0.42/0.65/1.0 的蓝是纯风格割裂★：换了主题（烈焰红棕 /
     //   青野绿 / 绛紫）它仍是蓝的，像是贴进来的外来控件。⇒ 只让「强调色」跟主题走，
     //   底板与文字保持深色/白不动（保证可读性，且不改任何布局）。
-    A2ColorScheme *scheme = A2ThemeManager.shared.scheme;
     progress.progressTintColor = scheme.cPrimary;
     progress.trackTintColor = [scheme.cOnSurface colorWithAlphaComponent:0.18];
 
