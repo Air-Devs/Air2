@@ -38,6 +38,7 @@
 #import "A2DownloadFavorites.h"
 #import "A2DownloadManifest.h"
 #import "A2FilterChip.h"
+#import "A2SegmentedControl.h"   // MD3 分段按钮（替代系统 UISegmentedControl）
 #import "A2GlassCard.h"
 #import "A2ResourceCard.h"
 #import "A2TextField.h"
@@ -82,7 +83,9 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
 
 @property (nonatomic, strong) NSMutableArray<UILabel *> *sectionLabels;
 
-@property (nonatomic, strong) UISegmentedControl *platformControl;
+// ★MD3 口径★：系统 UISegmentedControl 是 iOS 原生外观（灰底 + 蓝滑块），
+// 与 MD3 的「描边胶囊 + secondaryContainer 高亮」不是一套语言 ⇒ 换自研组件。
+@property (nonatomic, strong) A2SegmentedControl *platformControl;
 @property (nonatomic, copy) NSArray<NSNumber *> *platformOptions;
 
 @property (nonatomic, strong) UIStackView *categoryChipsStack;
@@ -276,7 +279,9 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
     // 存档这类只有 CurseForge 支持的分类只有一个分段，写死 1 会越界
     // （UIKit 把 selectedSegmentIndex 置为 -1，控件看着像没选中）。
     NSUInteger platformSlot = [_platformOptions indexOfObject:@(_platform)];
-    _platformControl.selectedSegmentIndex = (platformSlot == NSNotFound) ? 0 : (NSInteger)platformSlot;
+    // ★A2SegmentedControl 对越界赋值直接忽略（保留原选中项），不像 UIKit 那样置 -1，
+    //   所以这里显式兜底到 0 —— 两者行为不同。
+    _platformControl.selectedIndex = (platformSlot == NSNotFound) ? 0 : (NSInteger)platformSlot;
     [stack addArrangedSubview:[self labeledBlock:@"平台" content:_platformControl]];
     _platformControl.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -402,7 +407,7 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
 }
 
 /// 平台切换控件
-- (UISegmentedControl *)makePlatformControl {
+- (A2SegmentedControl *)makePlatformControl {
     // ★回归修复★：74d07fc 把筛选区改成常驻侧栏时丢掉了这一行，platformOptions 恒为 nil
     // ⇒ makePlatformControl 造出空控件、平台取值与切源全部提前返回，
     //   「平台切换」整段落成死行。补回一行即恢复（发布说明里该功能一直记为已交付）。
@@ -411,11 +416,15 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
     for (NSNumber *n in _platformOptions) {
         [titles addObject:A2PlatformDisplayName((A2ContentPlatform)n.integerValue)];
     }
-    UISegmentedControl *c = [[UISegmentedControl alloc] initWithItems:titles];
-    c.selectedSegmentIndex = 0;
-    [c addTarget:self action:@selector(platformChanged)
-        forControlEvents:UIControlEventValueChanged];
-    [c.heightAnchor constraintEqualToConstant:32].active = YES;
+    // ★MD3 分段自带 48 高的约束（见 A2SegmentedControl.m 的 kA2SegmentedHeight），
+    //   原来那行 32 高的约束会与它打架 ⇒ 删掉。
+    A2SegmentedControl *c = [[A2SegmentedControl alloc] initWithTitles:titles];
+    c.selectedIndex = 0;
+    // 变化回调走 onSegmentChange（不是 UIControlEventValueChanged）。
+    __weak typeof(self) weakSelf = self;
+    c.onSegmentChange = ^(NSInteger index) {
+        [weakSelf platformChanged];
+    };
     return c;
 }
 
@@ -443,7 +452,7 @@ static NSString *A2PlatformDisplayName(A2ContentPlatform platform) {
 /// 侧栏的平台切换。
 /// 切换平台后分类体系不同，需要清空已选分类并重新拉取。
 - (void)platformChanged {
-    NSInteger idx = _platformControl.selectedSegmentIndex;
+    NSInteger idx = _platformControl.selectedIndex;
     if (idx < 0 || idx >= (NSInteger)_platformOptions.count) return;
 
     A2ContentPlatform picked = (A2ContentPlatform)_platformOptions[idx].integerValue;
@@ -926,12 +935,10 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         label.textColor = t.cOnSurfaceVariant;
     }
 
-    _platformControl.selectedSegmentTintColor = t.cPrimary;
-    _platformControl.tintColor = t.cOnSurfaceVariant;
-    [_platformControl setTitleTextAttributes:@{NSForegroundColorAttributeName: t.cOnSurfaceVariant}
-                                    forState:UIControlStateNormal];
-    [_platformControl setTitleTextAttributes:@{NSForegroundColorAttributeName: t.cOnPrimary}
-                                    forState:UIControlStateSelected];
+    // ★分段控件的配色归它自己管★（A2SegmentedControl 自监听主题变化，
+    //   内部走 secondaryContainer / onSurface 语义色）。
+    //   原来这五行是给系统 UISegmentedControl 设 tintColor 与标题属性的，
+    //   换成自研组件后这些 API 不存在（编译会报错）。
 
     [_resetButton setTitleColor:t.cPrimary forState:UIControlStateNormal];
     _resetButton.layer.borderColor = t.cOutlineVariant.CGColor;
