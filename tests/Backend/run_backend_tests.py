@@ -128,7 +128,7 @@ PROGRAMS = [
     # 单组全绿但拼起来错，唯一可能就是「中间漏抄了一个字段」（尤其 entryPolicy）。
     ("backend_flow_tests",
      [IMPL_CAPABILITIES, IMPL_FACTS, IMPL_MATRIX, IMPL_POLICY, IMPL_REQUEST,
-      IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST],
+      IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST, IMPL_LOG],
      os.path.join(HERE, "backend_flow_tests.m")),
     # config.json 的「值能不能写进去」判据。上游 Pojav 的 PLPreferences 是万能
     # 对象 get/set，天然会塞 NSDate/NSData；而 A2Settings 的失败方式是整次保存
@@ -140,7 +140,8 @@ PROGRAMS = [
     # **从不参与编译**。这个 mock 实现让它被编一次，并且一旦有人给协议加
     # 第四个 required 方法，这里会缺实现而直接编不过。
     ("backend_protocol_tests",
-     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST],
+     [IMPL_CAPABILITIES, IMPL_REQUEST, IMPL_POJAV_BACKEND, IMPL_POJAV_ARGV, IMPL_JVM_HOST,
+      IMPL_LOG],
      os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 
