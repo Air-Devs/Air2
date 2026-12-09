@@ -144,7 +144,11 @@ PROGRAMS = [
      os.path.join(HERE, "backend_protocol_tests.m")),
 ]
 
-INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR, SETTINGS, UTILS]
+INCLUDE_DIRS = [BACKEND, JVM, BACKENDS, POJAV_DIR, SETTINGS, UTILS,
+                # ★Natives/Context★：`a2_launch.h`（A2LaunchInput）。门面与门面单测都要它 ——
+                # 门面必须把 javaHome 装进这个结构体，JLI 才能定位 libjli（ADR-033）。
+                # 只加头搜索路径，不链接任何 native 实现（门面仍然只经 A2JvmHost 建 VM）。
+                os.path.join(ROOT, "Natives", "Context")]
 
 
 def find_clang():

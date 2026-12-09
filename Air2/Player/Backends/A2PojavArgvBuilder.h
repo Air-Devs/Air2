@@ -32,6 +32,8 @@ typedef NS_ENUM(NSInteger, A2PojavArgvErrorCode) {
     A2PojavArgvErrorEmptyJvmArgument = 7,
     /// `memoryMB` 大到不像是 MB（多半是单位传成了字节）。
     A2PojavArgvErrorMemoryOutOfRange = 8,
+    /// `request` 本身为 nil（不是"字段为空"—— 那会让日志把人引到 javaHome 上去）。
+    A2PojavArgvErrorNoRequest = 9,
 };
 
 FOUNDATION_EXPORT NSString *const A2PojavArgvErrorDomain;

@@ -1875,9 +1875,12 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     //   本仓口径：自动 = 真实 available − 1200MB（拿不到读数退化为 物理内存 × 0.6）
     //   ⇒ 本仓更保守，真机上「-Xmx 比 Pojav 小」是预期行为，不是 bug。
     //
-    //   探针/档位由门面在 S5 注入（`PojavMemoryProjectionSetInputProvider`）：
+    //   探针/档位由**协调方**（Phase 2，`A2LaunchRunner` 切 `A2JvmHost` 那一步）注入
+    //   （`PojavMemoryProjectionSetInputProvider`）。★不是门面★：`A2PojavBackend` 只做
+    //   request → argv → 建 VM，手里没有 `A2MemoryProbe`（探测属协调方职责）。
     //   隔离区不反向依赖 Bridge 层的 `A2LaunchRunner +currentMemoryProbe`（那是 O5 的反向）。
-    //   未注入时投影走默认保底，判据行会如实标 `src=default`。
+    //   未注入时投影走默认保底 `A2LaunchMemoryDefaultXmxMB`（= 1024MB），判据行如实标
+    //   `src=default`，并且下面会打一条「未注入」告警 —— 真机上 `-Xmx` 只有 1 GB 时先看这条。
     PojavMemoryPlan *memPlan = [PojavMemoryProjection planWithInjectedInputs];
     if (![PojavMemoryProjection hasInjectedInputs]) {
         NSLog(@"[PojavMem] ★未注入内存探针★ ⇒ 本次走默认保底（%ld MB）。"

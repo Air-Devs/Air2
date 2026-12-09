@@ -14,6 +14,10 @@
 #import "A2PojavArgvBuilder.h"
 #import "A2JvmHost.h"
 #import "A2BackendCapabilities.h"
+#import "A2Log.h"
+// ★A2LaunchInput★（Natives/Context，C 结构体）：JLI 定位 libjli 的唯一来源。
+//   只 import 头、不引 native 实现 —— 门面仍然只经 A2JvmHost 建 VM（O1）。
+#import "a2_launch.h"
 
 NSString *const A2PojavBackendErrorDomain = @"A2PojavBackendErrorDomain";
 
@@ -170,22 +174,49 @@ static void A2FreeArgv(char **argv) {
         return NO;
     }
 
+    // ---- ⑥ 载荷：★只填 javaHome，且必须填★ ----
+    // native 的 JLI 分支要 `input.javaHome` 才能定位 `<home>/lib[/jli]/libjli.dylib`
+    // （`a2_jli_candidate_paths` 只认这一个来源，没有环境变量兜底）⇒ 传空载荷必然
+    // `A2JLIRCBadArgs` ⇒ `a2_launch` 返回 -14「JLI 入口入参非法」。
+    // ★这不是"路径注入"，是"JLI 的入参"★——早期注释把两者混成一件事，于是空载荷
+    // 看起来合理，实际一启动就失败（见 ADR-033）。
+    //
+    // 其余字段**保持空**，理由是可验证的：`-Duser.dir` / `-Duser.home` /
+    // `-Djava.io.tmpdir` / `-Djava.library.path` 已由 `JavaLauncher.m` 自己 push 进
+    // margv（`JavaLauncher.m:2005-2019`），也就是已经在 `request.jvmArguments` 里。
+    // 这里再填一遍 ⇒ 同一语义两条来源（R3 虽按 key 去重，但"两处都能决定"本身就是 O5 要防的）。
+    A2LaunchInput input = { nil, nil, nil, nil, nil, nil, nil, nil };
+    input.javaHome = request.javaHome;
+
+    // 门面自己再判一次：argv builder 已经拒过空 javaHome，但那条判据若被将来改动放宽，
+    // 这里漏下去的症状是 native 侧 -14「JLI 入口入参非法」——离现场太远。fail closed。
+    if (input.javaHome.length == 0) {
+        A2FreeArgv(argv);
+        [self reportSyncFailure:A2PojavBackendErrorInvalidRequest
+                        message:@"request.javaHome 为空：JLI 无法定位 libjli（<home>/lib/jli/libjli.dylib）"
+                        onEvent:onEvent];
+        return NO;
+    }
+
     NSError *hostError = nil;
     A2JvmLaunchOutcome outcome = [A2JvmHost launchWithArgv:(const char *const *)argv
                                                     count:(int)plan.arguments.count
                                              threadPolicy:request.threadPolicy
                                               entryPolicy:request.entryPolicy
-                                              nativeInput:NULL
+                                              nativeInput:&input
                                                     error:&hostError];
     A2FreeArgv(argv);
 
     // 判据行：真机上"起不来"的第一份证据就是这一行（含 env 改动与 argv 摘要）。
-    NSLog(@"[POJAV-BACKEND] launch argc=%lu env=%lu entry=%@ outcome=%ld "
-          @"notes=[%@] env=[%@]",
-          (unsigned long)plan.arguments.count, (unsigned long)envCount,
-          A2JvmEntryPolicyName(request.entryPolicy), (long)outcome,
-          [plan.notes componentsJoinedByString:@"; "],
-          [changes componentsJoinedByString:@"; "]);
+    // ★走 A2Log 而不是 NSLog★：与诊断层同一通道；单文件模式下两者都进 lastlog.txt，
+    //   但只有 A2Log 这一条在"stderr 尚未归档"时也不会丢（判据行丢了 = 白测一轮）。
+    [A2Log criterion:@"[POJAV-BACKEND] launch argc=%lu env=%lu entry=%@ payload=%d outcome=%ld "
+     @"notes=[%@] env=[%@]",
+     (unsigned long)plan.arguments.count, (unsigned long)envCount,
+     A2JvmEntryPolicyName(request.entryPolicy), 1 /* payload: 一定带 javaHome，见 ⑥ */,
+     (long)outcome,
+     [plan.notes componentsJoinedByString:@"; "],
+     [changes componentsJoinedByString:@"; "]];
 
     if (outcome == A2JvmLaunchOutcomeOK) {
         if (onEvent) onEvent(A2BackendEventDidLaunch, nil);

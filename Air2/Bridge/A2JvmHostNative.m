@@ -61,8 +61,14 @@ static void a2_host_mark_created_bridge(void) {
 ///
 /// 与 `launchWithInput` 的差别只有一处：多把 `entryPolicy` 透传给 native 的实现，
 /// 让「这一次启动走 JLI/JNI」成为**参数**而不是进程级偏好。`opaque` 的语义完全
-/// 沿用上面那条：调用方栈上 `A2LaunchInput` 的地址，只需在调用期间存活；
-/// 为 NULL 时按全 NULL 载荷走（Pojav 不需要路径注入 —— 它自己的 `-Dpojav.*` 已够）。
+/// 沿用上面那条：调用方栈上 `A2LaunchInput` 的地址，只需在调用期间存活。
+///
+/// ★`opaque` 可以为 NULL 吗？—— 只有 self 链那种「输入由 native 自己补」的调用可以★。
+/// 走 JLI 的调用方（Pojav）**必须**带 `javaHome`：`a2_vm_launch_with_jli` 只从
+/// `input.javaHome` 拼 `<home>/lib[/jli]/libjli.dylib`（`a2_jli_candidate_paths`），
+/// 没有环境变量兜底 ⇒ 空载荷会让 JLI 以 `A2JLIRCBadArgs` 失败，最终返回 -14。
+/// 注：这里说的是「JLI 的入参」，与「要不要注入 `-Duser.dir` 等」是两件事 ——
+/// 后者 Pojav 自己在 `JavaLauncher.m` 里 push，本层不重复注入（见 ADR-033）。
 static int a2_host_force_entry_bridge(int argc, const char *const argv[],
                                       const void *opaque, int entryPolicy) {
     A2LaunchInput input = { nil, nil, nil, nil, nil, nil, nil, nil };

@@ -172,7 +172,10 @@
     toggle.on = [A2PojavBackendDiagnostics isEnabled];
     toggle.onToggle = ^(BOOL isOn) {
         [A2PojavBackendDiagnostics setEnabled:isOn];
-        [A2Toast show:(isOn ? @"Pojav 后端：开（下次启动路径生效）"
+        // ★不要写"下次启动生效"★：协调方（Phase 2）还没接，开了也不会有任何启动变化；
+        //   而同一组的 footer 正写着"不会改变任何启动行为" —— 两句话互相打脸时，
+        //   测试者只会相信那句更乐观的。
+        [A2Toast show:(isOn ? @"Pojav 后端：开（仅记录，尚无调用点）"
                             : @"Pojav 后端：关（与接线前完全相同）")
                inView:host.view];
     };

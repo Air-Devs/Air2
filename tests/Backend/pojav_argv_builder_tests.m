@@ -289,9 +289,20 @@ static void TestRejectAbsurdMemory(void) {
     eqInt(err.code, A2PojavArgvErrorMemoryOutOfRange, @"错误码 = MemoryOutOfRange");
 }
 
+/// `request` 为 nil：★专用错误码★，不许借用 NoJavaHome。
+///
+/// 借用过的后果：日志写「javaHome 为空」，而实际是"根本没传 request" —— 排查方向
+/// 从第一行就错了。这类错误码错位不会让任何测试变红，只会让真机排障多花一轮。
+static void TestRejectNilRequest(void) {
+    NSError *err = nil;
+    ok([A2PojavArgvBuilder planWithRequest:nil error:&err] == nil, @"request 为 nil ⇒ 组不出 argv");
+    eqInt(err.code, A2PojavArgvErrorNoRequest, @"错误码 = NoRequest(9)（不是 NoJavaHome）");
+    ok([err.localizedDescription containsString:@"request"],
+       @"原因文本说的是 request（不是 javaHome）");
+}
+
 /// 经 `A2BackendRequest` 的那条路也要有一条：证明「门面入口」与低层入口结论一致。
-static void TestRequestPathAgrees(void) {
-    A2BackendRequest *req = MakeRequest(kJH, @[], @"/tmp/a.jar", @"A", @[], 512);
+static void TestRequestPathAgrees(void) {    A2BackendRequest *req = MakeRequest(kJH, @[], @"/tmp/a.jar", @"A", @[], 512);
     NSError *lowErr = nil, *reqErr = nil;
     A2PojavArgvPlan *low = [A2PojavArgvBuilder planWithJavaHome:kJH jvmArguments:@[]
                                                       classpath:@"/tmp/a.jar" mainClass:@"A"
@@ -341,6 +352,7 @@ int main(void) {
         TestRejectJarMode();
         TestRejectEmptyJvmArg();
         TestRejectAbsurdMemory();
+        TestRejectNilRequest();
         TestRequestPathAgrees();
         printf("== 边界与幂等 ==\n");
         TestEmptyProgramArgs();

@@ -28,6 +28,7 @@
 #import "A2PojavBackendDiagnostics.h"
 #import "A2BackendRequest.h"
 #import "A2JvmHost.h"
+#import "a2_launch.h"      // A2LaunchInput —— 断言「载荷里到底有没有 javaHome」
 
 static int gPass = 0;
 static int gFail = 0;
@@ -79,6 +80,12 @@ static int  gForceLastArgc   = 0;
 static char gForceArg0[512];
 static char gForceArgvJoined[2048];
 static int  gNativeRC        = 0;
+/// 传给 forceEntry 的载荷（★上一次调用原样存下来，供断言★）。
+/// 只存 C 值与 C 串、不存 ObjC 对象：静态变量持有 strong 成员的结构体在 ARC 下
+/// 虽然能编译，但会永久 retain 上一次启动的对象，测试里纯属噪音。
+static BOOL gForceSawPayload = NO;
+static char gForcePayloadJavaHome[512];
+static int  gForcePayloadOtherFields = 0;   ///< javaHome 之外**非空**的字段个数（期望 0）
 
 static void ResetFakeCounters(void) {
     gLaunchCalls = 0;
@@ -88,6 +95,9 @@ static void ResetFakeCounters(void) {
     gForceArg0[0] = '\0';
     gForceArgvJoined[0] = '\0';
     gNativeRC = 0;
+    gForceSawPayload = NO;
+    gForcePayloadJavaHome[0] = '\0';
+    gForcePayloadOtherFields = 0;
 }
 
 /// 记下 argv 的前几项，供"argv 里到底有什么"的断言使用。
@@ -114,6 +124,26 @@ static int FakeForceEntry(int argc, const char *const argv[], const void *native
     gForceCalls++;
     gForceLastPolicy = policy;
     CaptureArgv(argc, argv);
+    // ★必须把载荷存下来★：上一版的假实现把 nativeInput 直接丢掉，于是「门面传了 NULL
+    //   载荷」这个会直接导致 -14 的缺陷，41 条断言全绿也抓不到（测试证明了错的东西）。
+    gForceSawPayload = (nativeInput != NULL);
+    gForcePayloadJavaHome[0] = '\0';
+    gForcePayloadOtherFields = 0;
+    if (nativeInput != NULL) {
+        const A2LaunchInput *in = (const A2LaunchInput *)nativeInput;
+        if (in->javaHome.length > 0) {
+            strncpy(gForcePayloadJavaHome, in->javaHome.UTF8String ?: "",
+                    sizeof(gForcePayloadJavaHome) - 1);
+        }
+        // ★逐项数"非空"★：本层只该填 javaHome；其余七项非空 = 重复注入（ADR-033）
+        if (in->gameDir.length       > 0) gForcePayloadOtherFields++;
+        if (in->userHome.length      > 0) gForcePayloadOtherFields++;
+        if (in->tmpDir.length        > 0) gForcePayloadOtherFields++;
+        if (in->frameworksPath.length > 0) gForcePayloadOtherFields++;
+        if (in->librariesPath.length > 0) gForcePayloadOtherFields++;
+        if (in->lwjglDir.length      > 0) gForcePayloadOtherFields++;
+        if (in->frontJar.length      > 0) gForcePayloadOtherFields++;
+    }
     return gNativeRC;
 }
 
@@ -259,6 +289,18 @@ static void TestEnabledLaunch(void) {
     ok([joined containsString:@"-Xmx2048M"], @"memoryMB=2048 ⇒ 补了 -Xmx2048M");
     ok([joined containsString:@"net.kdt.pojavlaunch.PojavLauncher"], @"主类在 argv 里");
     ok([joined hasSuffix:@"-username|Steve|"], @"程序参数原序排在最后");
+
+    // ---- ★载荷（ADR-033）★ ----
+    // 这一组是"补上才绿"的：`a2_vm_launch_with_jli` 只从 `input.javaHome` 定位 libjli，
+    // 传空载荷 ⇒ A2JLIRCBadArgs ⇒ -14。四条分别钉住「有没有传 / 传的是不是那一个 /
+    // 其余字段是不是故意留空 / 不填会不会被误当路径注入」。
+    ok(gForceSawPayload, @"forceEntry 收到了非空载荷（空载荷 ⇒ JLI 必然 -14）");
+    eqStr(@(gForcePayloadJavaHome), @"/A2T/jre-21",
+          @"载荷里的 javaHome == request.javaHome（JLI 靠它定位 libjli）");
+    // 其余七项必须为空：-Duser.dir / -Duser.home / -Djava.io.tmpdir / -Djava.library.path
+    // 已经由 JavaLauncher 自己推进 request.jvmArguments，这里再填一遍就是同一语义两条来源。
+    eqInt(gForcePayloadOtherFields, 0,
+          @"载荷其余七项全空（不重复注入路径，也不带 self 链的 classpath 字段）");
 
     // 环境：门面必须在调用 native **之前**写进进程环境
     const char *home = getenv("POJAV_HOME");

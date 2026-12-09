@@ -166,13 +166,26 @@ def check_jar_in_bundle(text=None):
 
 
 def check_facade_wired(text=None):
-    """R4：门面启动路径不该再报 NotWired。"""
+    """R4：门面不仅"不再返回 NotWired"，还要真的走完 request → argv → native。
+
+    ★为什么不能只判"没有 NotWired"★：那是**负向**判据 —— 把整个启动实现体删掉、
+    或换成任何别的占位返回，它照样报就绪。接线这件事有两个必须同时存在的正向证据：
+
+      ① 调 `A2PojavArgvBuilder`（request 组不出 argv 就等于没启动）；
+      ② 调 `A2JvmHost` 的启动入口（O1：建 VM 只有这一个门，门面不许自己碰 native）。
+
+    与 R1/R3 的口径一致：判"做了什么"，不判"没做什么"。
+    """
     code = strip_comments(read(FACADE) if text is None else text)
     if not code:
         return False, "A2PojavBackend.m 不存在"
     if "A2PojavBackendErrorNotWired" in code:
         return False, "A2PojavBackend 仍返回 NotWired（门面未接线）"
-    return True, "A2PojavBackend 不再返回 NotWired"
+    if not re.search(r"A2PojavArgvBuilder\s+planWith\w+\s*:", code):
+        return False, "门面没调 A2PojavArgvBuilder（request 组不出 argv）"
+    if not re.search(r"A2JvmHost\s+launchWith\w+\s*:", code):
+        return False, "门面没调 A2JvmHost 的启动入口（O1：建 VM 只有这一个门）"
+    return True, "A2PojavBackend：argv 交 A2PojavArgvBuilder、建 VM 交 A2JvmHost"
 
 
 def check_phase2_cut():
@@ -219,8 +232,22 @@ def self_test():
     cases.append(("R4 未就绪（代码里仍返回 NotWired）",
                   check_facade_wired("return [self fail:A2PojavBackendErrorNotWired];")[0] is False))
     cases.append(("R4 注释里的 NotWired 不算数",
-                  check_facade_wired("/* A2PojavBackendErrorNotWired */ return YES;")[0] is True))
-    cases.append(("R4 就绪（不再提 NotWired）", check_facade_wired("return YES;")[0] is True))
+                  check_facade_wired("/* A2PojavBackendErrorNotWired */\n"
+                                     "p = [A2PojavArgvBuilder planWithRequest:r error:&e];\n"
+                                     "o = [A2JvmHost launchWithArgv:a count:n threadPolicy:t "
+                                     "entryPolicy:p nativeInput:NULL error:&e];")[0] is True))
+    cases.append(("R4 就绪（argv + 建 VM 都在）",
+                  check_facade_wired("p = [A2PojavArgvBuilder planWithRequest:r error:&e];\n"
+                                     "o = [A2JvmHost launchWithArgv:a count:n threadPolicy:t "
+                                     "entryPolicy:p nativeInput:NULL error:&e];")[0] is True))
+    # ★负向判据的病：删掉实现体也报绿 ⇒ 下面两条就是当时漏掉的形态★
+    cases.append(("R4 未就绪（只组了 argv，没建 VM）",
+                  check_facade_wired("p = [A2PojavArgvBuilder planWithRequest:r error:&e];\n"
+                                     "return YES;")[0] is False))
+    cases.append(("R4 未就绪（只建 VM，argv 是别人给的）",
+                  check_facade_wired("o = [A2JvmHost launchWithArgv:a count:n threadPolicy:t "
+                                     "entryPolicy:p nativeInput:NULL error:&e];")[0] is False))
+    cases.append(("R4 未就绪（实现体被清空）", check_facade_wired("return YES;")[0] is False))
 
     failed = [name for name, ok in cases if not ok]
     for name, ok in cases:

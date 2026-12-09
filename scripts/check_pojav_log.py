@@ -43,8 +43,11 @@ CRASH_EXCLUDE = ("信号处理器已复位", "无崩溃产物", "不打扰", "�
 # 会让「后面还有别的行」的探测行全部失配（第一版就是这么假红的）。
 PROBE_PAT = re.compile(
     r"\[POJAV-BACKEND\]\s+probe\s+provider=(\w+)\s+armed=(\d+)\s*\|\s*(.*)")
+# ★payload 用可选组★：老日志（门面还没打这个字段）仍能判「有没有走到 native」，
+#   但「载荷在不在」会单独判红 —— 那正是会让 JLI 返回 -14 的那一项。
 LAUNCH_PAT = re.compile(
-    r"\[POJAV-BACKEND\]\s+launch\s+argc=(\d+)\s+env=(\d+)\s+entry=(\w+)\s+outcome=(-?\d+)")
+    r"\[POJAV-BACKEND\]\s+launch\s+argc=(\d+)\s+env=(\d+)\s+entry=(\w+)\s+"
+    r"(?:payload=(\d+)\s+)?outcome=(-?\d+)")
 PROVIDER_PAT = re.compile(r"\[POJAV-BACKEND\]\s+provider\s+已注入")
 
 # outcome 取值（与 A2JvmLaunchOutcome 同义；这里只关心会给排障带来歧义的那几个）。
@@ -63,6 +66,7 @@ NEXT_STEP = {
     "wired":    "statusLine 缺原文（格式被改过），对照 A2PojavBackend.m 的 statusLine",
     "launch":   "没有 launch 行 ⇒ 开关通了但没人调 launchWithRequest（协调方未接，Phase 2）",
     "entry":    "入口退化成 jni：ADR-026 §5.2 禁止，查 A2JvmHostNative 的 forceEntry 透传",
+    "payload":  "门面没把 javaHome 带进 A2LaunchInput：查 A2PojavBackend 的 ⑥ 段（ADR-033）",
     "outcome":  "启动失败，见 outcome 的说明；notes=[…] 里是组装的注释",
     "mem":      "没有内存预算行：PojavMemoryProjection 没被调用（门面在更早的地方就返回了）",
     "crash":    "有崩溃行：先看它前 20 行，通常是 argv/classpath 或 JRE 版本对不上",
@@ -134,7 +138,16 @@ def check_launch(text):
     results.append(("entry", entry == "jli",
                     f"entry={entry}" if entry else "没有 entry 字段"))
 
-    outcome = int(m.group(4)) if m else None
+    payload = m.group(4) if m else None
+    if payload == "1":
+        payload_note = "payload=1（javaHome 已带进 native）"
+    elif payload:
+        payload_note = "payload=%s ⇒ 空载荷，JLI 必然 -14" % payload
+    else:
+        payload_note = "没有 payload 字段（门面是旧版 ⇒ 空载荷，JLI 必然 -14）"
+    results.append(("payload", payload == "1", payload_note))
+
+    outcome = int(m.group(5)) if m else None
     if outcome is None:
         note = "没有 outcome"
     else:
@@ -158,6 +171,7 @@ TITLES = {
     "crash":    "无崩溃",
     "launch":   "走到 native（launch 行）",
     "entry":    "入口策略 = jli（★不许退化 JNI★）",
+    "payload":  "载荷带上了 javaHome（★空载荷 ⇒ JLI 必然 -14★）",
     "outcome":  "outcome = 0",
     "mem":      "内存预算投影生效（[POJAV-MEM]）",
 }
@@ -174,7 +188,8 @@ def self_test():
       5. entry=jni           —— ★最重要★：静默退化必须判红，否则这条判据等于不存在；
       6. outcome=4           —— 能识别 AlreadyCreated 并给出「请重启」而不是「崩溃」。
     """
-    def log(provider=True, armed=1, launch=True, entry="jli", outcome=0, mem=True):
+    def log(provider=True, armed=1, launch=True, entry="jli", outcome=0, mem=True,
+            payload="1"):
         lines = []
         if provider:
             lines.append("[2026-12-09 10:00:01.000] [POJAV-BACKEND] provider 已注入"
@@ -185,8 +200,10 @@ def self_test():
         if mem:
             lines.append("[POJAV-MEM] 模式=auto 请求=0MB 生效=2048MB 设备=6144MB clampedByCeiling=NO")
         if launch:
+            pay = ("" if payload is None else "payload=%s " % payload)
             lines.append("[2026-12-09 10:00:03.000] [POJAV-BACKEND] launch argc=46 env=3 "
-                         "entry=%s outcome=%d notes=[-Xmx 已补] env=[POJAV_HOME=/x]" % (entry, outcome))
+                         "entry=%s %soutcome=%d notes=[-Xmx 已补] env=[POJAV_HOME=/x]"
+                         % (entry, pay, outcome))
         return "\n".join(lines)
 
     cases = [
@@ -196,6 +213,9 @@ def self_test():
         ("launch 全绿",      log(), "launch", True),
         ("入口退化 jni",     log(entry="jni"), "launch", False),
         ("已建过 VM",        log(outcome=4), "launch", False),
+        # ★空载荷（ADR-033）：改动前门面传 NULL，41 条单测全绿也照挂 —— 这条判据就是那时的缺口
+        ("空载荷 payload=0", log(payload="0"), "launch", False),
+        ("老日志没有 payload 字段", log(payload=None), "launch", False),
     ]
 
     bad = 0

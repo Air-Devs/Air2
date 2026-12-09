@@ -93,7 +93,9 @@ static BOOL A2ArgvHasMaxHeapOption(NSArray<NSString *> *jvmArguments) {
 + (nullable A2PojavArgvPlan *)planWithRequest:(A2BackendRequest *)request
                                         error:(NSError *_Nullable *_Nullable)error {
     if (request == nil) {
-        return [self failWithCode:A2PojavArgvErrorNoJavaHome
+        // ★专用码★：以前借用 NoJavaHome，日志会把「没传 request」读成「javaHome 为空」，
+        //   于是排查方向从第一行就错了。
+        return [self failWithCode:A2PojavArgvErrorNoRequest
                           message:@"request 为空（没有可组装的启动请求）"
                             error:error];
     }
