@@ -1388,6 +1388,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 |---|---|---|---|
 | 1 | ~~**没人注入 enablement provider**~~ | ✅ **2026-12-08 已解**：`A2PojavBackendDiagnostics` 在 `A2AppDelegate` 注入，开关 `backend.pojav.enabled`（默认 NO）；诊断页有开关 + 探测行（ADR-032） | 已完成 |
 | 2 | ~~**没人实例化门面**~~ | ⚠️ **部分解**：探测行会实例化（`grep "A2PojavBackend alloc"` 现为 1 命中），但**没有任何调用点会真调 `launchWithRequest:`** —— 那属 Phase 2 协调方 | Phase 2 |
+| 2b | ~~**载荷没带 `javaHome` ⇒ JLI 必然 -14**~~ | ✅ **2026-12-08 已解**（ADR-033）。审查发现：门面传 `nativeInput:NULL`，而 `a2_vm_launch_with_jli` 只从 `input.javaHome` 定位 libjli ⇒ 一跑就 `-14`；41 条断言全绿是因为假实现把 `nativeInput` 直接丢了。修法＝门面只填 `javaHome`（`-D` 四条由 `JavaLauncher` 自己 push，不重复注入）+ 判据行加 `payload=1` + R4 判据改正向 | 已完成 |
 | 3 | **surface 未接** ⇒ 即使 JVM 起来也没有画面 | `docs/PHASE3-POJAV-WIRING.md` §8（S7，3826 行） | 设备回来后 |
 | 4 | ~~**1.13–1.16.5 的渲染器不在包里**~~ | ✅ **2026-12-08 已解**：`gen_xcodeproj.py` 补第三个通配 `Frameworks/sfpew/*.dylib` + 包内自证（缺文件 / <1 MB 直接构建失败）；「本体零引用」的旧口径已作废（实测 10+ 处引用） | 只剩真机（T6） |
 

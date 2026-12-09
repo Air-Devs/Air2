@@ -202,7 +202,8 @@ bash scripts/lint_structure.sh                # 基线没坏
 | 2. `launcher_profiles.json` 写盘**一次** | **协调方**（`PojavProfileProjection`） | 写盘是会话准备，不是每次启动都该重做 |
 | 3. `setenv` 一次 | **门面** | 必须紧挨着建 VM：JVM 继承进程环境，晚一步就设不进去 |
 | 4. `request → argv` | **门面**（`A2PojavArgvBuilder`） | 纯函数，39 条断言，不需要设备 |
-| 5. 交给 `A2JvmHost`（`entryPolicy`=JLI） | **门面** | O1：不许自己调 `pJLI_Launch` |
+| 5. 交给 `A2JvmHost`（**透传** `request.entryPolicy`，正常路径由 `A2BackendPolicy` 给成 JLI） | **门面** | O1：不许自己调 `pJLI_Launch`。★门面**不强制** JLI★：手工构造的 request 传 Auto 会静默退化成 JNI —— 那是调用方的错，不在这里补 |
+| 5b. **载荷**：`A2LaunchInput` 只填 `javaHome`（其余留空） | **门面** | JLI 靠 `input.javaHome` 定位 libjli；`-Duser.dir` 等四条已由 `JavaLauncher` 自己 push 进 `jvmArguments` ⇒ 本层不重复注入（ADR-033） |
 | 6. 事件上报 `DidLaunch` / `DidFail` | **门面** | 失败原因必须能显示给用户 |
 
 ### 6.2 五条状态与 UI 处置（一一对应，别合并）
@@ -217,13 +218,15 @@ bash scripts/lint_structure.sh                # 基线没坏
 
 ### 6.3 判据
 
-**离线（已全绿）**：`tests/Backend/pojav_backend_tests.m` 9 组 41 条断言 ——
+**离线（已全绿）**：`tests/Backend/pojav_backend_tests.m` 9 组 45 条断言 ——
 关态不碰 native（`forceEntry`/`launch` 计数都为 0）、provider=NO 同款、非法 request 不进
 native、★`entryPolicy` 必须是 `JLI(1)`★、argv 里只有一处 `-cp`、`POJAV_HOME` 在调用前
-已生效、native 非 0 ⇒ `LaunchFailed`、二次启动 ⇒ `AlreadyCreated`。
+已生效、native 非 0 ⇒ `LaunchFailed`、二次启动 ⇒ `AlreadyCreated`、
+★**载荷必须带 `javaHome`，且只带它**★（ADR-033：空载荷 ⇒ JLI 必然 -14）。
 
 **真机（待设备）**：1.13.2 与 1.16.5 各启动一次，日志里
-`[POJAV-BACKEND] launch argc=… env=… entry=jli outcome=0` 一行 + 游戏进主菜单。
+`[POJAV-BACKEND] launch argc=… env=… entry=jli payload=1 outcome=0` 一行 + 游戏进主菜单。
+★`payload=1` 是硬判据★：`payload=0` 或缺该字段 ⇒ 载荷没带上，先看 ADR-033，别去查渲染器。
 
 ---
 

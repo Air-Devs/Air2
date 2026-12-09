@@ -170,7 +170,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | 锚点 | 期望 | 说明 |
 |---|---|---|
 | `[POJAV-BACKEND] wired=YES armed=1` | 有 | 门面被真正打开 |
-| `[POJAV-BACKEND] launch argc=N env=M entry=jli outcome=0` | `outcome=0` | 0 = OK |
+| `[POJAV-BACKEND] launch argc=N env=M entry=jli payload=1 outcome=0` | `payload=1` 且 `outcome=0` | `payload=1` = javaHome 已带进 native（ADR-033）；`payload=0`/无字段 ⇒ 空载荷，JLI 必然 `-14` |
 | `[POJAV-MEM]` 判据行 | 有，且 `effectiveHeapMB` 不超设备 | 预算投影生效 |
 | `[POJAV-PROFILE] src(javaVersion)=` | 有 | 取值优先级走的是我们的投影，不是上游死代码 |
 | 无 `EXC_BAD_ACCESS` / `Fatal error` | — | — |
@@ -182,6 +182,8 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | `wired=YES armed=0` | provider 未生效 / 设置项读的是旧值 | 查设置项 key 与读取时机 |
 | `outcome=-15` | 强制 JLI 但该版本不支持（fail closed，不回退） | 看 capabilities 的 `javaMajors` 是否含 25 |
 | `outcome=-16` | entryPolicy 非法 | 桥接层枚举没有逐值对齐（有 `_Static_assert` 钉着，理论上不会） |
+| `outcome=-14` | **JLI 入口入参非法**：`input.javaHome` 为空 | 载荷没带上（ADR-033）。先看这行有没有 `payload=0`，再去查 `A2PojavBackend` ⑥ 段 —— **别去查渲染器** |
+| `payload` 缺失 / `=0` | 门面没把 javaHome 装进 `A2LaunchInput` | 同上。这条专门用来把「-14」在日志里提前一步暴露出来 |
 | `outcome=AlreadyCreated` | 本进程已建过 VM —— **不是 bug** | 必须显示"请重启"，**不能原地重试**（单测已钉） |
 | 有 `argc` 但立刻崩 | argv/classpath 组装 | 把 `notes=[…]` 原文保存，与 B1 的 45 条逐项比 |
 | 一切正常但**没画面** | **预期**，S7 未接 | 走 T5，不要当后端故障 |

@@ -1305,3 +1305,62 @@
   3. ✅ `scripts/check_pojav_log.py`（判据脚本，6 条自测，已进 lint 第 11 段）；
   4. ⬜ **真启动**：Phase 2 协调方（`A2LaunchRunner` 切到 `A2JvmHost`）——
      到那一步 `--mode launch` 才有东西可判。
+
+---
+
+## ADR-033：Pojav 的 native 载荷 —— 必须带 `javaHome`，其余故意不带
+
+- **状态**：已接受（2026-12-08，代码审查当天修）
+- **日期**：2026-12-08
+- **背景**：
+  S5b 接线（ADR-031）把门面写成 `[A2JvmHost launchWithArgv:… nativeInput:NULL]`，
+  桥接层注释给的理由是「Pojav 不需要路径注入 —— 它自己的 `-Dpojav.*` 已够」。
+  这句话本身没错，但它把**两件事**混成了一件事：
+
+  | | 是什么 | Pojav 需不需要 |
+  |---|---|---|
+  | `-Duser.dir` / `-Duser.home` / `-Djava.io.tmpdir` / `-Djava.library.path` | **路径注入** | 不需要 —— `JavaLauncher.m:2005-2019` 自己 push 进了 `margv`，也就是在 `request.jvmArguments` 里 |
+  | `input.javaHome` | **JLI 的入参** | ★必须★ —— `a2_jli_candidate_paths` 只从它拼 `<home>/lib[/jli]/libjli.dylib`，无环境变量兜底 |
+
+  所以空载荷的真实后果是：`a2_vm_launch_with_jli` 判 `javaHome.length == 0` ⇒
+  `A2JLIRCBadArgs` ⇒ `a2_launch.m` 返回 **-14**（「JLI 入口入参非法」）。
+  **Pojav 一次真启动都跑不起来，而 41 条断言全绿。**
+
+- **为什么测试没抓到**（比 bug 本身更值得记）：
+  ```objc
+  static int FakeForceEntry(int argc, const char *const argv[], const void *nativeInput, int policy) {
+      gForceCalls++; gForceLastPolicy = policy; CaptureArgv(argc, argv);
+      return gNativeRC;          // ← nativeInput 连存都没存
+  }
+  ```
+  断言覆盖了 `entryPolicy==1`、argv 逐项、env 生效，唯独没验「载荷里有没有 javaHome」。
+  判据脚本同样只判 `launch`/`entry`/`outcome`，没有能暴露空载荷的字段。
+  ⇒ **测试证明了错的东西**：它证明的是"门面调了 forceEntry 且参数对"，而不是"这次启动能成"。
+
+- **决定**：
+  1. 门面构造 `A2LaunchInput`，**只填 `javaHome`**，其余七项保持 `nil`；
+     `nativeInput` 传它的地址（栈上，只在调用期间存活，与 `A2JvmHost` 的约定一致）。
+  2. 门面**自己再判一次** `javaHome` 非空并 fail closed：argv builder 虽已拒过，
+     但那条判据将来若被放宽，漏下去的症状是 native 的 -14 —— 离现场太远。
+  3. 其余字段**故意留空**，理由写进代码注释：`-D` 那四条已在 `request.jvmArguments` 里，
+     再填一遍就是「同一语义两条来源」（R3 虽按 key 去重，"两处都能决定"本身就是 O5 要防的）。
+  4. 判据行加 `payload=1` 字段（★可 grep★），`check_pojav_log.py --mode launch`
+     新增一条 `payload` 判据；老日志（无该字段）判红并指向本条 ADR。
+  5. `check_wiring_readiness.py` 的 R4 从**负向**（"没有 NotWired 字样"）改为**正向**：
+     必须同时看到"调 `A2PojavArgvBuilder`"与"调 `A2JvmHost launchWith…`"两条证据，
+     并补三个阴性对照（只组 argv / 只建 VM / 实现体被清空）。
+
+- **理由**：
+  - 这是本轮唯一一条「代码写完了但一跑必挂」的缺陷，且**完全可离线发现、离线修复**；
+  - 修法不碰 self 链、不碰 native、不新增调用点，只是把 request 里已有的字段搬进结构体；
+  - 「测试没抓到」的根因（假实现吞掉参数）值得单独立规矩：**假实现必须记录全部入参**，
+    否则测的只是"调用发生了"，不是"调用对了"。
+
+- **落地**：
+  1. ✅ `A2PojavBackend.m` ⑥ 段（载荷构造 + fail closed + `payload=1` 判据）；
+  2. ✅ `A2JvmHostNative.m` 的 `forceEntry` 注释（区分「路径注入」与「JLI 入参」）；
+  3. ✅ `pojav_backend_tests.m`：`FakeForceEntry` 存载荷 + 4 条断言（非空 / javaHome 逐字 / 其余为空）；
+  4. ✅ `check_pojav_log.py`：`payload` 判据 + 2 条自测（`payload=0` / 无字段）；
+  5. ✅ `check_wiring_readiness.py`：R4 改正向 + 3 条阴性对照；
+  6. ✅ `A2PojavArgvBuilder` 的 `request == nil` 改用专用码 `A2PojavArgvErrorNoRequest`
+     （原借用 `NoJavaHome`，日志会把「没传 request」读成「javaHome 为空」）。
