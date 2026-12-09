@@ -934,11 +934,10 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         label.textColor = t.cOnSurfaceVariant;
     }
 
-    _platformControl.tintColor = t.cOnSurfaceVariant;
-    [_platformControl setTitleTextAttributes:@{NSForegroundColorAttributeName: t.cOnSurfaceVariant}
-                                    forState:UIControlStateNormal];
-    [_platformControl setTitleTextAttributes:@{NSForegroundColorAttributeName: t.cOnPrimary}
-                                    forState:UIControlStateSelected];
+    // ★分段控件的配色归它自己管★（A2SegmentedControl 自监听主题变化，
+    //   applyTheme 里走 secondaryContainer / onSurface 语义色）。
+    //   原来那三行是给系统 UISegmentedControl 设 tintColor + 标题属性的，
+    //   换成自研组件后 API 不存在（编译报 no visible @interface），留着也没意义。
 
     [_resetButton setTitleColor:t.cPrimary forState:UIControlStateNormal];
     _resetButton.layer.borderColor = t.cOutlineVariant.CGColor;
