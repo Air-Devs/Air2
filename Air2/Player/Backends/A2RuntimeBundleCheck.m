@@ -106,8 +106,10 @@ static NSArray<NSDictionary *> *A2BundleManifest(void) {
         BOOL isDir = NO;
         BOOL exists = [fm fileExistsAtPath:full isDirectory:&isDir];
 
-        if (exists && item.directory && !isDir) {
-            // 清单说是目录、实际是文件 ⇒ 按「缺」处理：形态不对的项与被删掉一样不可用。
+        // ★形态必须与清单一致★：清单说是目录、实际是文件（或反过来）⇒ 按「缺」处理。
+        //   形态不对的项与被删掉一样不可用，且它会让后面两条分支走错
+        //   （比如 `.framework` 被换成同名空文件，`dlopen` 时才报 not a mach-o）。
+        if (exists && item.directory != isDir) {
             exists = NO;
         }
         item.present = exists;
@@ -123,6 +125,12 @@ static NSArray<NSDictionary *> *A2BundleManifest(void) {
             // 0 字节文件按「缺」处理：`cp` 中途失败、占位文件都是这个形态，
             // 而它们在 dlopen 时的报错（"not a mach-o file"）离"文件是空的"很远。
             if (item.bytes <= 0) item.present = NO;
+        } else if (exists && isDir) {
+            // ★目录必须非空★：`cp -R` 中途失败、或某些 IPA 传输工具只建目录不搬内容时，
+            //   `fileExistsAtPath:` 依然返回 YES —— 而那种形态下 JRE 起来时会报
+            //   「找不到 libjvm」，离"目录是空"这个事实很远。
+            NSArray<NSString *> *children = [fm contentsOfDirectoryAtPath:full error:NULL];
+            if (children.count == 0) item.present = NO;
         }
         [items addObject:item];
     }
