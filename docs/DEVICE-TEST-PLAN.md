@@ -155,6 +155,11 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 > ★为什么必需只标 5 项★：渲染器只把 metallum 标必需，四套 JRE 只把 java-25 标必需。
 > 「全标必需」的自检会天天红，红了就没人看，等于没有。
 
+> ★`ok=1` 的正确读法★：**该在的都在**，不是「都能加载」。自检只查存在性 / 0 字节 /
+> 目录形态，**不查签名、不 `dlopen`**（真去加载渲染器会有副作用，与"只读"冲突）。
+> 签名坏了只会在线启动时暴露 —— 那时日志里有 `dlopen` 的原始报错，别回来怀疑自检。
+> 这也正是 T3 只值 1 分钟的原因：它排除的是「包根本不对」，不是「包一定能跑」。
+
 ### 5.1 顺带确认后端开关链路（✅ 已落地 2026-12-08，ADR-032）
 
 - ✅ **注入点**：`A2PojavBackendDiagnostics +installEnablementProvider`，
@@ -290,7 +295,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 |---|---|---|
 | `[RT-ENTRY] 按次指定 JLI，但 JLI 不可用 rc=-…` + `-15` | 该 JRE 的 `libjli.dylib` 打不开或无 `JLI_Launch` | 换 java-21 / java-17 再试一次，判断是"这个 JRE 没有 libjli"还是"我们找错路径" |
 | `-14` | `javaHome` 为空（不该出现：self 链一定给） | 看同一次日志的 `[RT-P1] R2` 行有没有 `java.home` |
-| 建 VM 卡住不返回（无 rc 行） | JLI 内部死在 `JNI_CreateJavaVM` 等价处 | ★这是有价值的负结果★：说明入口不是兼容性瓶颈，记下来 |
+| 建 VM 卡住不返回（60 秒以上仍无 `[A2-LAUNCH] ③ 建 VM 返回 rc=` 行） | JLI 内部卡住（★不是崩★，与 java-8 上 JNI 的老症状同款） | 长按退出 App，取 `lastlog.txt`。★这是有价值的负结果★：说明入口不是兼容性瓶颈，入口那条路走不通，记下来 |
 | 起来了但黑屏 | 与 T4/T5 一样，属渲染器/surface，**不是入口问题** | 切回「自动」再跑一次 T1，确认基线没坏 |
 | `[RT-ENTRY][SWITCH]` 行都没有 | 设置页没生效 | 检查是否点了但没落盘（`A2ForceJNIPath` 是否存在） |
 

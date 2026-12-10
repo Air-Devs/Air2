@@ -45,9 +45,14 @@ PROBE_PAT = re.compile(
     r"\[POJAV-BACKEND\]\s+probe\s+provider=(\w+)\s+armed=(\d+)\s*\|\s*(.*)")
 # ★payload 用可选组★：老日志（门面还没打这个字段）仍能判「有没有走到 native」，
 #   但「载荷在不在」会单独判红 —— 那正是会让 JLI 返回 -14 的那一项。
+# ★字段顺序与 A2PojavBackend 判据行严格对应★：
+#   launch argc=N env=M entry=E [payload=P] [paths=K/3] outcome=O notes=[…] env=[…]
+# 两个可选组是为了兼容老日志（payload 与 paths 都是后来补的）。★少写一个可选组，
+# 正则就会因为"payload 后面不是 outcome"整条失配 ⇒ 判据报「没有 launch 行」，
+# 而那行明明在（这是最容易踩的一种假红）。
 LAUNCH_PAT = re.compile(
     r"\[POJAV-BACKEND\]\s+launch\s+argc=(\d+)\s+env=(\d+)\s+entry=(\w+)\s+"
-    r"(?:payload=(\d+)\s+)?outcome=(-?\d+)")
+    r"(?:payload=(\d+)\s+)?(?:paths=(\d)/3\s+)?outcome=(-?\d+)")
 PROVIDER_PAT = re.compile(r"\[POJAV-BACKEND\]\s+provider\s+已注入")
 
 # outcome 取值（与 A2JvmLaunchOutcome 同义；这里只关心会给排障带来歧义的那几个）。
@@ -139,15 +144,21 @@ def check_launch(text):
                     f"entry={entry}" if entry else "没有 entry 字段"))
 
     payload = m.group(4) if m else None
+    paths = m.group(5) if m else None
+    # ★paths 只作提示、不判对错★：它说的是"调用方给的 request 里 gameDir/dataHome 齐不齐"，
+    #   不是"这次启动成不成"。缺它只会让 -Duser.dir / -Djava.io.tmpdir 不下发
+    #   （症状是存档写到别处，不是崩）。把它当判红项会在形态 B（JavaLauncher 自己 push
+    #   那几条 -D）上稳定误报。
+    paths_hint = ("｜paths=%s/3" % paths) if paths else ""
     if payload == "1":
-        payload_note = "payload=1（javaHome 已带进 native）"
+        payload_note = "payload=1（javaHome 已带进 native）" + paths_hint
     elif payload:
-        payload_note = "payload=%s ⇒ 空载荷，JLI 必然 -14" % payload
+        payload_note = "payload=%s ⇒ 空载荷，JLI 必然 -14" % payload + paths_hint
     else:
         payload_note = "没有 payload 字段（门面是旧版 ⇒ 空载荷，JLI 必然 -14）"
     results.append(("payload", payload == "1", payload_note))
 
-    outcome = int(m.group(5)) if m else None
+    outcome = int(m.group(6)) if m else None
     if outcome is None:
         note = "没有 outcome"
     else:
@@ -189,7 +200,7 @@ def self_test():
       6. outcome=4           —— 能识别 AlreadyCreated 并给出「请重启」而不是「崩溃」。
     """
     def log(provider=True, armed=1, launch=True, entry="jli", outcome=0, mem=True,
-            payload="1"):
+            payload="1", paths="3"):
         lines = []
         if provider:
             lines.append("[2026-12-09 10:00:01.000] [POJAV-BACKEND] provider 已注入"
@@ -201,9 +212,10 @@ def self_test():
             lines.append("[POJAV-MEM] 模式=auto 请求=0MB 生效=2048MB 设备=6144MB clampedByCeiling=NO")
         if launch:
             pay = ("" if payload is None else "payload=%s " % payload)
+            pth = ("" if paths is None else "paths=%s/3 " % paths)
             lines.append("[2026-12-09 10:00:03.000] [POJAV-BACKEND] launch argc=46 env=3 "
-                         "entry=%s %soutcome=%d notes=[-Xmx 已补] env=[POJAV_HOME=/x]"
-                         % (entry, pay, outcome))
+                         "entry=%s %s%soutcome=%d notes=[-Xmx 已补] env=[POJAV_HOME=/x]"
+                         % (entry, pay, pth, outcome))
         return "\n".join(lines)
 
     cases = [
@@ -216,6 +228,12 @@ def self_test():
         # ★空载荷（ADR-033）：改动前门面传 NULL，41 条单测全绿也照挂 —— 这条判据就是那时的缺口
         ("空载荷 payload=0", log(payload="0"), "launch", False),
         ("老日志没有 payload 字段", log(payload=None), "launch", False),
+        # ★新格式（2026-12-09 起门面会打 paths=n/3）★：漏了正则里的可选组就会整条失配，
+        #   判据报「没有 launch 行」—— 而那行明明在。这条用例专门钉住那个假红。
+        ("新格式含 paths=3/3",  log(paths="3"), "launch", True),
+        # ★paths 不作对错判据★：形态 B（JavaLauncher 自己 push -D）会给 1/3，不该判红。
+        ("paths=1/3 仍判绿",   log(paths="1"), "launch", True),
+        ("老日志没有 paths 字段", log(paths=None), "launch", True),
     ]
 
     bad = 0
