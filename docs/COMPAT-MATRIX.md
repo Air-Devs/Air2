@@ -108,6 +108,12 @@
      `libname` 通道不是走 GL 桥的通用 dlopen，而是走专用宿主 `a2_sfpew_host`
      （上游接入契约要求 `RTLD_LOCAL` + 不靠静态构造函数，通用通道会污染 flat namespace）。
    ⇒ **本段剩下的唯一变量是真机**：`[A2-SFPEW] …已加载 path=…/Frameworks/libSimpleFPEWrapper.dylib 符号 gl=N egl=3`。
+   ★真机测之前必须知道的一点（2026-12-09）★：1.13–1.16 的**默认**渲染器是
+   `libmobileglues.dylib`（`A2DefaultRendererForVersion`），**不是 sfpew** ——
+   sfpew 只在「用户显式选了它」时生效。不手动选就启动，走的是 mobileglues，
+   失败会被误记成「渲染器不行」，而实际答案（sfpew 能不能接）根本没被测到。
+   全局选一次即可（设置 › 运行环境 › 渲染器 → `SFPEW (fixed pipeline)`），
+   去启 1.17+ / 26.x 时会被 `A2LaunchSession` 的越界拦截自动忽略（`[A2-SFPEW] ⛔ 档位不适用`）。
 3. **zink 与 ANGLE 是 1.17+ 段的将来项**（开发者口径）。现状盘点：`libMoltenVK.dylib`
    已在包内，但 `libglxshim` / `libEGL_mesa`（zink 的 EGL 半边）不在 ⇒ zink 目前**缺一半**；
    `libtinygl4angle` 在包内，但只报 **ES 语义**（§5 清单），拿不到桌面 GL 3.2+ 的 core 语义。
