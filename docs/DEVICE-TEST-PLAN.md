@@ -231,8 +231,15 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 > （`A2DefaultRendererForVersion` 在 `A2LaunchSession` 里选它），与 pojav 后端无关。
 > 所以「1.13–1.16.5 能不能进主菜单」这道题，设备回来的第一轮就有答案。
 
-- [ ] 实例里**显式选 SFPEW**（默认推导不会自动选它：`A2DefaultRendererForVersion` 只在
-      "实例显式选了 SFPEW 且 ≤1.16" 时才给这个档位）
+- [ ] 选 **SFPEW**。两条路都可，★全局那条更省事★：
+      · **全局**：设置 › 运行环境 › 渲染器 → `SFPEW (fixed pipeline)`
+        —— 选一次，1.13 / 1.14 / 1.16 都生效；之后去启动 26.2 会被**自动忽略**
+        （`A2LaunchSession` 有越界拦截：选 SFPEW 但 MC > 1.16 ⇒ 当没选过，日志
+        `[A2-SFPEW] ⛔ 档位不适用`），不会污染现代版本的链路；
+      · 实例级：实例设置 › 启动配置 › 渲染器 → SFPEW（优先级更高，但要点进每个实例）。
+      ★默认推导**不会**自动选它★：1.13–1.16 的默认档是 `libmobileglues.dylib`
+      （`A2DefaultRendererForVersion`）。不手动选就测不到 sfpew ——
+      而 mobileglues 在这段本来就不对口，测出来的失败会被误记到「渲染器不行」上。
 - [ ] JRE 选 java-8
 - [ ] 启动
 
@@ -288,6 +295,11 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | `[RT-P1] R2 libjvm=…` | 有 | 入口换了但 libjvm 解析路径没变 |
 | `[A2-LAUNCH] 自研链启动：entry=… argv=N 条` | 有，且 N 与 T1 一致 | ★argv 必须逐条一致★（换的只是入口，不是参数） |
 | 进主菜单 | 是 | — |
+
+> ★`check_baseline_log.py` 也能用，但它不区分入口★：它判 tap / argv 条数 / 建 VM 线程 /
+> rc / 首帧 / 进世界，**不读 `[RT-P1] 入口=`**。所以 T8 的正确判法是
+> 「baseline 8/8 PASS」**加** 「单独 grep 到 `[RT-P1] 入口=JLI`」——
+> 只看前者会把"其实还在走 JNI"读成通过。
 
 **失败归因（这张表就是 T8 的全部价值）**：
 
