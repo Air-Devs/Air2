@@ -61,8 +61,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// 全部必需项都在？`checkAll` 为空的异常情况下返回 `NO`（宁可红也不假绿）。
 + (BOOL)allRequiredPresent;
 
-/// 一行判据：`[BUNDLE] ok=1 required=6/6 optional=4/11 missing=…`。
+/// 一行判据：`[BUNDLE] ok=1 required=5/5 optional=4/19 jli=[8:lib,17:lib,21:lib,25:lib] missing_required=[…]`。
 /// ★同时写日志★（`+criterion:`）—— 真机 grep 锚点。
+///
+/// `jli=` 是四个 JRE 的 `libjli.dylib` 探测结果（`none` / `lib` / `jli` / `jre-lib` / `jre-jli`）。
+/// 它不是包完整性的一部分，而是**「强制 JLI」那一步的前置**（ADR-034）：
+/// `none` 的那一档去试强制 JLI 一定是 `-15`，不必到设备上才发现。
 + (NSString *)logSummary;
 
 /// 多行文本（设置页「包内自检」那一行点开后显示 / 复制）。不写日志。

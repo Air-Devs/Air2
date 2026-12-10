@@ -89,6 +89,40 @@ static NSArray<NSDictionary *> *A2BundleManifest(void) {
 
 #pragma mark - 查询
 
+/// 四个 JRE 的 libjli 探测结果，形如 `8:none,17:lib,21:lib,25:lib`。
+///
+/// ★为什么单独成函数★：判据行与报告文本都要它，而两处各写一份扫描必然漂移
+/// （一处改了候选路径、另一处忘了 —— 那正好会让「-15 到底是不是缺库」这个判断失效）。
+/// 值取 `none` / `lib`（`lib/libjli.dylib`）/ `jli`（`lib/jli/libjli.dylib`）/
+/// `jre-lib` / `jre-jli`：**区分来源**，因为「有但是另一种布局」意味着探测路径要改。
+static NSString *A2JLIProbeSummary(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *bundle = NSBundle.mainBundle.bundlePath;
+    NSArray<NSString *> *jreDirs = @[ @"java-8-openjdk", @"java-17-openjdk",
+                                      @"java-21-openjdk", @"java-25-openjdk" ];
+    // 顺序 = 优先级：越靠前越"标准"（Java 8 的 jre/ 布局排在后面）。
+    NSArray<NSArray<NSString *> *> *candidates = @[
+        @[ @"lib/libjli.dylib",      @"lib"     ],
+        @[ @"lib/jli/libjli.dylib",  @"jli"     ],
+        @[ @"jre/lib/libjli.dylib",  @"jre-lib" ],
+        @[ @"jre/lib/jli/libjli.dylib", @"jre-jli" ],
+    ];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *jre in jreDirs) {
+        NSString *found = @"none";
+        for (NSArray<NSString *> *c in candidates) {
+            NSString *p = [bundle stringByAppendingPathComponent:
+                           [NSString stringWithFormat:@"java_runtimes/%@/%@", jre, c[0]]];
+            if ([fm fileExistsAtPath:p]) { found = c[1]; break; }
+        }
+        // `java-8-openjdk` → `8`
+        NSString *shortName = [jre stringByReplacingOccurrencesOfString:@"java-" withString:@""];
+        shortName = [shortName stringByReplacingOccurrencesOfString:@"-openjdk" withString:@""];
+        [parts addObject:[NSString stringWithFormat:@"%@:%@", shortName, found]];
+    }
+    return [parts componentsJoinedByString:@","];
+}
+
 + (NSArray<A2BundleItem *> *)checkAll {
     NSString *bundle = NSBundle.mainBundle.bundlePath;
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -166,11 +200,15 @@ static NSArray<NSDictionary *> *A2BundleManifest(void) {
     }
 
     // ★判据行只放「结论 + 缺失清单」★，不放逐项体积：一行要能 grep、要能贴进 issue。
+    // ★`jli=` 是给「强制 JLI」（ADR-034 / T8）用的★：`none` 的那一档一定 -15，
+    //   不需要启动就能知道；全 `none` 说明这一包整体走不了 JLI，别在设备上试。
     NSString *line = [NSString stringWithFormat:
-        @"[BUNDLE] ok=%d required=%lu/%lu optional=%lu/%lu missing_required=[%@] missing_optional=[%@]",
+        @"[BUNDLE] ok=%d required=%lu/%lu optional=%lu/%lu jli=[%@] "
+        @"missing_required=[%@] missing_optional=[%@]",
         (missingRequired.count == 0) ? 1 : 0,
         (unsigned long)reqOK, (unsigned long)reqTotal,
         (unsigned long)optOK, (unsigned long)optTotal,
+        A2JLIProbeSummary(),
         [missingRequired componentsJoinedByString:@","],
         [missingOptional componentsJoinedByString:@","]];
 
@@ -206,6 +244,25 @@ static NSArray<NSDictionary *> *A2BundleManifest(void) {
         [self allRequiredPresent]
             ? @"必需项齐全（缺的按需项只影响对应版本，不影响默认版本）"
             : @"★必需项有缺失 ⇒ 默认版本也起不来，先补包再谈后端★"];
+
+    // ========================================================================
+    // ★JRE 的 libjli 探测（判据行与报告两处都给，扫描只有一份）★
+    // ------------------------------------------------------------------------
+    // 为什么单独加这一段：强制 JLI（设置页「JVM 入口」，ADR-034）成败的第一分叉是
+    // **这个 JRE 到底带不带 `libjli.dylib`** —— 不带就是 `-15`（JLI 不可用，不回退），
+    // 带而路径写错也是 `-15`。两种在日志里一模一样，而排障方向完全相反：
+    //   · 不带 ⇒ 这个 JRE 就走不了 JLI，换一档再试；
+    //   · 带着却 -15 ⇒ 是我们的路径探测有 bug（`a2_jli_candidate_paths`）。
+    // 装完包点一下自检就能把这两者分开，比"启动一次看到 -15 再猜"便宜一轮。
+    //
+    // ★四候选都试★：Java 8 是 `jre/lib[/jli]`，Java 9+ 是 `lib[/jli]`，
+    // 而 Amethyst 的产物可能只保留其中一种。写死一条必然误报。
+    // ★扫描逻辑只有一份★（`A2JLIProbeSummary`）：两处各写一份必然漂移，
+    //   而那正好会让「-15 到底是不是缺库」这个判断失效。
+    [out appendFormat:@"\n【JRE × libjli】（决定「强制 JLI」能不能用）\n  %@\n",
+                      A2JLIProbeSummary()];
+    [out appendString:@"  取值：lib/libjli.dylib 或 lib/jli/libjli.dylib（Java 9+）/ "
+                      "jre/lib[/jli]（Java 8 经典布局）/ none ⇒ 该档用不了「强制 JLI」\n"];
     return out;
 }
 

@@ -144,7 +144,12 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 这两类的真机症状与「后端写错了」几乎一样，而答案只需要「列一下包里有什么」。
 
 - [ ] 设置 › 诊断 › 游戏后端 › **「包内自检」** → 点一下（只读，不启动任何东西）
-- [ ] 日志里出现 `[BUNDLE] ok=1 required=5/5 optional=…/… missing_required=[] missing_optional=[…]`
+- [ ] 日志里出现 `[BUNDLE] ok=1 required=5/5 optional=…/… jli=[…] missing_required=[] missing_optional=[…]`
+
+**`jli=[8:…,17:…,21:…,25:…]` 这一段是给 T8 用的**：它报每个 JRE 的 `libjli.dylib` 探测结果
+（`none` / `lib` / `jli` / `jre-lib` / `jre-jli`）。★`none` 的那一档去试「强制 JLI」一定是 `-15`★
+（JLI 不可用、不回退），不必到设备上启动一次才发现。
+它同时把两种 `-15` 分开了：**没有库**（换一档再试）vs **有库却报 -15**（我们的路径探测有 bug）。
 
 | 结果 | 含义 | 下一步 |
 |---|---|---|
