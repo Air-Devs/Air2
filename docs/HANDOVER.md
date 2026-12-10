@@ -1388,7 +1388,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 |---|---|---|---|
 | 1 | ~~**没人注入 enablement provider**~~ | ✅ **2026-12-08 已解**：`A2PojavBackendDiagnostics` 在 `A2AppDelegate` 注入，开关 `backend.pojav.enabled`（默认 NO）；诊断页有开关 + 探测行（ADR-032） | 已完成 |
 | 2 | ~~**没人实例化门面**~~ | ⚠️ **部分解**：探测行会实例化（`grep "A2PojavBackend alloc"` 现为 1 命中），但**没有任何调用点会真调 `launchWithRequest:`** —— 那属 Phase 2 协调方 | Phase 2 |
-| 2b | ~~**载荷没带 `javaHome` ⇒ JLI 必然 -14**~~ | ✅ **2026-12-08 已解**（ADR-033）。审查发现：门面传 `nativeInput:NULL`，而 `a2_vm_launch_with_jli` 只从 `input.javaHome` 定位 libjli ⇒ 一跑就 `-14`；41 条断言全绿是因为假实现把 `nativeInput` 直接丢了。修法＝门面只填 `javaHome`（`-D` 四条由 `JavaLauncher` 自己 push，不重复注入）+ 判据行加 `payload=1` + R4 判据改正向 | 已完成 |
+| 2b | ~~**载荷没带 `javaHome` ⇒ JLI 必然 -14**~~ | ✅ **2026-12-08 已解**（ADR-033）。审查发现：门面传 `nativeInput:NULL`，而 `a2_vm_launch_with_jli` 只从 `input.javaHome` 定位 libjli ⇒ 一跑就 `-14`；41 条断言全绿是因为假实现把 `nativeInput` 直接丢了。★2026-12-09 补记（ADR-033 补记）★：`gameDir`/`userHome`/`tmpDir` 也要填 —— 那个「不重复注入」的理由只对 `mainClass=PojavLauncher` 成立，而协调方当前唯一可行形态是 `mainClass=A2Entry`（`JavaLauncher` 一行都不执行 ⇒ 三条 `-D` 全缺）。判据行加 `payload=1 paths=n/3` + R4 判据改正向 | 已完成 |
 | 3 | **surface 未接** ⇒ 即使 JVM 起来也没有画面 | `docs/PHASE3-POJAV-WIRING.md` §8（S7，3826 行） | 设备回来后 |
 | 4 | ~~**1.13–1.16.5 的渲染器不在包里**~~ | ✅ **2026-12-08 已解**：`gen_xcodeproj.py` 补第三个通配 `Frameworks/sfpew/*.dylib` + 包内自证（缺文件 / <1 MB 直接构建失败）；「本体零引用」的旧口径已作废（实测 10+ 处引用） | 只剩真机（T6） |
 
@@ -1400,3 +1400,30 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 清单与判据见 `docs/DEVICE-TEST-PLAN.md` §11。**现在的下一道墙是 Phase 2 协调方**
 （`A2LaunchRunner` 切 `A2JvmHost`）—— 它一旦落地，T4（pojav 首启）才可执行；
 在那之前继续写只会增加未验证代码面积，不会提高"一遍过"的概率。
+
+### 13.6 ★设备到场那天，最该测的不是 T4★（2026-12-09，ADR-034）
+
+上面那张表容易让人得出一个错的结论：「所以设备回来第一件事就是做 Phase 2」。
+把两条链逐层对齐之后，这个结论是**反的**：
+
+| 层 | self 链 | Pojav 链 | 差别 |
+|---|---|---|---|
+| 启动计划（版本 JSON → mainClass/arguments） | 同一份 | 同一份 | 无 |
+| classpath（三件套 + libraries） | 同一份 | 同一份 | 无 |
+| JIT 闰门 | 有 | 有 | 无 |
+| **native 入口** | `JNI_CreateJavaVM`（现代）/ `pJLI_Launch`（java-8） | `pJLI_Launch` | ★有，且已是现成开关★ |
+| Java 侧 | `A2Entry` | `JavaLauncher`（待 S3/S7） | 有，但那才是移植工程 |
+
+前三层本来就是一回事，第四层不需要 Phase 2，「Pojav 后端」短期唯一独有的东西只有第五层。
+⇒ 设备回来的第一轮，**T8（把 26.2 的入口从 JNI 切成 JLI）比 T4 更值得做**：
+
+- 它是**单变量实验**：argv / classpath / 计划 / 闰门全不变，成败能被一个变量解释；
+- 它当场回答「Pojav 链能不能建 VM 这个 JVM」—— 如果能，Phase 2 的价值就只剩 Java 侧取舍；
+  如果不能，入口不是 Pojav 的价值所在，Phase 2 的排期要重估；
+- 它零架构改动：设置 › 诊断 › 游戏后端 ›「JVM 入口」三态行（ADR-034），失败切回「自动」即可。
+
+同一分组还有 **「包内自检」**（`A2RuntimeBundleCheck`）：重签与 IPA 传输都会静默改变包内容
+（dylib 签名不匹配只在 `dlopen` 时炸、`.framework` 目录可能被丢），症状与「后端写错了」一样，
+而答案只需要列一下包里有什么。装完包先点它，再谈别的。
+
+细节与失败归因表见 `docs/DEVICE-TEST-PLAN.md` §10（T8）与 §5（T3）。

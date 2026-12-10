@@ -1364,3 +1364,84 @@
   5. ✅ `check_wiring_readiness.py`：R4 改正向 + 3 条阴性对照；
   6. ✅ `A2PojavArgvBuilder` 的 `request == nil` 改用专用码 `A2PojavArgvErrorNoRequest`
      （原借用 `NoJavaHome`，日志会把「没传 request」读成「javaHome 为空」）。
+
+- **补记（2026-12-09，真机前一天）**：
+  上文第 3 条「其余字段**故意留空**」的口径**只在一种形态下成立**：
+  `mainClass = PojavLauncher`（走搬进来的 `JavaLauncher`，它自己 push 那四条 `-D`）。
+  而协调方当前唯一跑得起来的形态是 **`mainClass = A2Entry` + `--plan <json>`**
+  （复用包内 `air2-launch.jar`；`JavaLauncher` 那 3526 行依赖 Pojav 的
+  preference/instance 体系，S3/S7 未接）—— 那种形态下 `JavaLauncher` 一行都不执行，
+  `-Duser.dir` / `-Duser.home` / `-Djava.io.tmpdir` **一条都不会下发**。
+  ⇒ 改为填 `gameDir` / `userHome` / `tmpDir` 三项（来源与 `A2LaunchSession.m:803-805`
+  同口径），仍**不填** `frameworksPath` / `librariesPath` / `lwjglDir` / `frontJar`
+  （那四项是 R4 重算 classpath 的输入，而权威 classpath 已在 margv 的 `-cp` 里，
+  给第二份输入就等着「集合不一致 ⇒ BLOCK」）。判据行相应补 `paths=n/3`。
+
+---
+
+## ADR-034：「双后端」在设备到场那天最可测的一层是 **JVM 入口**，不是门面
+
+- **状态**：已接受（2026-12-09，真机前一天）
+- **日期**：2026-12-09
+- **背景**：
+  本轮把「双后端」按重量级路线推进到现在，就绪度 4/4：门面能实例化、能拼 argv、
+  能注入开关、能带 native 载荷。但**没有一处会真的启动**（协调方属 Phase 2）。
+  设备明天就到，于是必须回答一个很实际的问题：**第一轮插上设备，能测出什么？**
+
+  把两条链逐项对齐之后发现，它们的差别其实只有一层：
+
+  | 层 | self 链 | Pojav 链 | 现在能测吗 |
+  |---|---|---|---|
+  | 启动计划（版本 JSON → mainClass/arguments） | 同一份 | 同一份 | — |
+  | classpath（三件套 + libraries） | 同一份 | 同一份 | — |
+  | JIT 闰门（`openLegacyGateBeforeVMBuild`） | 有 | 有 | — |
+  | **native 入口** | `JNI_CreateJavaVM` 或 `pJLI_Launch` | `pJLI_Launch` | ★能★ |
+  | Java 侧（`A2Entry` vs `JavaLauncher`） | `A2Entry` | 待 S3/S7 | 不能 |
+
+  上面四层里前三层本来就是一回事，第四层**已经是现成开关**，第五层才是真正的移植工程。
+  ⇒ 「双后端」的第一层验证根本不需要协调方，只需要把入口从 JNI 切到 JLI。
+
+  `a2_launch.m` 的 `A2LaunchEntryAuto` 口径是「java-8 ⇒ JLI、现代 ⇒ JNI」，
+  偏好键 `A2ForceJNIPath`（nil / `@NO` / `@YES` 三态）早就能覆盖它。
+  **但它此前只存在于代码和文档里**：真机上要改它得靠 `defaults write` 或改代码重签 ——
+  而设备在场时，"改一次要重签一次包"是不可接受的成本。
+
+- **决定**：
+  1. 设置 › 诊断 › 游戏后端 新增 **「JVM 入口」三态行**（自动 / 强制 JLI / 强制 JNI），
+     点一次循环一档，值文本立即更新。
+  2. **不新增偏好键**：直接读写 `A2ForceJNIPath`。native 侧读的就是它，
+     再开一个就是「哪个优先都说不清」的两份真相。
+  3. **关掉（回到自动）必须 `removeObjectForKey`，不能写 `@NO`** ——
+     `@NO` 的语义是"强制 JLI"，写成两态开关必然把「自动」吞掉。
+  4. 同一分组新增 **「包内自检」行**（`A2RuntimeBundleCheck`，只读）：逐项检查
+     渲染器 / 三件套 / 四套 JRE / JIT 脚本是否真的在包里，打一行 `[BUNDLE] …`。
+     理由见下一条。
+  5. 分组 footer 明写两行的差别：**「JVM 入口」真的会改变下一次启动，
+     「Pojav 后端」不会**（协调方未接）。同一分组里一行真、一行假，只写一句必然误导。
+
+- **为什么同时要「包内自检」**：
+  构建期 `Stage Runtime Bundle` 已经断言过一遍，但那止于「`.app` 组装完成」。
+  装到设备上还隔着两道会**静默改变包内容**的关口：重签（dylib 签名不匹配 ⇒
+  `dlopen` 才失败）与 IPA 传输（个别工具会丢 `.framework` 这类**目录**）。
+  这两类的真机症状与「后端写错了」几乎一样，而答案只需要「列一下包里有什么」。
+  ⇒ 把清单做成 App 内一页，比让人 SSH 进沙盒翻目录现实得多。
+
+- **理由**：
+  - 入口替换是**单变量实验**：argv / classpath / 计划 / 闰门全不变，
+    成败能被一个变量解释 —— 这正是真机第一轮最需要的东西；
+  - 零架构改动：不碰 `A2LaunchSession` 的决策、不碰门面、不碰 native 逻辑；
+  - 失败后果可控：改回「自动」即可，不需要重装；
+  - 它把「1.13–1.16.5 起不来」与「现代版本走 JLI 会怎样」这两件事**分开**了 ——
+    前者是渲染器（sfpew 已进包，T6 直接测），后者才是入口。
+
+- **明确不是的东西**：
+  这一条**不是 Phase 2**。Phase 2 是「协调方产出 `A2BackendRequest` 并交给门面」，
+  目标是让 `JavaLauncher` 那套 Java 侧真正接管；本 ADR 只是把 native 入口
+  从「代码里能改」变成「设备上能改」。两者唯一的交集是：如果强制 JLI 在现代版本上
+  跑通了，「Pojav 链能不能建 VM」这个问题就**已经有答案**，剩下的只是 Java 侧的取舍。
+
+- **落地**：
+  1. ✅ `A2DiagnosticsSettings`：三态行 + 包内自检行 + footer 区分；
+  2. ✅ `A2RuntimeBundleCheck`：清单自检（19 项，分必需/按需）+ `[BUNDLE]` 判据行；
+  3. ✅ `DEVICE-TEST-PLAN` 新增 T8（现代版本强制 JLI）；
+  4. ⬜ 真机验证：26.2 强制 JLI ⇒ 看 `[RT-ENTRY] 按次/偏好` 行 + 是否进主菜单。

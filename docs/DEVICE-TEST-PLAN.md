@@ -6,18 +6,18 @@
 
 ---
 
-## 0. 三句话先记住
+## 0. 四句话先记住
 
-1. **现在这个包装上设备，pojav 链一行都不会跑。** 不是配置问题，是代码事实：
-   ```bash
-   grep -rn "setEnablementProvider" Air2/ --include=*.m   # 只有 A2PojavBackend.m 自己
-   grep -rn "A2PojavBackend alloc\|A2GameBackend>" Air2/ --include=*.m   # 0 命中
-   ```
-   ⇒ 门面永远返回 `Disabled`，且没有任何人实例化它。**所以 T0.2 不是"测"，是"补 20 行钩子"**。
-2. **真机第一测不是 pojav，是 self 回归（T1）。** 本分支动过 `a2_launch.m` 的入口函数、加了 jar 进包。
-   这条要是断了，后面所有"后端起不来"都是假故障，会白烧一轮。
-3. **第一次 pojav 测试必须与 B1 同参**（26.2 + metallum + java-25）。换任何一个变量，
-   差异就归因不到后端 —— 两个变量一起动，测出来的东西没有诊断价值。
+1. **pojav 门面仍然不会真启动**（协调方属 Phase 2，日志里不会有 `[POJAV-BACKEND] launch` 行 ——
+   ★这不是 bug，别白找★）。但**「双后端」的第一层现在就能测**：两条链真正的差别是
+   **JVM 入口**（`JNI_CreateJavaVM` vs `pJLI_Launch`），而入口本来就是现成开关。
+   ⇒ 设置 › 诊断 › 游戏后端 › **「JVM 入口」三态行**，切到「强制 JLI」就能测（T8）。
+2. **真机第一测不是入口，是 self 回归（T1）。** 本分支动过 `a2_launch.m` 的入口函数、加了 jar 进包、
+   改了「sfpew 进包」。这条要是断了，后面所有"起不来"都是假故障，会白烧一轮。
+3. **第一次入口实验必须与 B1 同参**（26.2 + metallum + java-25）。换任何一个变量，
+   差异就归因不到入口 —— 两个变量一起动，测出来的东西没有诊断价值。
+4. **装完包先点「包内自检」**（T3）。重签与 IPA 传输都会静默改变包内容（dylib 签名不匹配、
+   `.framework` 目录被丢），症状与"后端写错了"几乎一样，而答案只需要列一下包里有什么。
 
 ---
 
@@ -28,11 +28,12 @@
 | T0 | 打出"可测的包" | 无（离线） | 包内四套 JRE + sfpew + pojav 三件套 | 打包 | 0.5 天 |
 | T1 | **self 回归 26.2**（B1） | T0 | `check_baseline_log.py` 8/8 PASS，argv=46 | 自研链 | 10 min |
 | T2 | self 回归 1.12.2（lwjglx） | T0（需 java-8） | 进主菜单 | 低版本链 | 15 min |
-| T3 | 最小可见性钩子（代码） | 无 | `statusLine` 出 `wired=YES armed=1` | App 层 | ✅ 已完成 |
-| T4 | **pojav 首启 · P1（JVM 起来）** | T3 + ★Phase 2 协调方（未做）★ | `[POJAV-BACKEND] outcome=0` | 门面/native | Phase 2 后 30 min |
-| T5 | pojav 首启 · P2（有画面） | T4 + S7 | 进主菜单 | surface | 未定 |
+| T3 | **包内自检**（App 内点一下） | T0 | `[BUNDLE] ok=1 required=5/5` | 包内容 | 1 min |
+| **T8** | ★**现代版本强制 JLI**（双后端第一层）★ | T1 | `[RT-P1] 入口=JLI` + 进主菜单 | native 入口 | 10 min |
 | T6 | 1.13.2 / 1.14.4 / 1.16.5 | T0（含 java-8） | 进主菜单 + `[A2-SFPEW] 已加载` | 渲染器 | 1 天 |
-| T7 | 120s 心跳 + 稳定性套餐 | T4 | 无崩溃、存活 120s | 运行期 | 0.5 天 |
+| T4 | **pojav 首启 · P1（JVM 起来）** | ★Phase 2 协调方（未做）★ | `[POJAV-BACKEND] outcome=0` | 门面/native | Phase 2 后 30 min |
+| T5 | pojav 首启 · P2（有画面） | T4 + S7 | 进主菜单 | surface | 未定 |
+| T7 | 120s 心跳 + 稳定性套餐 | T8 或 T6 | 无崩溃、存活 120s | 运行期 | 0.5 天 |
 
 > ★T4 和 T5 必须分开立项★。S7（`SurfaceViewController` 3826 行）没接，JVM 起得来也**必然没画面**。
 > 合成一条的话，设备回来测一轮只会得到"黑屏"，然后误判成后端坏了。
@@ -135,9 +136,26 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ---
 
-## 5. T3：最小可见性钩子（代码）—— ✅ 已完成 2026-12-08
+## 5. T3：包内自检（1 分钟，★装完包第一件事★）
 
-没有这一步，T4/T6 全部测不到东西。**现状（已落地，ADR-032）**：
+构建期 `Stage Runtime Bundle` 已经断言过一遍，但那只到「`.app` 组装完成」。
+装到设备上还隔着两道会**静默改变包内容**的关口：**重签**（dylib 签名不匹配 ⇒
+安装成功、`dlopen` 才失败）与 **IPA 传输**（个别工具会丢 `.framework` 这种**目录**）。
+这两类的真机症状与「后端写错了」几乎一样，而答案只需要「列一下包里有什么」。
+
+- [ ] 设置 › 诊断 › 游戏后端 › **「包内自检」** → 点一下（只读，不启动任何东西）
+- [ ] 日志里出现 `[BUNDLE] ok=1 required=5/5 optional=…/… missing_required=[] missing_optional=[…]`
+
+| 结果 | 含义 | 下一步 |
+|---|---|---|
+| `ok=1` | 必需项齐全 | 继续 T1 |
+| `ok=0` + `missing_required=[…]` | ★默认版本也起不来★，先补包 | 停下来，别测后端 |
+| `ok=1` + `missing_optional=[Frameworks/libSimpleFPEWrapper.dylib]` | 老版本渲染器没进包 | 只影响 T6（1.13–1.16.5），T1/T2 照做 |
+
+> ★为什么必需只标 5 项★：渲染器只把 metallum 标必需，四套 JRE 只把 java-25 标必需。
+> 「全标必需」的自检会天天红，红了就没人看，等于没有。
+
+### 5.1 顺带确认后端开关链路（✅ 已落地 2026-12-08，ADR-032）
 
 - ✅ **注入点**：`A2PojavBackendDiagnostics +installEnablementProvider`，
   在 `A2AppDelegate didFinishLaunching` 调一次；provider 每次现取开关（不缓存）
@@ -170,7 +188,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | 锚点 | 期望 | 说明 |
 |---|---|---|
 | `[POJAV-BACKEND] wired=YES armed=1` | 有 | 门面被真正打开 |
-| `[POJAV-BACKEND] launch argc=N env=M entry=jli payload=1 outcome=0` | `payload=1` 且 `outcome=0` | `payload=1` = javaHome 已带进 native（ADR-033）；`payload=0`/无字段 ⇒ 空载荷，JLI 必然 `-14` |
+| `[POJAV-BACKEND] launch argc=N env=M entry=jli payload=1 paths=3/3 outcome=0` | `payload=1` 且 `paths=3/3` 且 `outcome=0` | `payload=1` = javaHome 已带进 native（ADR-033）；`payload=0`/无字段 ⇒ 空载荷，JLI 必然 `-14` |
 | `[POJAV-MEM]` 判据行 | 有，且 `effectiveHeapMB` 不超设备 | 预算投影生效 |
 | `[POJAV-PROFILE] src(javaVersion)=` | 有 | 取值优先级走的是我们的投影，不是上游死代码 |
 | 无 `EXC_BAD_ACCESS` / `Fatal error` | — | — |
@@ -240,7 +258,58 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ---
 
-## 10. 采证规范（否则测了等于没测）
+## 10. T8：现代版本强制 JLI（★「双后端」第一层验证★）
+
+> **为什么这一条现在就能测，而 T4 不能**：两条链真正的差别只有一层 —— **native 入口**
+> （`JNI_CreateJavaVM` vs `pJLI_Launch`）。计划 / classpath / argv / JIT 闰门全都一样。
+> 而入口本来就是现成开关（`A2ForceJNIPath`，native 的 `Auto` 分支直接读它），
+> 只是此前真机上改不动（要 `defaults write` 或改代码重签）。ADR-034 把它做成了设置页三态行。
+
+**目的**：回答一个**单变量**问题 —— 「同一个 26.2、同一套参数，只把 JVM 入口从 JNI 换成 JLI，
+还能不能起来」。这个问题与「pojav 那套 Java 侧能不能用」无关，后者才是 Phase 2。
+
+**前置**：T1 已过（基线参数就在手边）。★不要换版本、不要换渲染器、不要换 JRE★。
+
+- [ ] 设置 › 诊断 › 游戏后端 › **「JVM 入口」** → 点到「强制 JLI（pJLI_Launch）」
+      日志立即出现 `[RT-ENTRY][SWITCH] 设置页切换 JVM 入口 → 强制 JLI（A2ForceJNIPath=NO）`
+- [ ] 正常启动 26.2（与 T1 同参）
+
+**通过判据**：
+
+| 锚点 | 期望 | 说明 |
+|---|---|---|
+| `[RT-ENTRY][SWITCH] … A2ForceJNIPath=NO` | 有 | 设置真的落盘了（`NO` = 强制 JLI，不是"没设") |
+| `[RT-P1] 入口=JLI（java8=0；…）` | 有 | ★关键行★：native 认到的是 JLI，`java8=0` 说明这是"现代版本走 JLI" |
+| `[RT-P1] R2 libjvm=…` | 有 | 入口换了但 libjvm 解析路径没变 |
+| `[A2-LAUNCH] 自研链启动：entry=… argv=N 条` | 有，且 N 与 T1 一致 | ★argv 必须逐条一致★（换的只是入口，不是参数） |
+| 进主菜单 | 是 | — |
+
+**失败归因（这张表就是 T8 的全部价值）**：
+
+| 现象 | 结论 | 下一步 |
+|---|---|---|
+| `[RT-ENTRY] 按次指定 JLI，但 JLI 不可用 rc=-…` + `-15` | 该 JRE 的 `libjli.dylib` 打不开或无 `JLI_Launch` | 换 java-21 / java-17 再试一次，判断是"这个 JRE 没有 libjli"还是"我们找错路径" |
+| `-14` | `javaHome` 为空（不该出现：self 链一定给） | 看同一次日志的 `[RT-P1] R2` 行有没有 `java.home` |
+| 建 VM 卡住不返回（无 rc 行） | JLI 内部死在 `JNI_CreateJavaVM` 等价处 | ★这是有价值的负结果★：说明入口不是兼容性瓶颈，记下来 |
+| 起来了但黑屏 | 与 T4/T5 一样，属渲染器/surface，**不是入口问题** | 切回「自动」再跑一次 T1，确认基线没坏 |
+| `[RT-ENTRY][SWITCH]` 行都没有 | 设置页没生效 | 检查是否点了但没落盘（`A2ForceJNIPath` 是否存在） |
+
+**测完必须做的事**：
+
+- [ ] 切回「自动（java-8→JLI / 现代→JNI）」，再跑一次 T1
+      ★理由★：强制 JLI 是全局偏好，会影响**所有版本**。忘了切回来，下一次测 1.12.2
+      时看到的现象就不属于 1.12.2 本身了。
+
+**结论怎么记**：
+
+| 结果 | 说明什么 |
+|---|---|
+| 26.2 走 JLI 成功 | 「Pojav 链能不能建 VM」**已经有答案**：能。剩下的只是 Java 侧取舍（S3/S7） |
+| 26.2 走 JLI 失败 | 入口不是 Pojav 的价值所在；价值转移到 Java 侧（`JavaLauncher`），Phase 2 的优先级要重估 |
+
+---
+
+## 11. 采证规范（否则测了等于没测）
 
 每次测完固定留四样，命名 `T{序号}-{版本}-{后端}-{渲染器}.txt`：
 
@@ -254,7 +323,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ---
 
-## 11. 没有设备时还能推什么（按性价比排序）
+## 12. 没有设备时还能推什么（按性价比排序）
 
 | # | 动作 | 离线判据 | 动 self 链？ | 状态 |
 |---|---|---|---|---|
@@ -264,10 +333,11 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | **D4** | 诊断包 CI | `build.yml`「包内自证」逐件断言（sfpew/渲染器/三 jar/JIT Ext/四套 JRE） | 否 | ✅ 2026-12-08 |
 | **D5** | S3：两个壳转调（`PLPreferences`/`PLProfiles`） | `grep -c "writeToFile\|NSUserDefaults"` 不增加 | 轻微（偏好读法） | ⬜ 未做 |
 | **D6** | 单测扩容（argv 边界 / 内存极端值） | 断言数增加、FAIL=0 | 否 | ⬜ 未做 |
+| **D7** | **入口三态开关 + 包内自检**（ADR-034） | 设置页可切；`[BUNDLE]` 行 19 项 | 否（开关默认=自动） | ✅ 2026-12-09 |
 
-**D1–D4 已全部做完。** 剩下的 D5 有轻微 self 链风险（偏好读法），D6 收益递减 ——
-真正的下一道墙是 **Phase 2 协调方**（`A2LaunchRunner` 切 `A2JvmHost`），
-它一旦落地，T4 才可执行；在那之前继续写只会增加未验证面积。
+**D1–D4 + D7 已做完。** 剩下的 D5 有轻微 self 链风险（偏好读法），D6 收益递减。
+真正的下一道墙仍是 **Phase 2 协调方**；但 D7 让「入口能不能换」这个问题
+**不再需要等 Phase 2** —— 那是设备回来当天就能拿到答案的一条。
 
 ### 停止线（现在**不要**做）
 
@@ -279,13 +349,15 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ---
 
-## 12. 一页速查
+## 13. 一页速查
 
 ```
-有设备：T0 打包 → T1 26.2 回归(10min) → T2 1.12.2 → T3 已就绪(开开关+探测)
-        → T6 1.13/1.14/1.16（★这一段现在就能测，走 self 链的 sfpew 档位★）
+有设备：T0 打包 → T3 包内自检(1min) → T1 26.2 回归(10min) → T2 1.12.2
+        → T8 强制 JLI 起 26.2（★双后端第一层，10min，测完切回「自动」★）
+        → T6 1.13/1.14/1.16（走 self 链的 sfpew 档位，不需要 pojav）
         → T4/T5 等 Phase 2 协调方 → T7 稳定性
-没设备：D1 sfpew 进包 ✅ / D2 诊断层 ✅ / D3 判读器 ✅ / D4 包内自证 ✅ → 到墙（下一道墙=Phase 2）
-判据：check_baseline_log.py（self）/ check_pojav_log.py --mode probe|launch（pojav）/ [A2-SFPEW] 已加载（1.13-1.16）
+没设备：D1–D4 ✅ / D7 入口开关+包内自检 ✅ → 到墙（下一道墙=Phase 2）
+判据：check_baseline_log.py（self）/ [BUNDLE] ok=1（包内容）/ [RT-P1] 入口=JLI（T8）
+      / check_pojav_log.py --mode probe|launch（pojav，Phase 2 后）/ [A2-SFPEW] 已加载（1.13-1.16）
 ```
 
