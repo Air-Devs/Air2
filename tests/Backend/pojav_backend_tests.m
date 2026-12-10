@@ -85,7 +85,12 @@ static int  gNativeRC        = 0;
 /// 虽然能编译，但会永久 retain 上一次启动的对象，测试里纯属噪音。
 static BOOL gForceSawPayload = NO;
 static char gForcePayloadJavaHome[512];
-static int  gForcePayloadOtherFields = 0;   ///< javaHome 之外**非空**的字段个数（期望 0）
+static char gForcePayloadGameDir[512];
+/// 路径注入三项（gameDir / userHome / tmpDir）里非空的个数（★期望 3★，见 ADR-034）。
+static int  gForcePayloadPathFields = 0;
+/// classpath 相关四项（frameworksPath / librariesPath / lwjglDir / frontJar）里非空的个数
+/// （★期望 0★：权威 classpath 已在 margv 的 -cp 里，R4 不许再算一份）。
+static int  gForcePayloadClasspathFields = 0;
 
 static void ResetFakeCounters(void) {
     gLaunchCalls = 0;
@@ -97,7 +102,9 @@ static void ResetFakeCounters(void) {
     gNativeRC = 0;
     gForceSawPayload = NO;
     gForcePayloadJavaHome[0] = '\0';
-    gForcePayloadOtherFields = 0;
+    gForcePayloadGameDir[0] = '\0';
+    gForcePayloadPathFields = 0;
+    gForcePayloadClasspathFields = 0;
 }
 
 /// 记下 argv 的前几项，供"argv 里到底有什么"的断言使用。
@@ -128,21 +135,29 @@ static int FakeForceEntry(int argc, const char *const argv[], const void *native
     //   载荷」这个会直接导致 -14 的缺陷，41 条断言全绿也抓不到（测试证明了错的东西）。
     gForceSawPayload = (nativeInput != NULL);
     gForcePayloadJavaHome[0] = '\0';
-    gForcePayloadOtherFields = 0;
+    gForcePayloadGameDir[0] = '\0';
+    gForcePayloadPathFields = 0;
+    gForcePayloadClasspathFields = 0;
     if (nativeInput != NULL) {
         const A2LaunchInput *in = (const A2LaunchInput *)nativeInput;
         if (in->javaHome.length > 0) {
             strncpy(gForcePayloadJavaHome, in->javaHome.UTF8String ?: "",
                     sizeof(gForcePayloadJavaHome) - 1);
         }
-        // ★逐项数"非空"★：本层只该填 javaHome；其余七项非空 = 重复注入（ADR-033）
-        if (in->gameDir.length       > 0) gForcePayloadOtherFields++;
-        if (in->userHome.length      > 0) gForcePayloadOtherFields++;
-        if (in->tmpDir.length        > 0) gForcePayloadOtherFields++;
-        if (in->frameworksPath.length > 0) gForcePayloadOtherFields++;
-        if (in->librariesPath.length > 0) gForcePayloadOtherFields++;
-        if (in->lwjglDir.length      > 0) gForcePayloadOtherFields++;
-        if (in->frontJar.length      > 0) gForcePayloadOtherFields++;
+        if (in->gameDir.length > 0) {
+            strncpy(gForcePayloadGameDir, in->gameDir.UTF8String ?: "",
+                    sizeof(gForcePayloadGameDir) - 1);
+        }
+        // ★两组分开数★（ADR-034）：
+        //   · 路径三项必须**有**（缺 ⇒ -Duser.dir / -Duser.home / -Djava.io.tmpdir 全不下发）；
+        //   · classpath 四项必须**没有**（有 ⇒ R4 重算 classpath，与 margv 权威份对不上就 BLOCK）。
+        if (in->gameDir.length  > 0) gForcePayloadPathFields++;
+        if (in->userHome.length > 0) gForcePayloadPathFields++;
+        if (in->tmpDir.length   > 0) gForcePayloadPathFields++;
+        if (in->frameworksPath.length > 0) gForcePayloadClasspathFields++;
+        if (in->librariesPath.length  > 0) gForcePayloadClasspathFields++;
+        if (in->lwjglDir.length       > 0) gForcePayloadClasspathFields++;
+        if (in->frontJar.length       > 0) gForcePayloadClasspathFields++;
     }
     return gNativeRC;
 }
@@ -290,17 +305,26 @@ static void TestEnabledLaunch(void) {
     ok([joined containsString:@"net.kdt.pojavlaunch.PojavLauncher"], @"主类在 argv 里");
     ok([joined hasSuffix:@"-username|Steve|"], @"程序参数原序排在最后");
 
-    // ---- ★载荷（ADR-033）★ ----
+    // ---- ★载荷（ADR-033 + ADR-034）★ ----
     // 这一组是"补上才绿"的：`a2_vm_launch_with_jli` 只从 `input.javaHome` 定位 libjli，
-    // 传空载荷 ⇒ A2JLIRCBadArgs ⇒ -14。四条分别钉住「有没有传 / 传的是不是那一个 /
-    // 其余字段是不是故意留空 / 不填会不会被误当路径注入」。
+    // 传空载荷 ⇒ A2JLIRCBadArgs ⇒ -14。
     ok(gForceSawPayload, @"forceEntry 收到了非空载荷（空载荷 ⇒ JLI 必然 -14）");
     eqStr(@(gForcePayloadJavaHome), @"/A2T/jre-21",
           @"载荷里的 javaHome == request.javaHome（JLI 靠它定位 libjli）");
-    // 其余七项必须为空：-Duser.dir / -Duser.home / -Djava.io.tmpdir / -Djava.library.path
-    // 已经由 JavaLauncher 自己推进 request.jvmArguments，这里再填一遍就是同一语义两条来源。
-    eqInt(gForcePayloadOtherFields, 0,
-          @"载荷其余七项全空（不重复注入路径，也不带 self 链的 classpath 字段）");
+
+    // ★路径三项必须有（ADR-034）★：native R4 只从这三项产 `-Duser.dir` /
+    //   `-Duser.home` / `-Djava.io.tmpdir`。协方当前用的形态是 mainClass=A2Entry
+    //   （复用包内 air2-launch.jar），`JavaLauncher` 一行都不执行 ⇒ 不在这里填，
+    //   那三条 `-D` 一条都不会下发（症状：存档写到别处 / /tmp 不可写）。
+    eqInt(gForcePayloadPathFields, 3,
+          @"载荷填满 gameDir/userHome/tmpDir（三项缺一 ⇒ 对应 -D 不下发）");
+    eqStr(@(gForcePayloadGameDir), @"/A2T/pojav/instances/default",
+          @"载荷里的 gameDir == request.gameDir（-Duser.dir 的唯一来源）");
+
+    // ★classpath 四项必须全空★：权威 classpath 已在 margv 的 `-cp` 里，
+    //   native R4 若拿到另一份输入就会重算并逐项比对，集合不一致 ⇒ BLOCK 启动。
+    eqInt(gForcePayloadClasspathFields, 0,
+          @"载荷不带 frameworksPath/librariesPath/lwjglDir/frontJar（不许 R4 重算 classpath）");
 
     // 环境：门面必须在调用 native **之前**写进进程环境
     const char *home = getenv("POJAV_HOME");

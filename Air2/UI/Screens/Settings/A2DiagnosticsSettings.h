@@ -39,10 +39,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// 关闭时仍走原来的启动链，开箱行为不变。
 + (A2SettingsSection *)buildLaunchChainSectionWithHost:(UIViewController *)host;
 
-/// 游戏后端：Pojav 门面的排障开关 + 只读状态探测。★默认关★（ADR-031）。
+/// 游戏后端：JVM 入口三态 + 包内自检 + Pojav 门面排障开关。
 ///
-/// 开关只决定「门面是否允许真启动」；探测行只实例化门面并打印 `statusLine`，
-/// 不启动 JVM（理由见 `A2PojavBackendDiagnostics.h`）。
+/// 三行各自的"是否真的改变启动行为"：
+///   · **JVM 入口** —— ★会★。写偏好键 `A2ForceJNIPath`（nil=自动 / NO=强制 JLI /
+///     YES=强制 JNI），native 的 Auto 分支直接读它 ⇒ 下一次启动就换入口。
+///     这是「双后端」最可测的一层：argv / 计划 / JIT 闰门全不变，只换 JVM 入口。
+///   · **包内自检** —— 不会。只读文件系统，打一行 `[BUNDLE] …` 判据。
+///   · **Pojav 后端（实验）** —— 目前也不会（★默认关★，ADR-031）：协调方尚未接线，
+///     没有调用点会真调 `launchWithRequest:`。探测行只实例化门面并打印 `statusLine`。
 + (A2SettingsSection *)buildBackendSectionWithHost:(UIViewController *)host;
 
 @end

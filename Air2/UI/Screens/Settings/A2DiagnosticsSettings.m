@@ -32,8 +32,29 @@
 #import "A2ThemeManager.h"
 #import "A2Log.h"
 #import "A2PojavBackendDiagnostics.h"   // 开关与探测的唯一读写点（UI 只调用，不拼 key）
+#import "A2RuntimeBundleCheck.h"       // 包内清单（只读）
 
 @implementation A2DiagnosticsSettings
+
+#pragma mark - JVM 入口三态
+
+// ★`A2ForceJNIPath` 是「键存在与否 + 值」两维语义，两态开关表达不了★：
+//   nil = 自动（java-8 ⇒ JLI / 现代 ⇒ JNI）；@NO = 强制 JLI；@YES = 强制 JNI。
+//   ★这里不新增偏好键★：native 侧 a2_launch.m 读的就是这个键，再开一个就是两份真相
+//   （而且是"哪个优先"都说不清的那种两份真相）。
++ (NSInteger)entryModeIndex {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    if ([d objectForKey:@"A2ForceJNIPath"] == nil) return 0;              // 自动
+    return [d boolForKey:@"A2ForceJNIPath"] ? 2 : 1;                      // 2=JNI 1=JLI
+}
+
++ (NSString *)entryModeText {
+    switch ([self entryModeIndex]) {
+        case 1:  return @"强制 JLI（pJLI_Launch）";
+        case 2:  return @"强制 JNI（JNI_CreateJavaVM）";
+        default: return @"自动（java-8→JLI / 现代→JNI）";
+    }
+}
 
 + (A2SettingsSection *)buildWithHost:(UIViewController *)host {
     A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"运行日志"];
@@ -163,6 +184,67 @@
 + (A2SettingsSection *)buildBackendSectionWithHost:(UIViewController *)host {
     A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"游戏后端"];
 
+    // ========================================================================
+    // ① JVM 入口（★这一行真的会改变启动行为★，与下面的门面开关不同）
+    // ------------------------------------------------------------------------
+    // native 的 `Auto` 口径是「java-8 ⇒ JLI、现代 ⇒ JNI」（见 a2_launch.m 的入口选择段）。
+    // `A2ForceJNIPath` 这个偏好键早就在，但此前只能靠 `defaults write` 或改代码才能动 ——
+    // 设备在场时那是不可接受的成本（改一次要重签一次包）。
+    //
+    // ★为什么这一行比「Pojav 后端」更值得先测★：两条链真正的差别是 **JVM 入口**，
+    //   而不是「另一个启动器」。把 26.2 从 JNI 切到 JLI 只是一次入口替换，
+    //   argv / classpath / 计划 / JIT 闰门全部不变 ⇒ 成败能被单一变量解释。
+    //   而 pojav 门面那条路还依赖协调方（Phase 2）来产出 request，短期跑不起来。
+    //
+    // ★三态而不是开关★：`A2ForceJNIPath` 是「有没有这个键 + 值」两维语义
+    //   （nil = 自动 / NO = 强制 JLI / YES = 强制 JNI），做成两态开关必然把
+    //   「自动」吞掉。★关掉时必须 removeObjectForKey，不能写 NO★ —— 写 NO 是"强制 JLI"。
+    // ========================================================================
+    A2SettingsRow *entryRow = [[A2SettingsRow alloc] init];
+    entryRow.symbolName = @"arrow.triangle.branch";
+    entryRow.title = @"JVM 入口";
+    entryRow.subtitle = @"自动 = java-8 走 JLI、现代走 JNI；强制项对所有版本生效（★真的会改变下一次启动★）";
+    entryRow.accessory = A2SettingsRowAccessoryDisclosure;
+    entryRow.valueText = [self entryModeText];
+    // ★weak 自引用★：`onTap` 被 row 持有，block 再强引用 row 就是环。
+    //   少了这一步，切完三态后行上的值文本还是旧的那一行 —— 而"当前到底是哪一态"
+    //   恰恰是这个开关唯一需要看清的东西（toast 会消失，行不会）。
+    __weak A2SettingsRow *weakEntryRow = entryRow;
+    entryRow.onTap = ^{
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        NSInteger next = ([self entryModeIndex] + 1) % 3;
+        switch (next) {
+            case 0: [d removeObjectForKey:@"A2ForceJNIPath"]; break;   // 自动
+            case 1: [d setBool:NO  forKey:@"A2ForceJNIPath"]; break;   // 强制 JLI
+            default: [d setBool:YES forKey:@"A2ForceJNIPath"]; break;  // 强制 JNI
+        }
+        [d synchronize];
+        [A2Log criterion:@"[RT-ENTRY][SWITCH] 设置页切换 JVM 入口 → %@（A2ForceJNIPath=%@）",
+         [self entryModeText], ([d objectForKey:@"A2ForceJNIPath"] == nil ? @"未设(自动)" : ([d boolForKey:@"A2ForceJNIPath"] ? @"YES" : @"NO"))];
+        weakEntryRow.valueText = [self entryModeText];
+        [A2Toast show:[NSString stringWithFormat:@"JVM 入口：%@（下次启动生效）", [self entryModeText]]
+               inView:host.view];
+    };
+    [section addRow:entryRow];
+
+    // ② 包内自检（★只读★：装完包第一件事就是确认该在的都在）
+    A2SettingsRow *bundleRow = [[A2SettingsRow alloc] init];
+    bundleRow.symbolName = @"shippingbox";
+    bundleRow.title = @"包内自检";
+    bundleRow.subtitle = @"逐项检查渲染器 / 三件套 / 四套 JRE / JIT 脚本是否真的在包里（只读）";
+    bundleRow.accessory = A2SettingsRowAccessoryDisclosure;
+    bundleRow.onTap = ^{
+        NSString *line = [A2RuntimeBundleCheck logSummary];
+        [A2Log log:@"[BUNDLE] 明细：\n%@", [A2RuntimeBundleCheck reportText]];
+        // Toast 只放结论：逐项明细在日志里，塞进 Toast 会被截断成一句没用的话。
+        [A2Toast show:([A2RuntimeBundleCheck allRequiredPresent]
+                       ? @"必需项齐全（明细已写入日志）"
+                       : @"★必需项有缺失★（明细已写入日志）")
+               inView:host.view];
+        (void)line;
+    };
+    [section addRow:bundleRow];
+
     // 开关：只调诊断层的 setEnabled（key 的唯一读写点在那儿，这里不拼字符串）
     A2SettingsRow *toggle = [[A2SettingsRow alloc] init];
     toggle.symbolName = @"cpu";
@@ -198,8 +280,11 @@
 
     // ★必须写清"打开也不会有启动发生"★：协调方（Phase 2）还没接，
     //   否则测试者会以为开了开关就该走 Pojav，然后把"没变化"读成"开关坏了"。
-    section.footerText = @"目前只有开关与探测：还没有调用点会真的走这条路（协调方属 Phase 2），"
-                         "所以打开它不会改变任何启动行为。日志里出现 armed=1 只说明开关链路是通的。";
+    // ★同时要说清「JVM 入口」那一行是真的会变★ —— 两句话放在一起才不会被混淆：
+    //   同一个分组里，一行真的改行为、另一行不改，只写其中一句都会误导。
+    section.footerText = @"「JVM 入口」会真的改变下一次启动（自动 / 强制 JLI / 强制 JNI，对所有版本生效）；"
+                         "「Pojav 后端」目前只有开关与探测，还没有调用点会真的走它（协调方属 Phase 2），"
+                         "所以打开它不会改变任何启动行为 —— 日志里出现 armed=1 只说明开关链路是通的。";
     return section;
 }
 

@@ -174,19 +174,42 @@ static void A2FreeArgv(char **argv) {
         return NO;
     }
 
-    // ---- ⑥ 载荷：★只填 javaHome，且必须填★ ----
-    // native 的 JLI 分支要 `input.javaHome` 才能定位 `<home>/lib[/jli]/libjli.dylib`
-    // （`a2_jli_candidate_paths` 只认这一个来源，没有环境变量兜底）⇒ 传空载荷必然
-    // `A2JLIRCBadArgs` ⇒ `a2_launch` 返回 -14「JLI 入口入参非法」。
-    // ★这不是"路径注入"，是"JLI 的入参"★——早期注释把两者混成一件事，于是空载荷
-    // 看起来合理，实际一启动就失败（见 ADR-033）。
+    // ---- ⑥ 载荷 ----
+    // ★两条独立的硬依赖，早期注释把它们混成了一条★（见 ADR-033 / ADR-034）：
     //
-    // 其余字段**保持空**，理由是可验证的：`-Duser.dir` / `-Duser.home` /
-    // `-Djava.io.tmpdir` / `-Djava.library.path` 已由 `JavaLauncher.m` 自己 push 进
-    // margv（`JavaLauncher.m:2005-2019`），也就是已经在 `request.jvmArguments` 里。
-    // 这里再填一遍 ⇒ 同一语义两条来源（R3 虽按 key 去重，但"两处都能决定"本身就是 O5 要防的）。
+    //  ① `input.javaHome` —— JLI 的**入参**。`a2_jli_candidate_paths` 只从它拼
+    //     `<home>/lib[/jli]/libjli.dylib`，没有环境变量兜底 ⇒ 空它必然
+    //     `A2JLIRCBadArgs` ⇒ `a2_launch` 返回 -14「JLI 入口入参非法」。
+    //
+    //  ② `input.gameDir` / `input.userHome` / `input.tmpDir` —— native R4 的
+    //     **`-D` 注入来源**（`a2_resourcepaths.m:115-120`）。这三项为 nil 时对应
+    //     的 `-Duser.dir` / `-Duser.home` / `-Djava.io.tmpdir` 一条都不会下发。
+    //     缺 `-Duser.dir` ⇒ `new File(".")` 指向 App 的 cwd；缺 `-Djava.io.tmpdir`
+    //     ⇒ `/tmp` 在沙盒里不可写（热力引擎/日志/解压临时文件全走它）。
+    //
+    // ★为什么现在要填②（ADR-033 时故意留空）★：
+    //   ADR-033 留空的理由是「`-D` 已由 `JavaLauncher.m:2005-2019` 自己 push 进 margv，
+    //   再填一遍就是同一语义两条来源」。该理由只在 **mainClass = PojavLauncher
+    //   （走搬进来的 Java 侧）** 时成立。而协调方当前唯一可行的形态是
+    //   **mainClass = A2Entry + `--plan <json>`**（复用包内 air2-launch.jar，
+    //   `JavaLauncher` 那 3526 行依赖 Pojav 的 preference/instance 体系，尚未接入）
+    //   ⇒ 那种形态下 `JavaLauncher` 一行都不执行，②的三条 `-D` 全缺。
+    //   填 ② 对两种形态都安全：形态 A 补上缺失，形态 B 由 R3 按 key 去重（先来的 margv 值胜）。
+    //
+    // ★为什么仍然不填 `librariesPath` / `lwjglDir` / `frontJar`★：
+    //   那三项是 R4 **重算 classpath** 的输入，而权威 classpath 已在 margv 的 `-cp` 里
+    //   （`a2_launch.m` 的 R4 段会逐项对齐，集合不一致 ⇒ BLOCK 启动）。
+    //   让 R4 用另一份输入重算一份，等于把「唯一拼装点」变成两个 —— 正是它要防的。
     A2LaunchInput input = { nil, nil, nil, nil, nil, nil, nil, nil };
     input.javaHome = request.javaHome;
+    // 与 `A2LaunchSession.m:803-805` 同口径（Documents / NSTemporaryDirectory）——
+    // 这两处取的都是系统 API 的唯一答案，不存在"两个真相"，但口径必须一致，
+    // 否则同一个版本换后端跑，`user.dir` 会指向两个不同目录。
+    input.gameDir  = (request.gameDir.length > 0) ? request.gameDir : nil;
+    input.userHome = request.dataHome.length > 0
+        ? request.dataHome
+        : [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    input.tmpDir   = NSTemporaryDirectory();
 
     // 门面自己再判一次：argv builder 已经拒过空 javaHome，但那条判据若被将来改动放宽，
     // 这里漏下去的症状是 native 侧 -14「JLI 入口入参非法」——离现场太远。fail closed。
@@ -210,11 +233,20 @@ static void A2FreeArgv(char **argv) {
     // 判据行：真机上"起不来"的第一份证据就是这一行（含 env 改动与 argv 摘要）。
     // ★走 A2Log 而不是 NSLog★：与诊断层同一通道；单文件模式下两者都进 lastlog.txt，
     //   但只有 A2Log 这一条在"stderr 尚未归档"时也不会丢（判据行丢了 = 白测一轮）。
-    [A2Log criterion:@"[POJAV-BACKEND] launch argc=%lu env=%lu entry=%@ payload=%d outcome=%ld "
+    // 判据行：真机上"起不来"的第一份证据就是这一行（含 env 改动与 argv 摘要）。
+    // ★走 A2Log 而不是 NSLog★：与诊断层同一通道；单文件模式下两者都进 lastlog.txt，
+    //   但只有 A2Log 这一条在"stderr 尚未归档"时也不会丢（判据行丢了 = 白测一轮）。
+    // ★`paths=n/3`★：gameDir / userHome / tmpDir 三项里填了几项（见 ⑥）。三项全填是
+    //   形态 A 的要求；只有 1 项（javaHome）而 `paths=0/3` 说明调用方给的 request 缺
+    //   gameDir/dataHome —— 那不是崩溃，症状是「存档写到别处 / 临时目录不可写」，离现场很远。
+    const int pathCount = (input.gameDir.length > 0 ? 1 : 0)
+                        + (input.userHome.length > 0 ? 1 : 0)
+                        + (input.tmpDir.length > 0 ? 1 : 0);
+    [A2Log criterion:@"[POJAV-BACKEND] launch argc=%lu env=%lu entry=%@ payload=%d paths=%d/3 outcome=%ld "
      @"notes=[%@] env=[%@]",
      (unsigned long)plan.arguments.count, (unsigned long)envCount,
      A2JvmEntryPolicyName(request.entryPolicy), 1 /* payload: 一定带 javaHome，见 ⑥ */,
-     (long)outcome,
+     pathCount, (long)outcome,
      [plan.notes componentsJoinedByString:@"; "],
      [changes componentsJoinedByString:@"; "]];
 
