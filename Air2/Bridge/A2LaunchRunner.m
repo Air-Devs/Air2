@@ -452,6 +452,9 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
         //   1.12 及更早用的是 libs/lwjgl-2 里的 Pojav fat jar，它自带完整 GLFW，
         //   再叠自研的最小集会把 GLFW 顶掉（真机现象：NoSuchMethodError glfwSetWindowPos）。
         //   判据用目录名：lwjgl-2 ⇔ MC ≤1.12（A2LaunchPickLWJGLDir 的口径）。
+        // ★↑这段是 2026-11-01 之前的历史口径，已被下面两段推翻，别照它理解现状↑★
+        //   `A2LaunchPickLWJGLDir` 的 `wantsLWJGL2 = NO` 之后，`lwjglDir` 再不会是 `lwjgl-2`
+        //   ⇒ 1.12.2 现在也走 lwjgl-333 + lwjglx，自研 GLFW 覆盖对它是**生效**的。
         // ★2026-11-01★ 自研 GLFW 已补齐 1.12 链路实际调用的 8 个方法（含 glfwSetWindowPos），
         //   verify 判据「链路引用 50 个成员 / 缺 0」全绿 ⇒ 恢复对所有版本加载。
         const BOOL ownGlfwApplies = YES;

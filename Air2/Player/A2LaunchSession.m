@@ -294,8 +294,14 @@ static NSInteger A2LwjglVersionNumber(NSString *dirName) {
     return (digits.length <= 2) ? v * 100 : v;   // "2"/"29" → 200/2900 量级修正
 }
 
-/// ★按 MC 版本挑 LWJGL★ 1.12.2 及更早用 LWJGL 2.x，1.13+ 用 3.x 里最高的那套。
-/// 只有一套时直接用它（现状），将来多套并pack 时不会错配。
+/// ★按 MC 版本挑 LWJGL 目录★ ★所有版本都取 3.x★（`wantsLWJGL2 = NO` 是硬编码常量，
+/// 2026-12-06 回滚结论：lwjgl-2 的 `GL11.glLoadIdentity` 会进 ANGLE `GLES1State::loadMatrix`
+/// 直接 SIGBUS），再按 `wantedVer` 精确到档：
+///   ≤1.12.2 → 333（+ `lwjgl-lwjglx.jar` 兼容层）、1.13–1.20 → 331、
+///   1.21+/26.2–26.3 → 341、26.4+ → 343。
+/// 命中不到 ⇒ 退到「最近的更高档」；仍没有 ⇒ 用现有最大档（两者都打 ⚠ 判据行）。
+/// ★历史★ 2026-12-05 之前确实按「≤1.12 → LWJGL 2.x」分流，该口径已废弃；
+///   函数头第一句曾被写成那条旧口径，与函数体自相矛盾（2026-12-11 改正）。
 static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSInteger mcMinor) {
     NSArray<NSString *> *entries = [NSFileManager.defaultManager contentsOfDirectoryAtPath:libsRoot error:nil];
     NSMutableArray<NSString *> *dirs = [NSMutableArray array];
