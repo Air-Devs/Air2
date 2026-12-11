@@ -30,7 +30,7 @@
 |---|---|---|---|---|---|
 | T0 | 打出"可测的包" | 无（离线） | 包内四套 JRE + sfpew + pojav 三件套 | 打包 | 0.5 天 |
 | T1 | **self 回归 26.2**（B1） | T0 | `check_baseline_log.py` 8/8 PASS，argv=46 | 自研链 | 10 min |
-| T2 | self 回归 1.12.2（lwjglx） | T0（需 java-8） | 进主菜单 | 低版本链 | 15 min |
+| T2 | self 回归 1.12.2（LWJGL 3.3.3 + lwjglx） | T0（需 java-8） | 进主菜单 | 低版本链 | 15 min |
 | T3 | **包内自检**（App 内点一下） | T0 | `[BUNDLE] ok=1 required=5/5` | 包内容 | 1 min |
 | **T8** | ★**现代版本强制 JLI**（双后端第一层）★ | T1 | `[RT-P1] 入口=JLI` + 进主菜单 | native 入口 | 10 min |
 | T6 | 1.13.2 / 1.14.4 / 1.16.5 | T0（含 java-8） | 进主菜单 + `[A2-SFPEW] 已加载` | 渲染器 | 1 天 |
@@ -127,10 +127,19 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 ---
 
-## 4. T2：self 回归 1.12.2（lwjglx）
+## 4. T2：self 回归 1.12.2（LWJGL 3.3.3 + lwjglx）
 
-**为什么**：Gate 4 第 3 条明确要求「1.12.2 的 self 回归不受影响」。它是唯一走 lwjglx 的档位，
-与 26.2 的 JNI 路径不是同一条 —— 只测 26.2 覆盖不到。
+**为什么**：Gate 4 第 3 条明确要求「1.12.2 的 self 回归不受影响」。它走的是
+**LWJGL 3.3.3 + lwjglx 兼容层**（`A2LaunchSession.m` 的 `wantedVer = 333` 分支；1.7.10/1.8.9 同档），
+与 26.2 的 LWJGL 3.4.1 不是同一档 —— 只测 26.2 覆盖不到。
+
+> ★口径纠正★：这**不是** LWJGL 2。`A2LaunchPickLWJGLDir` 里 `wantsLWJGL2 = NO` 是硬编码常量
+> （2026-12-06 回滚结论：lwjgl-2 fat jar 的 `GL11.glLoadIdentity` 会进 ANGLE
+> `GLES1State::loadMatrix` 直接 SIGBUS，lwjgl-2 不再用于游戏）。
+> 「lwjglx」指的是**跑在 LWJGL3 之上的 LWJGL2 API 实现**（`lwjgl-lwjglx.jar`，
+> 含 `org.lwjgl.opengl.Display` / `input.*` / `util.glu.*`）—— 1.12.2 的游戏代码调 LWJGL2 API，
+> 靠它转到 3.3.3 的 native。所以「走 lwjglx」与「走 3.3.3」是同一件事的两面。
+
 
 - [ ] 1.12.2 + gl4es 家族（或默认档）+ **java-8** → 进主菜单
 - [ ] 日志有 `[A2-GL2]` 段（1.12 及以下默认启用自研 GL2 抢占）
