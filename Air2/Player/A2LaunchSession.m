@@ -1176,6 +1176,20 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
 
     NSMutableArray<NSString *> *jvmOptions = [[plan jvmOptionsWithMemoryMB:xmxMB
                                                            javaMajorVersion:jreMajor] mutableCopy];
+
+    // ★2026-12-11 lastlog-175/180/183/184★ 1.12 及以下 + Java 8 的 CodeCache 预算：
+    //   真机日志里 malloc 失败块的大小恰好等于 ReservedCodeCacheSize（32m→32MB+48、
+    //   64m→64MB+48、128m→128MB+48）⇒ JVM 在 iOS 上要一次性拿到这块连续原生内存；
+    //   1.12.2 的 LWJGL3/KW 类加载期 64MB 拿不到，直接 Chunk::new OOM。
+    //   ⇒ 只对 1.12 及以下钳到 16m/2m；1.13–1.16.5 的 Java 8（Forge/OSMesa 等）
+    //     仍保留计划里的 64m，避免 CodeCache 满导致 SIGILL。
+    //   位置在计划选项之后、实例自定义 JVM 参数之前 ⇒ 用户仍可用实例参数覆盖。
+    if (jreMajor == 8 && a2McMajor == 1 && a2McMinor <= 12) {
+        [jvmOptions addObject:@"-XX:ReservedCodeCacheSize=16m"];
+        [jvmOptions addObject:@"-XX:InitialCodeCacheSize=2m"];
+        [A2Log criterion:@"[A2-JIT] 1.%ld 及以下 + Java 8：CodeCache 16m/2m（64MB Chunk::new OOM 修复）",
+         (long)a2McMinor];
+    }
     // ★[A2-CACIO] 1.0–1.6.4 的 AWT/Applet 启动链★
     //   1.5.2 的 Minecraft.main 会 new java.awt.Frame + MinecraftApplet；iOS 的
     //   默认 headless AWT 必抛 HeadlessException。参考老 Air / PocketJ：

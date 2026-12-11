@@ -465,7 +465,9 @@ static NSString *A2PlanMavenRelativePath(NSString *mavenName) {
         // ★默认值按 JRE 分档★（真机 2026-10-25）：java-8 在 iOS 上要一次拿
         //   64MB 连续内存做代码缓存（MirrorMappedCodeCache 还要再镜像一份），
         //   真机直接 "malloc failed to allocate 67108912 bytes for Chunk::new" ⇒ OOM。
-        //   java-8 降到 16MB；17/21/25 保持 64MB（它们是分块分配，不会一次要 64MB）。
+        //   ⇒ 1.12 及以下由 A2LaunchSession 追加 16m/2m 覆盖（只钳老版本，
+        //     1.13–1.16.5 的 Java 8 仍用 64m，避免 CodeCache 满）；
+        //     17/21/25 保持 64m（它们是分块分配，不会一次要 64MB）。
         // ★2026-11-08 降信号★ Mirror 是按 16KB 页向调试器要祝福（每页 2 条命令）：
         //   64MB ≈ 4096 页 ≈ 8000 条请求 → StikDebug 被灌满。
         //   JIT 区大小跟随代码缓存 ⇒ java17+ 先用 16m（≈1024 页），够跑起来看画面，
@@ -479,7 +481,7 @@ static NSString *A2PlanMavenRelativePath(NSString *mavenName) {
         // ★老 Air 同款★ Initial=16m、扩容步长 4m（默认 64K 太小，小步扩容会撞"没有连续空间"）
         [options addObject:@"-XX:InitialCodeCacheSize=16m"];
         [options addObject:@"-XX:CodeCacheExpansionSize=4m"];
-        [A2Log criterion:@"[A2-JIT] java-8 代码缓存：Reserved=64m Initial=16m Expansion=4m（老 Air 同款）"];
+        [A2Log criterion:@"[A2-JIT] java-8 代码缓存：Reserved=%ldm Initial=16m Expansion=4m（老 Air 同款）", (long)a2ccMB];
     } else {
         [options addObject:[NSString stringWithFormat:@"-XX:InitialCodeCacheSize=%ldm", (long)MIN(a2ccMB, (NSInteger)2)]];
         [options addObject:@"-XX:CodeCacheExpansionSize=1m"];
