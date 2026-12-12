@@ -4,10 +4,12 @@
 > 现场只翻这份；卡住了、要判读失败原因，再回去查 PLAN 的对应小节。
 > **觉得这份太细**：先看 `docs/DEVICE-TEST-SIMPLE.md`（白话版，7 步、每步四句话）。
 >
-> **待测包**（★2026-12-12 更新★）：commit `8d70ec4` / CI run `48955709438`，或 commit `f8d128f` /
-> run `48955298877`——两者代码相同，都含 ADR-035 的 classpath 顺序修复。
-> **不要再用 `0484582c`**：它会崩在 `GLFW.getLibrary()`（两个 GLFW jar 顺序反了），
-> 26.2 无论如何都进不了主菜单。
+> **待测包**（★2026-12-12 21:10 更新★）：commit `e4d9a67` / CI run `48977821729`。
+> 它同时含两处修复：ADR-035 的 classpath 顺序（26.2 不再崩在 `GLFW.getLibrary()`）、
+> java-8 的 code cache 32m（1.12.2 不再 `Chunk::new` OOM）。
+> **bundle id 末尾是 `.1`** ⇒ 桌面图标是 **Air2.1**，与原包并存、不覆盖；
+> 代价是全新容器（实例与设置不继承，需重新导入/开关）。
+> **不要再用 `0484582c` / `8d70ec4`**：前者缺顺序修复，后者缺 32m 修复。
 >
 > **总耗时**：设备上已有 26.2 与 1.12.2 实例时约 **2.5–3 小时**；
 > 干净设备要加「下游戏 + 建实例」的 40–90 分钟，先做 §1.4。
@@ -49,7 +51,7 @@
 ### 1.2 判据脚本先离线验证一遍（★别到了现场才发现脚本跑不起来★）
 
 ```bash
-cd <你的仓库目录> && git log -1 --format=%h    # 必须是 8d70ec4 或 f8d128f
+cd <你的仓库目录> && git log -1 --format=%h    # 必须是 e4d9a67（或它之后、只改文档的提交）
 python3 scripts/check_baseline_log.py --self-test   # 期望全 [PASS]，最后一行 rc=0
 python3 scripts/check_pojav_log.py    --self-test   # 同上
 ```

@@ -20,14 +20,18 @@
 
 ## S1 装对包（3 min）
 
-装 **8d70ec4** 或 **f8d128f** 那次的构建产物。不要用 `0484582`。
+装 **e4d9a67** 那次（今晚最后一次构建）的产物。桌面图标叫 **Air2.1**，**不会覆盖**原来的 Air2。
 
 怎么认：S2 能点出 `[BUNDLE]` 那一行，就是对的包。
 
 > **人话**：旧包有个已知 bug——两个都叫 GLFW 的组件顺序放反了，26.2 一定会崩。
 > 崩的位置和"点火方式"无关，所以旧包测不出任何有用结论。
+>
+> 包里加了 `.1`，等于装了个**全新的 App**：原来那个 Air2 里的实例、设置都不会
+> 带过来，要重新导入、重新开关。
 
-- [ ] 装的是 8d70ec4 / f8d128f 的包
+- [ ] 装的是 e4d9a67 的包，图标是 Air2.1
+- [ ] 26.2 与 1.12.2 实例已在新 App 里重新导入
 
 ## S2 点一下「包内自检」（1 min）
 
@@ -145,9 +149,9 @@
 
 | 日志里的原话 | 什么意思 | 怎么办 |
 |---|---|---|
-| `Loading library GLFW` + `NoSuchMethodError: GLFW.getLibrary()` | 两个 GLFW 组件顺序反了 | 装新包（8d70ec4），看 `[A2-FRONT]` |
+| `Loading library GLFW` + `NoSuchMethodError: GLFW.getLibrary()` | 两个 GLFW 组件顺序反了 | 装新包（e4d9a67），看 `[A2-FRONT]` |
 | `UnsatisfiedLinkError: ThreadLocalUtil.nsetupEnvData` | 1.20.x 实例混进了高版本 LWJGL | 清掉该实例 `libraries/` 里的 lwjgl jar |
-| `insufficient memory` / `Chunk::new`（1.12.2 闪退） | java-8 的 JIT 要 64MB 连续内存，进程给不出 | 内存改手动 1536；或换带 32m 修复的包 |
+| `insufficient memory` / `Chunk::new`（1.12.2 闪退） | java-8 的 JIT 要 64MB 连续内存，进程给不出 | 换 e4d9a67（已降到 32m）；仍崩就内存改手动 1536 |
 | 卡在「未内置 java-8」 | 包缺这套 Java | 换完整包，不是代码问题 |
 | 一条 `[A2-LAUNCH]` 都没有 | 自研启动链开关没开 | 回 S3 |
 | 返回码 `-15` | 这套 Java 打不开 libjli | 换 java-21 再试一次 |
