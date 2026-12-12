@@ -253,6 +253,9 @@ air2-lwjgl-patch.jar`。第三件是实测补的 —— Pojav 的 Java 侧 `impo
 
 ## 8. S7：surface 与输入（Phase 5）
 
+> ★先读 `docs/B4-POJAV-CONTEXT-COMPILE.md`★：`JavaLauncher.m` 现在还**没进编译**
+> （`pbxproj` 命中 0 次），surface 要接也接不上。B-4 是本节的前置，8 步、离线可验 7 步。
+
 `SurfaceViewController` 是 Pojav 的 surface + 输入 + 控件渲染宿主（3826 行，最大单点）。
 接入时必须满足 ADR-028：**控件只用主线的 `A2GameControlsView`**，Pojav 的 `Controls/` 不搬。
 
