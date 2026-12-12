@@ -1511,7 +1511,7 @@
 - **落地**：
   1. ✅ `A2LaunchFrontPrefersOwnGlfw`（契约层纯函数，头文件写两条真机证据）；
   2. ✅ `A2LaunchRunner` 按它拼 front + `[A2-FRONT]` 判据行；
-  3. ✅ `tests/Backend/front_order_tests.m`（9 条：333 三形态 / 331·341·343·lwjgl-2 / nil·空·`/`）；
+  3. ✅ `tests/Backend/front_order_tests.m`（10 条：333 三形态 / 331·341·343·lwjgl-2 / nil·空·`/`）；
   4. ✅ `BASELINE.md` 把「classpath 顺序」写进 B1 的固定锚点；
   5. ✅ `DEVICE-TEST-RUNBOOK` / `DEVICE-TEST-PLAN` 的 S4 判据加 `[A2-FRONT]` 行。
 
