@@ -103,8 +103,8 @@ int main(int argc, const char *argv[]) {
             [A2MemoryProbe probeWithAvailableMB:1000 physicalMB:3072]] == 256,
            @"★available 扣不穿预留（1000−1200=−200）⇒ 下限保护 256MB★");
         ok([A2LaunchMemory safeHeapCeilingMBForProbe:
-            [A2MemoryProbe probeWithAvailableMB:6000 physicalMB:8192]] == 4096,
-           @"★available 很大（4800）⇒ 上限保护 4096MB★");
+            [A2MemoryProbe probeWithAvailableMB:6000 physicalMB:8192]] == 4800,
+           @"★available 很大（6000−1200=4800）⇒ 未触 6144 顶，原样返回★");
         ok([A2LaunchMemory safeHeapCeilingMBForProbe:
             [A2MemoryProbe probeWithAvailableMB:1 physicalMB:1]] == 256,
            @"available=1MB（几乎没内存）⇒ 仍是 256MB（下限，保证 -Xmx 是合法正数）");
@@ -121,8 +121,8 @@ int main(int argc, const char *argv[]) {
             [A2MemoryProbe probeWithAvailableMB:0 physicalMB:1024]] == 1024,
            @"★phys=1024 ⇒ 614MB 减去后被 1024 保底抬起（老线 fallback 的 1024 下限）★");
         ok([A2LaunchMemory safeHeapCeilingMBForProbe:
-            [A2MemoryProbe probeWithAvailableMB:0 physicalMB:8192]] == 4096,
-           @"phys=8192 ⇒ 4915 被上限压回 4096");
+            [A2MemoryProbe probeWithAvailableMB:0 physicalMB:8192]] == 4915,
+           @"phys=8192 ⇒ 4915（8192 × 0.6，未触 6144 顶）");
         ok([A2LaunchMemory safeHeapCeilingMBForProbe:
             [A2MemoryProbe probeWithAvailableMB:0 physicalMB:0]] == 1024,
            @"★两个读数都没有 ⇒ 默认 1024MB（如实回退，不崩、不伪造）★");
@@ -156,8 +156,8 @@ int main(int argc, const char *argv[]) {
            @"手动档给了负数 ⇒ 退回安全顶");
         ok([A2LaunchMemory xmxMBWithCeilingMB:100 mode:A2LaunchMemoryModeAuto requestedMB:0] == 256,
            @"★ceiling 异常小（100）⇒ 结果仍被抬到下限 256MB★");
-        ok([A2LaunchMemory xmxMBWithCeilingMB:9000 mode:A2LaunchMemoryModeAuto requestedMB:0] == 4096,
-           @"★ceiling 异常大（9000）⇒ 结果被压到上限 4096MB★");
+        ok([A2LaunchMemory xmxMBWithCeilingMB:9000 mode:A2LaunchMemoryModeAuto requestedMB:0] == 6144,
+           @"★ceiling 异常大（9000）⇒ 结果被压到上限 6144MB★");
 
         // ================================================================= ⑤
         printf("[⑤] Java 档位判据（G1 只在 17+）—— 参数集分档的唯一实现\n");
