@@ -33,7 +33,7 @@
 | T2 | self 回归 1.12.2（LWJGL 3.3.3 + lwjglx） | T0（需 java-8） | 进主菜单 | 低版本链 | 15 min |
 | T3 | **包内自检**（App 内点一下） | T0 | `[BUNDLE] ok=1 required=5/5` | 包内容 | 1 min |
 | **T8** | ★**现代版本强制 JLI**（双后端第一层）★ | T1 | `[RT-P1] 入口=JLI` + 进主菜单 | native 入口 | 10 min |
-| T6 | 1.13.2 / 1.14.4 / 1.16.5 | T0（含 java-8） | 进主菜单 + `[A2-SFPEW] 已加载` | 渲染器 | 1 天 |
+| T6 | 1.13.2 / 1.14.4 / 1.16.5 | T0（含 java-8） | 进主菜单 + `[A2-SFPEW] 已加载` | 渲染器 | **⛔ 外判**（2026-12-12 真机未过 → 归 mainline 修 sfpew，本仓跟版搬入） |
 | T4 | **pojav 首启 · P1（JVM 起来）** | ★Phase 2 协调方（未做）★ | `[POJAV-BACKEND] outcome=0` | 门面/native | Phase 2 后 30 min |
 | T5 | pojav 首启 · P2（有画面） | T4 + S7 | 进主菜单 | surface | 未定 |
 | T7 | 120s 心跳 + 稳定性套餐 | T8 或 T6 | 无崩溃、存活 120s | 运行期 | 0.5 天 |
@@ -289,6 +289,10 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 ---
 
 ## 10. T8：现代版本强制 JLI（★「双后端」第一层验证★）
+
+> **✅ 2026-12-12 已通过（两轮）：** 包 `0484582` 上 JLI 建 VM / 派发主类 / 初始化 GL 全部成功
+> （随后崩在 ADR-035 的 `GLFW.getLibrary()`）；包 `e4d9a67` 修掉顺序后**直接进主菜单**，基线 9/9。
+> 结论见 ADR-036。下面的判据保留作**回归复跑**用。
 
 > **为什么这一条现在就能测，而 T4 不能**：两条链真正的差别只有一层 —— **native 入口**
 > （`JNI_CreateJavaVM` vs `pJLI_Launch`）。计划 / classpath / argv / JIT 闰门全都一样。

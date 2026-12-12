@@ -1373,7 +1373,7 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 
 | 版本段 | 唯一可能的渲染器 | 现状 |
 |---|---|---|
-| 1.13–1.16.5 | **sfpew**（SimpleFPEWrapper，固定管线→GLSL） | ★2026-12-08 修★**接线早已完成**（`A2RendererCatalog` 注册 + `A2DefaultRendererForVersion` 独立档位 + `a2_sfpew_host` 加载/compat + `A2LaunchRunner` 下发开关），唯一缺的「进包」已补（第三个 glob + 包内自证）⇒ **只剩真机验证**（`docs/DEVICE-TEST-PLAN.md` T6） |
+| 1.13–1.16.5 | **sfpew**（SimpleFPEWrapper，固定管线→GLSL） | ★2026-12-08 修★**接线早已完成**（`A2RendererCatalog` 注册 + `A2DefaultRendererForVersion` 独立档位 + `a2_sfpew_host` 加载/compat + `A2LaunchRunner` 下发开关），唯一缺的「进包」已补（第三个 glob + 包内自证）。★2026-12-12 真机未过★ ⇒ **同日外判给 mainline**（开发者正在修），本仓只做跟版搬入，**不占本分支排期** |
 | 1.17–1.20.0 | **zink / ANGLE**（将来项） | zink 缺 `libglxshim` / `libEGL_mesa`（只有 `libMoltenVK`）；`libtinygl4angle` 只报 ES 语义 |
 | 1.20.1+ | metallum | ✅（已实测） |
 
