@@ -4,14 +4,14 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>dev.airdevs.air2.pairing</string>
+		<string>dev.airdevs.air2.1.pairing</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh-Hans</string>
 	<key>MinimumOSVersion</key>
 	<string>14.0</string>
 	<key>CFBundleDisplayName</key>
-	<string>Air2</string>
+	<string>Air2.1</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconFiles</key>

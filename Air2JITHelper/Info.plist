@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Air2JITHelper</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.airdevs.air2.JITHelper</string>
+	<string>dev.airdevs.air2.1.JITHelper</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

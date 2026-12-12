@@ -16,7 +16,13 @@ import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT_NAME = "Air2"
-BUNDLE_ID = "dev.airdevs.air2"
+# ★并存测试用的包标识★ 末尾 `.1` 不是笔误：iOS 判断「装的是不是同一个 App」只看
+#   CFBundleIdentifier，同 id 安装会直接覆盖旧包（旧包的容器、实例、日志一起被替换）。
+#   加 `.1` ⇒ 变成一个独立 App，可以与原包同时装在一台设备上，方便「新版 vs 旧版」
+#   当场对照。代价是全新容器：UserDefaults（自研链开关、JVM 入口、内存设置）与
+#   Documents 里的实例都不会继承，需要重新设置/导入。
+#   ★发布前改回 "dev.airdevs.air2"★（`scripts/package_ipa_cmake.sh` 与 pbxproj 都读这里）。
+BUNDLE_ID = "dev.airdevs.air2.1"
 DEPLOYMENT_TARGET = "14.0"
 MARKETING_VERSION = "0.1.0"
 

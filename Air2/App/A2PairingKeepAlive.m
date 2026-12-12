@@ -10,7 +10,9 @@
 #import <BackgroundTasks/BackgroundTasks.h>
 
 /// 与 Info.plist 的 BGTaskSchedulerPermittedIdentifiers 必须逐字一致。
-static NSString *const kA2PairingBGTaskIdentifier = @"dev.airdevs.air2.pairing";
+/// ★末尾 .1 跟着 CFBundleIdentifier 走★ 两个 App（.1 与原包）同装一台设备时，
+///   后台任务标识各自独立，避免任何按 identifier 的混淆。
+static NSString *const kA2PairingBGTaskIdentifier = @"dev.airdevs.air2.1.pairing";
 
 static AVAudioEngine *gEngine = nil;
 static AVAudioPlayerNode *gPlayer = nil;
