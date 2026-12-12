@@ -1495,3 +1495,7 @@ LIBGL: Initialising gl4es / v1.1.5
   顺带修了判据行写死 `Reserved=64m` 的假日志，并把 `InitialCodeCacheSize` 钳到 `min(16, Reserved)`。
 - **现场判据**：`[A2-JIT] java-8 代码缓存：Reserved=32m Initial=16m`。若仍闪退，取
   `hs_err_pid*.log`（App 容器 `tmp/`），设 `A2CodeCacheMB=16` 或 `A2MemMB=1536` 再试。
+- **★2026-12-12 补记：mainline 上仍是 64m。★** 查 `origin/merge14-mainline`（`cace9bd`）的
+  `A2LaunchPlan.m:473` 仍是 `a2ccMB = 64;`（无 java-8 分支）⇒ 这段 OOM 在主线**照样会复现**。
+  合回主线时必须一起带这个 32m 的改动，否则主线上的 1.12.2 只是"这次没赶上"。真机复核（2026-12-12，
+  包 `e4d9a67`）：1.12.2 进主菜单，`Reserved=32m`。

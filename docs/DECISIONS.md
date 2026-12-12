@@ -1521,6 +1521,15 @@
   `argv 与存档逐条对比：2 条不同`，其中第 [44] 条就是 classpath）。
   这不是「双后端改坏了自研链」，而是「自研链自己的回归闸门没被执行」。
 
+- **★2026-12-12 补记：mainline 上这个 bug 是「潜伏」的，不会自己暴露。★**
+  查 `origin/merge14-mainline`（`cace9bd`）：`A2LaunchRunner.m` 仍是
+  `ownGlfwApplies = YES` 恒真，注释还把「entryJar → ownGlfwJar → patchJar」写成"正确顺序"。
+  它现在能起 26.2，**只因为包里没有 `air2-ownglfw.jar`** —— `fileExistsAtPath:` 为假，
+  整段被跳过。一旦有人为了 1.12.2 把这个 jar 打进包（本分支正是这么做的），
+  26.2 立刻复现 `NoSuchMethodError: GLFW.getLibrary()`。
+  ⇒ 别把「mainline 现在能起」当成「顺序没问题」。往主线合、或从主线搬代码时，
+  这一条必须一起带过去，否则是把雷留在原地。
+
 ---
 
 ## ADR-036：现代 JRE 上 JLI 可行（真机证实），但**默认入口不变**
