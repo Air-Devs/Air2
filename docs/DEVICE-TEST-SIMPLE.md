@@ -147,6 +147,7 @@
 |---|---|---|
 | `Loading library GLFW` + `NoSuchMethodError: GLFW.getLibrary()` | 两个 GLFW 组件顺序反了 | 装新包（8d70ec4），看 `[A2-FRONT]` |
 | `UnsatisfiedLinkError: ThreadLocalUtil.nsetupEnvData` | 1.20.x 实例混进了高版本 LWJGL | 清掉该实例 `libraries/` 里的 lwjgl jar |
+| `insufficient memory` / `Chunk::new`（1.12.2 闪退） | java-8 的 JIT 要 64MB 连续内存，进程给不出 | 内存改手动 1536；或换带 32m 修复的包 |
 | 卡在「未内置 java-8」 | 包缺这套 Java | 换完整包，不是代码问题 |
 | 一条 `[A2-LAUNCH]` 都没有 | 自研启动链开关没开 | 回 S3 |
 | 返回码 `-15` | 这套 Java 打不开 libjli | 换 java-21 再试一次 |

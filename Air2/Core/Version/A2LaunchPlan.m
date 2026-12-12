@@ -456,30 +456,37 @@ static NSString *A2PlanMavenRelativePath(NSString *mavenName) {
     // ★真机请求洪水(2026-10-17)★：MirrorMappedCodeCache 是★按 16KB 页★向调试器要
     //   “祝福”(cmd 4：读+m 写+M 两条命令/页)的 —— 64MB 代码缓存 = 4096 页 ≈ 8000 条请求，
     //   这就是 StikDebug 里 6300+ 请求的来源。
-    // ★回到 64MB(2026-10-24)★：真机证据(lastlog-63) 里 libjvm 打的是
-    //   「[JIT26] Requesting 16 MB for JIT mapping」—— 它讨的 JIT 区大小★跟随 code cache★。
-    //   16m 的钳制就来自这里 ⇒ 与老 Air(64MB) 不符，JIT 代码放不下。
-    //   ⇒ 默认恢复 64m（与老 Air 同档）；请求洪水用 A2CodeCacheMB 键手工调小（下限仍允许 8m）。
+    // ★JIT 区大小跟随 code cache★：真机 lastlog-63 里 libjvm 打的是
+    //   「[JIT26] Requesting 16 MB for JIT mapping」——16m 就来自当时的 code cache 值。
+    //   10-24 曾据此恢复 64m（与老 Air 同档），但 12-12 证明 64m 在 java-8 上会把
+    //   `Chunk::new` 的 64MB 需求顶到进程上限（见下面 a2ccMB 注释）⇒ 现在按 JRE 分档。
     NSInteger a2ccMB = [NSUserDefaults.standardUserDefaults integerForKey:@"A2CodeCacheMB"];
     if (a2ccMB <= 0) {
-        // ★默认值按 JRE 分档★（真机 2026-10-25）：java-8 在 iOS 上要一次拿
-        //   64MB 连续内存做代码缓存（MirrorMappedCodeCache 还要再镜像一份），
-        //   真机直接 "malloc failed to allocate 67108912 bytes for Chunk::new" ⇒ OOM。
-        //   java-8 降到 16MB；17/21/25 保持 64MB（它们是分块分配，不会一次要 64MB）。
-        // ★2026-11-08 降信号★ Mirror 是按 16KB 页向调试器要祝福（每页 2 条命令）：
-        //   64MB ≈ 4096 页 ≈ 8000 条请求 → StikDebug 被灌满。
-        //   JIT 区大小跟随代码缓存 ⇒ java17+ 先用 16m（≈1024 页），够跑起来看画面，
-        //   要更大用偏好键 A2CodeCacheMB 调（上限 64）。
-        a2ccMB = 64;   // ★与老 Air 同档★ 它日志是 "Requesting 64 MB → Got JIT mapping"；
-                       //   16m 时我们的请求无人应答（脚本按 64MB 档发放）
+        // ★默认值按 JRE 分档★（真机 2026-10-25 / 2026-12-12 两次同款 OOM）
+        //   报错原文（两次逐字相同）：
+        //     # Native memory allocation (malloc) failed to allocate 67108912 bytes for Chunk::new
+        //   即 java-8 的 C2 编译器要一次性拿 64MB 连续内存；进程给不出 ⇒ JVM fatal ⇒ 表现为「闪退」。
+        //   · 10-25 用 `78b6391`（java-8 64m→16m）修好过；
+        //   · 12-05 为把 JIT 区恢复成 64m（老 Air 同档）又改回 64m，把 OOM 带了回来
+        //     （12-12 真机：1.12.2 + java-8 + -Xmx2152，崩在 GL 初始化）。
+        //   ⇒ 折中 32m：JIT 区随 code cache 走，32MB 对 1.12.2 够用；
+        //     要 64m 用 A2CodeCacheMB=64，要 16m（10-25 验证过的值）用 A2CodeCacheMB=16。
+        //   17/21/25 保持 64MB：它们的 C2 是分块分配，不会一次要 64MB（26.2 从未报过）。
+        a2ccMB = (javaMajorVersion == 8) ? 32 : 64;
     }
     if (a2ccMB > 64) a2ccMB = 64;
     [options addObject:[NSString stringWithFormat:@"-XX:ReservedCodeCacheSize=%ldm", (long)a2ccMB]];
     if (javaMajorVersion == 8) {
         // ★老 Air 同款★ Initial=16m、扩容步长 4m（默认 64K 太小，小步扩容会撞"没有连续空间"）
-        [options addObject:@"-XX:InitialCodeCacheSize=16m"];
+        //   ★初始值不得大于 Reserved★（A2CodeCacheMB 可低到 8m）：否则 JVM 的
+        //   InitialCodeCacheSize 会与 Reserved 打架，启动即报参数非法。
+        NSInteger initMB = MIN((NSInteger)16, a2ccMB);
+        [options addObject:[NSString stringWithFormat:@"-XX:InitialCodeCacheSize=%ldm", (long)initMB]];
         [options addObject:@"-XX:CodeCacheExpansionSize=4m"];
-        [A2Log criterion:@"[A2-JIT] java-8 代码缓存：Reserved=64m Initial=16m Expansion=4m（老 Air 同款）"];
+        // ★判据行用实际值★（原先把 "Reserved=64m" 写死，设了 A2CodeCacheMB 也照打 64m —— 假判据）
+        [A2Log criterion:@"[A2-JIT] java-8 代码缓存：Reserved=%ldm Initial=%ldm Expansion=4m（32m 为默认；"
+                         "hs_err 见 Chunk::new ⇒ 设 A2CodeCacheMB=16 或降 A2MemMB）",
+                        (long)a2ccMB, (long)initMB];
     } else {
         [options addObject:[NSString stringWithFormat:@"-XX:InitialCodeCacheSize=%ldm", (long)MIN(a2ccMB, (NSInteger)2)]];
         [options addObject:@"-XX:CodeCacheExpansionSize=1m"];

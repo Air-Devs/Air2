@@ -1471,3 +1471,27 @@ LIBGL: Initialising gl4es / v1.1.5
 - ★对 Phase 2 的关键一条★：self 的 JLI 通道会**去掉 `-XstartOnFirstThread`**（VM 建在
   libjli 线程），而 pojav 要的是**主线程建 VM** ⇒ 两条链不能直接复用这段 native。
   要复用得改线程策略，不是搬 `a2_jli_launch_raw`。
+
+### 13.9 1.12.2「闪退」的真相：java-8 的 C2 要 64MB，进程给不出（2026-12-12）
+
+其他开发者用 `55bc7aa`（含 ADR-035）测：**26.2 的 JNI 与 JLI 都正常**（ADR-036 得到复核），
+**1.12.2 闪退**。日志（iPhone18,1 / iOS 27.0.1）不是 Java 异常，是 JVM fatal：
+
+```
+# There is insufficient memory for the Java Runtime Environment to continue.
+# Native memory allocation (malloc) failed to allocate 67108912 bytes for Chunk::new
+```
+
+- **与双后端无关**：入口 `[RT-P1] 入口=JLI（java8=1）`、顺序 `[A2-FRONT] ownGlfw→patch（lwjgl-333）`、
+  VM（`A2Entry 启动` → `GL provider 探测`）全部正确，崩在 GL 初始化的 C2 编译期。
+- **是已知问题的回归**：
+  - 10-25 `78b6391` 把 java-8 的 `ReservedCodeCacheSize` 从 64m 降到 16m，修好了**同一句**
+    `Chunk::new` OOM（见 `docs/HANDOFF-2026-10-25.md`）；
+  - 12-05 为把 JIT 区恢复成 64MB（老 Air 同档）又改回 64m，OOM 随之回来。
+- **触发条件**：这台 12GB 机器 `available=3352MB` ⇒ `-Xmx2152MB`（`available-1200`），
+  堆的保留 + 64m code cache + C2 的 64MB arena 一起撞到进程上限。原版 1.12.2 根本用不到 2GB 堆。
+- **改法**：`a2ccMB = (javaMajorVersion == 8) ? 32 : 64`（折中：10-25 的 16m 能过但 JIT 区偏小；
+  64m 会 OOM）。`A2CodeCacheMB` 仍可覆盖（8/16/32/64），`A2MemMB` 可单独压堆。
+  顺带修了判据行写死 `Reserved=64m` 的假日志，并把 `InitialCodeCacheSize` 钳到 `min(16, Reserved)`。
+- **现场判据**：`[A2-JIT] java-8 代码缓存：Reserved=32m Initial=16m`。若仍闪退，取
+  `hs_err_pid*.log`（App 容器 `tmp/`），设 `A2CodeCacheMB=16` 或 `A2MemMB=1536` 再试。

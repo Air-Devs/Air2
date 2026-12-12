@@ -229,6 +229,12 @@ python3 scripts/check_baseline_log.py <日志> \
 **不过怎么办**：卡在"未内置 java-8" ⇒ 包缺 JRE（回 S2 看 `jli=[…]` 里 8 的值），不是回归问题。
 其它失败记一行，继续——**S6 不依赖 S5**。
 
+> ★2026-12-12 真机新增一条★：如果 1.12.2 **闪退**且日志里出现
+> `insufficient memory` / `malloc failed to allocate 67108912 bytes for Chunk::new`
+> —— 那是 **java-8 的 JIT 要 64MB 连续内存、进程给不出**，不是崩溃、更不是双后端。
+> 先看 `[A2-JIT] java-8 代码缓存：Reserved=…`：64m ⇒ 换带 32m 修复的包；
+> 仍是 32/16m ⇒ 把该实例内存改成手动 1536。详见 `HANDOVER.md` §13.9。
+
 ---
 
 ## 7. S6：强制 JLI 起 26.2（★今天真正要的答案，12 分钟★）
