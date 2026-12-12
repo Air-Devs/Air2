@@ -190,6 +190,13 @@ int main(int argc, const char *argv[]) {
             // ★2026-12-05★ java-8（Corretto 8u472）也必须下发 MirrorMappedCodeCache：
             //   缺它 ⇒ 退回普通 mmap，call_stub 卡在 code cache +0xc0。
             @"-XX:+MirrorMappedCodeCache",
+            // —— 以下是 2026-10/11 新增、本测试一直没跟上的部分（CI 里 continue-on-error 掩盖了）——
+            @"-verbose:class",                       // java-8 类初始化卡死诊断（stdout 已被 dup 到 stderr）
+            @"-Dorg.lwjgl.opengl.libname=gl4es_114", // 老 Air 同款：GL 实现指到包内 gl4es
+            @"-Dorg.lwjgl.system.allocator=system",
+            @"-Dorg.lwjgl.glfw.checkThread0=false",
+            @"-Dorg.lwjgl.vulkan.libname=MoltenVK",  // iOS 无系统 Vulkan，走包内 MoltenVK
+            @"-Da2.mc.version=1.21.5",               // fixture 的 versionID，供 A2Entry 判版本
         ];
         ok(ArrayEquals(j8, want8),
            [NSString stringWithFormat:@"Java 8 档选项表逐项/逐位置一致（实际 %lu 条：%@）",
@@ -215,6 +222,22 @@ int main(int argc, const char *argv[]) {
             @"-XX:InitialCodeCacheSize=2m",
             @"-XX:CodeCacheExpansionSize=1m",
             @"-XX:+MirrorMappedCodeCache",
+            // —— 同 want8：以下是 10/11 新增、测试长期没跟上的部分 ——
+            //   java-9+ 默认下发自定义系统类加载器（模块系统下反射 addURL 不可行）
+            @"-Djava.system.class.loader=dev.airdevs.air2.launch.A2GameClassLoader",
+            //   metallum 的 agent 用反射 defineClass ⇒ 必须开这些模块
+            @"--add-opens=java.base/java.lang=ALL-UNNAMED",
+            @"--add-opens=java.base/java.lang.invoke=ALL-UNNAMED",
+            @"--add-opens=java.base/java.util=ALL-UNNAMED",
+            @"--add-opens=java.base/java.net=ALL-UNNAMED",
+            @"--add-opens=java.base/java.nio=ALL-UNNAMED",
+            @"--add-opens=java.base/java.io=ALL-UNNAMED",
+            @"--add-opens=java.base/sun.nio.ch=ALL-UNNAMED",
+            @"-Dorg.lwjgl.opengl.libname=gl4es_114",
+            @"-Dorg.lwjgl.system.allocator=system",
+            @"-Dorg.lwjgl.glfw.checkThread0=false",
+            @"-Dorg.lwjgl.vulkan.libname=MoltenVK",
+            @"-Da2.mc.version=1.21.5",
         ];
         ok(ArrayEquals(j25, want17),
            [NSString stringWithFormat:@"Java 25 档选项表逐项/逐位置一致（实际 %lu 条：%@）",
@@ -225,10 +248,17 @@ int main(int argc, const char *argv[]) {
         ok(ArrayEquals(j21, j25), @"Java 21 档 === Java 25 档（同一档位，逐项一致）");
 
         // ================================================================= ⑧
-        printf("[⑧] 档位差异只在 GC 那一组（其余参数两档逐项相同）\n");
-        NSMutableArray<NSString *> *want8b = [want8 mutableCopy];
-        [want8b replaceObjectAtIndex:1 withObject:@"-Xmx2048M"];   // 只改堆上限，与 j25 对齐
-        NSMutableArray<NSString *> *j25NoGC = [j25 mutableCopy];
+        printf("[⑧] 两档的 VM 基础段（堆 → MirrorMappedCodeCache）除 GC 组与 code cache 档位外逐项相同\n");
+        // 基础段之后的差异都是「按版本该有的」：-verbose:class（仅 8）、
+        // -Djava.system.class.loader 与 --add-opens（仅 9+）⇒ 这里只比基础段。
+        NSUInteger tail8 = [want8 indexOfObject:@"-XX:+MirrorMappedCodeCache"];
+        NSUInteger tail25 = [j25 indexOfObject:@"-XX:+MirrorMappedCodeCache"];
+        ok(tail8 != NSNotFound && tail25 != NSNotFound, @"两档期望里都能找到基础段终点（MirrorMappedCodeCache）");
+        NSMutableArray<NSString *> *want8b = (tail8 == NSNotFound) ? [NSMutableArray array]
+                                          : [[want8 subarrayWithRange:NSMakeRange(0, tail8 + 1)] mutableCopy];
+        if (want8b.count > 1) [want8b replaceObjectAtIndex:1 withObject:@"-Xmx2048M"];   // 只改堆上限，与 j25 对齐
+        NSMutableArray<NSString *> *j25NoGC = (tail25 == NSNotFound) ? [NSMutableArray array]
+                                            : [[j25 subarrayWithRange:NSMakeRange(0, tail25 + 1)] mutableCopy];
         // G1 组 = 以 -XX:+UnlockExperimentalVMOptions 起头的连续 4 条。
         // ★按标记定位，不写死下标★：参数集一改（如撤掉四项封顶）写死的范围就越界崩溃，
         // 而「去掉 G1 后与 Java 8 档一致」这条断言本身依然有效。
@@ -281,15 +311,19 @@ int main(int argc, const char *argv[]) {
     NSString *loader = [NSString stringWithFormat:@"-Djava.system.class.loader=%@", A2LaunchGameClassLoaderName];
         ok(ArrayContains(j25WithLoader, loader),
            @"开关打开时才下发类加载器 -D");
-        ok([j25WithLoader.lastObject isEqualToString:loader],
-           @"类加载器 -D 打开时是最后一条");
+        // 基础段（含 Mirror）→ loader → --add-opens×7 → LWJGL -D 组。loader 不是最后一条了。
+        NSUInteger loaderIdx = [j25WithLoader indexOfObject:loader];
+        NSUInteger opensIdx = [j25WithLoader indexOfObject:@"--add-opens=java.base/java.lang=ALL-UNNAMED"];
+        ok(loaderIdx != NSNotFound && opensIdx != NSNotFound && loaderIdx < opensIdx,
+           @"类加载器 -D 在 --add-opens 之前（顺序：基础段 → loader → add-opens → -D 组）");
         int loaderCount = 0;
         for (NSString *s in j25WithLoader) if ([s hasPrefix:@"-Djava.system.class.loader="]) loaderCount++;
         ok(loaderCount == 1, @"类加载器 -D 只出现一次");
-        ok(!ArrayContains(j25, loader) && !ArrayContains(j8, loader), @"★默认不下发类加载器 -D★");
+        ok(!ArrayContains(j8, loader), @"★Java 8 默认不下发类加载器 -D（JLI 早期初始化会卡在类初始化）★");
+        ok(ArrayContains(j25, loader), @"★Java 9+ 默认下发（模块系统下反射 addURL 不可行）★");
         ok(A2LaunchMemoryMinXmxMB == 256,
            @"下限常量 = 256（与 A2SettingsMinRAMMB 同值：再低 JVM 起不来）");
-        ok(A2LaunchMemoryMaxXmxMB == 4096, @"上限常量 = 4096（本单的保守天花板）");
+        ok(A2LaunchMemoryMaxXmxMB == 6144, @"上限常量 = 6144（大内存设备 + entitlement 放宽到 6G）");
         ok(A2LaunchMemoryNativeReserveMB == 1200, @"原生预留 = 1200（出处：老线 ame173）");
 
         printf("----------------------------------------\n");
