@@ -1450,3 +1450,24 @@ java.lang.NoSuchMethodError: 'org.lwjgl.system.SharedLibrary org.lwjgl.glfw.GLFW
   也把它算作 B1 的第 9 项（老日志没有该行则跳过）。
 
 > 结论一句话：**「26.2 崩在 GLFW」先看 `[A2-FRONT]`，别先怀疑渲染器或 JVM 入口。**
+
+### 13.8 T8 有答案了：现代 JRE 上 JLI 能建 VM（2026-12-12，ADR-036）
+
+强制 JLI 跑 26.2（java-25 + metallum，包 `0484582`）：
+
+```
+[RT-P1] 入口=JLI（java8=0；…）
+[A2JVM] J1 dlopen libjli ok path=…/java-25-openjdk/lib/libjli.dylib
+[A2JVM] J2 JLI_Launch 已调用 argv=51 classpathLen=570
+[A2JVM] J4 二段式：第二次调用 JLI_Launch（argc=51→50，已去掉 -XstartOnFirstThread）
+[A2-JAVA] A2Entry 启动 → 启动计划就绪 → Main.main(142)
+LIBGL: Initialising gl4es / v1.1.5
+```
+
+- **建 VM 成功**，崩点仍是 `GLFW.getLibrary()`（ADR-035，与入口无关，逐字同 JNI 那次）。
+- ⇒ 「自研只能用 JNI」**证伪**。准确口径：java-8 必须 JLI（JNI 会卡死），
+  现代默认 JNI、**JLI 亦可行**。
+- **默认不改**：没有收益（JNI 已能走到 `Main.main`）、JLI 记录更少、多一层二段式失败面。
+- ★对 Phase 2 的关键一条★：self 的 JLI 通道会**去掉 `-XstartOnFirstThread`**（VM 建在
+  libjli 线程），而 pojav 要的是**主线程建 VM** ⇒ 两条链不能直接复用这段 native。
+  要复用得改线程策略，不是搬 `a2_jli_launch_raw`。

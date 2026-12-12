@@ -1520,3 +1520,71 @@
   因为没人复跑 B1（`check_baseline_log.py` 能抓到 —— 它在这次日志上报了
   `argv 与存档逐条对比：2 条不同`，其中第 [44] 条就是 classpath）。
   这不是「双后端改坏了自研链」，而是「自研链自己的回归闸门没被执行」。
+
+---
+
+## ADR-036：现代 JRE 上 JLI 可行（真机证实），但**默认入口不变**
+
+- **状态**：已接受（2026-12-12，真机当天）
+- **日期**：2026-12-12
+- **背景**：
+  ADR-034 把「JVM 入口」做成设置页三态行（自动 / 强制 JLI / 强制 JNI），
+  目的就是回答一个单变量问题：**同一个 26.2、同一套参数，只换 native 入口，
+  还能不能起来**。2026-12-12 在真机（iPad14,6 / iOS 16.1.1）用包 `0484582` 做了：
+  26.2 + `libmetallum.dylib` + `java-25-openjdk`，除了入口之外全部与 S4 同参。
+
+- **实测结果：能起来到 Java 层，入口不是瓶颈。**
+
+  ```
+  [RT-ENTRY][SWITCH] 设置页切换 JVM 入口 → 强制 JLI（pJLI_Launch）（A2ForceJNIPath=NO）
+  [RT-P1] 入口=JLI（java8=0；老 Air 同款；JNI 在 java-8 上会卡死 VM 初始化）
+  [A2JVM] J1 dlopen libjli ok path=…/java_runtimes/java-25-openjdk/lib/libjli.dylib
+  [A2JVM] J2 JLI_Launch 已调用 argv=51 classpathLen=570 main=dev.airdevs.air2.launch.A2Entry
+  [A2JVM] J4 二段式：第二次调用 JLI_Launch（argc=51→50，已去掉 -XstartOnFirstThread）
+  [A2-JAVA] A2Entry 启动；启动计划=…/26.2/air2-launch-plan.json
+  [A2-JAVA] 启动计划就绪: A2LaunchPlan{mainClass=net.minecraft.client.main.Main, …}
+  LIBGL: Initialising gl4es / v1.1.5 / Using GLES 2.0 backend
+  ```
+
+  随后崩在 **Java 层**：
+
+  ```
+  Description: Loading library GLFW
+  java.lang.NoSuchMethodError: 'org.lwjgl.system.SharedLibrary org.lwjgl.glfw.GLFW.getLibrary()'
+      at com.mojang.blaze3d.platform.NativeLibrariesBootstrap.loadGlfw(...:284)
+      at net.minecraft.client.main.Main.main(Main.java:142)
+  ```
+
+  这一行与同一版本走 JNI 时**逐字相同** ⇒ 是 ADR-035 的 classpath 顺序 bug，
+  与入口无关。换言之：**JLI 建 VM / 派发主类 / 初始化 GL 全部成功**。
+
+- **顺带证实的一条结构事实（对 Phase 2 重要）**：
+  self 链的 JLI 通道在第二次 `JLI_Launch` 时会**过滤掉 `-XstartOnFirstThread`**
+  （`a2_jli_launch.m:318`，因为主线程此刻在 UIKit runloop 里，带它建 VM 会一直等主线程让出）。
+  而 pojav 的 `threadPolicy = Main` 要的恰恰是「在主线程建 VM」。
+  ⇒ **self 的 JLI 通道 ≠ pojav 需要的 JLI 通道**。这比「JLI vs JNI」更准确地解释了
+  「两条链入口不能互换」——差别不在 `JLI_Launch` 这个符号，而在**VM 建在哪条线程**。
+
+- **决定：默认入口不变**（`A2ForceJNIPath` 未设 ⇒ `java-8→JLI / 现代→JNI`）。
+
+  理由三条：
+  1. **没有收益**：26.2 走 JNI 已能一路走到 `Main.main(142)`（只被 ADR-035 挡住），
+     换 JLI 不多解决任何一个已知问题；
+  2. **记录更少**：JNI 路径有 B1 的进世界记录；JLI 在现代 JRE 上今天才第一次跑通，
+     且多一层二段式回调（多一个失败面）；
+  3. **别拿稳定性换对称性**：把已经跑通的组合换掉，只为让两条链「看起来一致」，
+     是把已知换成未知。
+
+- **这条结论的用法**：
+  - 它把「自研只能用 JNI」证伪（至少 java-25 + self 链）。准确口径是
+    **按 JRE 分流**：java-8 必须 JLI（JNI 会卡死 VM 初始化），现代默认 JNI、JLI 亦可行。
+  - 它给 Phase 2 的坐标：pojav 需要的不是「JLI 能不能用」，而是「VM 能不能在主线程建」。
+    如果将来要让 pojav 复用 self 的 native 层，改动点是线程策略与 `-XstartOnFirstThread`，
+    不是把 `a2_jli_launch_raw` 直接搬过去。
+
+- **落地**：
+  1. ✅ `DEVICE-TEST-PLAN.md` §10.1（实测证据链 + 三条要点）；
+  2. ✅ `DEVICE-TEST-RUNBOOK.md` S6（标题标注已测、判据表去掉不存在的 `R2` 行、加 `J1/J2/J4`）；
+  3. ✅ 现场手册 HTML 的 S6 卡片同步；
+  4. ✅ 判据表纠错：`[RT-P1] R2 libjvm=` **只在 JNI 分支打**，走 JLI 时没有这行 ——
+     原表把它当 JLI 判据，现场会误判为「缺失」。

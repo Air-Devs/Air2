@@ -230,6 +230,11 @@ python3 scripts/check_baseline_log.py <日志> \
 
 ## 7. S6：强制 JLI 起 26.2（★今天真正要的答案，12 分钟★）
 
+> **✅ 2026-12-12 已实测（包 `0484582`）：通过。** 26.2 在 java-25 上走 JLI 建 VM 成功、
+> 主类已派发、gl4es 已初始化，最后崩在 `GLFW.getLibrary()` —— 那是 ADR-035 的
+> classpath 顺序 bug，**与入口无关**。结论详见 `DEVICE-TEST-PLAN.md` §10.1。
+> 换新包（含 ADR-035 修复）后重跑，只要进主菜单即闭环。
+
 **目的**：回答一个**单变量**问题——「同一个 26.2、同一套参数，只把 JVM 入口从
 `JNI_CreateJavaVM` 换成 `pJLI_Launch`，还能不能起来」。
 
@@ -269,7 +274,10 @@ python3 scripts/check_baseline_log.py <日志> \
 | `[RT-ENTRY][SWITCH] … A2ForceJNIPath=NO` | 有 | 开关真落盘了 |
 | `[RT-P1] 入口=JLI（java8=0；…）` | ★有★ | **关键行**：native 认到 JLI，`java8=0` = 现代版本走 JLI |
 | `[A2-LAUNCH] 自研链启动：… argv=N 条` | N **与 S4 相同** | 换的只是入口，参数不该动 |
-| `[RT-P1] R2 libjvm=…` | 有 | 入口换了，libjvm 解析路径没变 |
+| `[A2JVM] J1 dlopen libjli ok path=…` | 有 | ★不是 `R2 libjvm=`★：`R2` 是 JNI 分支的行，走 JLI 时根本没有 |
+| `[A2JVM] J2 JLI_Launch 已调用 argv=N classpathLen=…` | 有 | `classpathLen` 应与 S4 相同 |
+| `[A2JVM] J4 二段式：第二次调用 JLI_Launch` | 有 | macOS 特有：第一次只回调宿主 `main`，第二次才建 VM |
+| `[A2-JAVA] A2Entry 启动` + `启动计划就绪` | 有 | VM 建成、主类已派发 |
 | 进主菜单 | 是 | — |
 
 同时跑一遍基线脚本做交叉验证（**但它不判入口**）：
@@ -282,7 +290,8 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 
 - [ ] 9/9 PASS **且** grep 到 `[RT-P1] 入口=JLI`
 - [ ] 结论登记（勾一个）：
-  - [ ] **成功** ⇒「Pojav 链能不能建 VM」有答案了：**能**。剩下的只是 Java 侧取舍（S3/S7）
+  - [x] **成功** ⇒「Pojav 链能不能建 VM」有答案了：**能**（2026-12-12 实测：JLI 建 VM、派发主类、gl4es 初始化均成功）。
+        剩下的只是 Java 侧取舍（S3/S7）
   - [ ] **失败** ⇒ 入口不是 Pojav 的价值所在；价值转 Java 侧（`JavaLauncher`），Phase 2 优先级要重估
 
 ### 7.4 不过怎么办（这张表就是 S6 的全部价值，别自己猜）
@@ -290,7 +299,7 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 | 现象 | 结论 | 下一步 |
 |---|---|---|
 | `[RT-ENTRY] 按次指定 JLI，但 JLI 不可用 rc=-…` 且 `-15` | 该 JRE 的 `libjli.dylib` 打不开或缺 `JLI_Launch`（fail closed，不回退） | 换 java-21 再试一次：还 `-15` ⇒ 这个 JRE 没 libjli；只有 25 `-15` ⇒ 我们找错路径（是 bug，要修） |
-| `-14` | `input.javaHome` 为空（self 链不该出现） | 看同一份日志的 `[RT-P1] R2` 行有没有 `java.home` |
+| `-14` | `input.javaHome` 为空（self 链不该出现） | 看 `[A2-JRE] chosen=` 有没有值、`[A2-PLAN] 启动计划写盘` 有没有成功 |
 | `-16` | entryPolicy 非法 | 桥接枚举没逐值对齐（有 `_Static_assert` 钉着，理论上不会），记原文 |
 | 60 秒以上还没有 `[A2-LAUNCH] ③ 建 VM 返回 rc=` | JLI 内部卡住（★不是崩★，与 java-8 上 JNI 的老症状同款） | 长按退出，取 `lastlog.txt`。**这是有价值的负结果** |
 | 起来了但黑屏 | 渲染器 / surface，**不是入口问题** | 切回「自动」跑 S7 确认基线没坏 |

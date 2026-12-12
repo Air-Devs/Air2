@@ -310,8 +310,10 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 |---|---|---|
 | `[RT-ENTRY][SWITCH] … A2ForceJNIPath=NO` | 有 | 设置真的落盘了（`NO` = 强制 JLI，不是"没设") |
 | `[RT-P1] 入口=JLI（java8=0；…）` | 有 | ★关键行★：native 认到的是 JLI，`java8=0` 说明这是"现代版本走 JLI" |
-| `[RT-P1] R2 libjvm=…` | 有 | 入口换了但 libjvm 解析路径没变 |
-| `[A2-LAUNCH] 自研链启动：entry=… argv=N 条` | 有，且 N 与 T1 一致 | ★argv 必须逐条一致★（换的只是入口，不是参数） |
+| `[A2JVM] J1 dlopen libjli ok path=…/lib/libjli.dylib` | 有 | JLI 分支的"定位"判据。★不是 `R2 libjvm=`★：`R2` 只在 JNI 分支打 |
+| `[A2JVM] J2 JLI_Launch 已调用 argv=N classpathLen=…` | 有，且 `classpathLen` 与 T1 一致 | ★参数必须逐条一致★（换的只是入口，不是参数） |
+| `[A2JVM] J4 二段式：第二次调用 JLI_Launch` | 有 | macOS 特有：第一次调用只回调宿主 `main`，第二次才建 VM |
+| `[A2-JAVA] A2Entry 启动` → `[A2-JAVA] 启动计划就绪` | 有 | VM 建成且主类已派发 |
 | 进主菜单 | 是 | — |
 
 > ★`check_baseline_log.py` 也能用，但它不区分入口★：它判 tap / argv 条数 / 建 VM 线程 /
@@ -324,7 +326,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | 现象 | 结论 | 下一步 |
 |---|---|---|
 | `[RT-ENTRY] 按次指定 JLI，但 JLI 不可用 rc=-…` + `-15` | 该 JRE 的 `libjli.dylib` 打不开或无 `JLI_Launch` | 换 java-21 / java-17 再试一次，判断是"这个 JRE 没有 libjli"还是"我们找错路径" |
-| `-14` | `javaHome` 为空（不该出现：self 链一定给） | 看同一次日志的 `[RT-P1] R2` 行有没有 `java.home` |
+| `-14` | `javaHome` 为空（不该出现：self 链一定给） | 看同一次日志的 `[A2-JRE] chosen=` 是否有值、`[A2-PLAN] 启动计划写盘` 有没有写成功 |
 | 建 VM 卡住不返回（60 秒以上仍无 `[A2-LAUNCH] ③ 建 VM 返回 rc=` 行） | JLI 内部卡住（★不是崩★，与 java-8 上 JNI 的老症状同款） | 长按退出 App，取 `lastlog.txt`。★这是有价值的负结果★：说明入口不是兼容性瓶颈，入口那条路走不通，记下来 |
 | 起来了但黑屏 | 与 T4/T5 一样，属渲染器/surface，**不是入口问题** | 切回「自动」再跑一次 T1，确认基线没坏 |
 | `[RT-ENTRY][SWITCH]` 行都没有 | 设置页没生效 | 检查是否点了但没落盘（`A2ForceJNIPath` 是否存在） |
@@ -341,6 +343,43 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 |---|---|
 | 26.2 走 JLI 成功 | 「Pojav 链能不能建 VM」**已经有答案**：能。剩下的只是 Java 侧取舍（S3/S7） |
 | 26.2 走 JLI 失败 | 入口不是 Pojav 的价值所在；价值转移到 Java 侧（`JavaLauncher`），Phase 2 的优先级要重估 |
+
+### 10.1 ★实测结论（2026-12-12，包 `0484582`，26.2 + java-25 + metallum）★
+
+**结论：JLI 在 java-25 上能建 VM，能派发主类，能初始化 GL。入口不是瓶颈。**
+
+逐段证据（同一份日志，`lastlog` 2026-12-12 19:54）：
+
+```
+[RT-ENTRY][SWITCH] 设置页切换 JVM 入口 → 强制 JLI（pJLI_Launch）（A2ForceJNIPath=NO）
+[RT-P1] 入口=JLI（java8=0；老 Air 同款；JNI 在 java-8 上会卡死 VM 初始化）
+[A2JVM] J1 dlopen libjli ok path=…/java_runtimes/java-25-openjdk/lib/libjli.dylib
+[A2JVM] J2 JLI_Launch 已调用 argv=51 classpathLen=570 main=dev.airdevs.air2.launch.A2Entry
+[A2JVM] J4 二段式：第二次调用 JLI_Launch（argc=51→50，已去掉 -XstartOnFirstThread）
+[A2-JAVA] A2Entry 启动；启动计划=…/26.2/air2-launch-plan.json
+[A2-JAVA] 启动计划就绪: A2LaunchPlan{mainClass=net.minecraft.client.main.Main, arguments=20, classpath=84, …}
+LIBGL: Initialising gl4es / v1.1.5 / Using GLES 2.0 backend
+---- Minecraft Crash Report ----
+Description: Loading library GLFW
+java.lang.NoSuchMethodError: 'org.lwjgl.system.SharedLibrary org.lwjgl.glfw.GLFW.getLibrary()'
+    at com.mojang.blaze3d.platform.NativeLibrariesBootstrap.loadGlfw(...:284)
+    at net.minecraft.client.main.Main.main(Main.java:142)
+```
+
+要点：
+
+1. **建 VM 成功**（`J1`/`J2`/`J4` 全有，`A2Entry` 已跑）；崩的是 Java 层的 GLFW ——
+   与 JNI 那次**逐字相同**，是 ADR-035 的 classpath 顺序 bug，入口无关。
+2. **`-XstartOnFirstThread` 在第二次调用时被去掉**（`a2_jli_launch.m:318`）。这不是缺陷，
+   是 self 链的适配：主线程在 UIKit runloop 里，带它建 VM 会一直等主线程让出。
+   ⇒ **self 的 JLI 通道 ≠ pojav 需要的 JLI 通道**（后者要求 VM 在主线程建）。
+   这条比「JLI vs JNI」更准确地解释了「两条链入口不能互换」。
+3. **默认不改**：JLI 虽然能跑，但 JNI 路径的真机记录更多，且没有收益
+   （26.2 用 JNI 除了 ADR-035 那个 bug 之外一路走到 `Main.main(142)`）。
+   结论写进 ADR-036，`A2ForceJNIPath` 缺省仍是 `java-8→JLI / 现代→JNI`。
+
+> 剩下要做的只有一件：**换掉 `0484582`，用带 ADR-035 修复的包重跑 S4**。
+> 那次只要进主菜单，26.2 就闭环了 —— 和入口选 JLI 还是 JNI 无关。
 
 ---
 
