@@ -66,6 +66,19 @@ static BOOL ArrayContains(NSArray<NSString *> *haystack, NSString *needle) {
     return NO;
 }
 
+/// 摘掉 code cache 三条（Reserved/Initial/Expansion）—— java-8 与 17+ 的档位不同，
+/// ⑧ 号断言比的是「除 GC 组与 code cache 档位之外完全一致」。
+static void StripCodeCache(NSMutableArray<NSString *> *a) {
+    for (NSInteger i = (NSInteger)a.count - 1; i >= 0; i--) {
+        NSString *s = a[(NSUInteger)i];
+        if ([s hasPrefix:@"-XX:ReservedCodeCacheSize"] ||
+            [s hasPrefix:@"-XX:InitialCodeCacheSize"] ||
+            [s hasPrefix:@"-XX:CodeCacheExpansionSize"]) {
+            [a removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+}
+
 static NSString *Join(NSArray<NSString *> *a) {
     return [a componentsJoinedByString:@" "];
 }
@@ -167,16 +180,16 @@ int main(int argc, const char *argv[]) {
             // 改为显式关闭压缩类指针（依据 iPhone 17 Pro 崩溃报告 + 老线 JavaLauncher.m:2563/3469 的已验证行为）。
             @"-XX:-UseCompressedClassPointers",
             @"-Xss1m", @"-XX:SoftRefLRUPolicyMSPerMB=250",
-            // ★JIT/代码缓存组（老线 JavaLauncher.m:2327-2384 已验证）：Java 8 只有 Unlock，
-            //   且没有 MirrorMappedCodeCache（Java 8 的 libjvm 不认，老线 ISSUE-FIX #70）。
             @"-XX:+UnlockExperimentalVMOptions",
             @"-XX:+DisablePrimordialThreadGuardPages",
-            // ★2026-10-24★ code cache 默认回到 64m：libjvm 的「[JIT26] Requesting N MB for JIT
-            //   mapping」跟随 code cache 大小 ⇒ 16m 会让它只讨 16MB JIT 区（与老 Air 的 64MB 不符）。
-            @"-XX:ReservedCodeCacheSize=64m",
-            @"-XX:InitialCodeCacheSize=2m",
-            @"-XX:CodeCacheExpansionSize=1m",
-            @"-Xlog:init=debug:stderr",
+            // ★2026-12-12★ java-8 默认 32m（1.12.2 的 Chunk::new OOM：64m 会让 C2 一次要 64MB
+            //   连续内存；10-25 用 16m 修过、12-05 改回 64m 又带回来）。Initial 跟 16m，步长 4m。
+            @"-XX:ReservedCodeCacheSize=32m",
+            @"-XX:InitialCodeCacheSize=16m",
+            @"-XX:CodeCacheExpansionSize=4m",
+            // ★2026-12-05★ java-8（Corretto 8u472）也必须下发 MirrorMappedCodeCache：
+            //   缺它 ⇒ 退回普通 mmap，call_stub 卡在 code cache +0xc0。
+            @"-XX:+MirrorMappedCodeCache",
         ];
         ok(ArrayEquals(j8, want8),
            [NSString stringWithFormat:@"Java 8 档选项表逐项/逐位置一致（实际 %lu 条：%@）",
@@ -202,7 +215,6 @@ int main(int argc, const char *argv[]) {
             @"-XX:InitialCodeCacheSize=2m",
             @"-XX:CodeCacheExpansionSize=1m",
             @"-XX:+MirrorMappedCodeCache",
-            @"-Xlog:init=debug:stderr",
         ];
         ok(ArrayEquals(j25, want17),
            [NSString stringWithFormat:@"Java 25 档选项表逐项/逐位置一致（实际 %lu 条：%@）",
@@ -222,8 +234,11 @@ int main(int argc, const char *argv[]) {
         // 而「去掉 G1 后与 Java 8 档一致」这条断言本身依然有效。
         NSUInteger g1Start = [j25NoGC indexOfObject:@"-XX:+UnlockExperimentalVMOptions"];
         ok(g1Start != NSNotFound, @"Java 17+ 档里能找到 G1 组起点（-XX:+UnlockExperimentalVMOptions）");
-        // ★两档差异 = G1 组（4 条）+ MirrorMappedCodeCache（仅 Java≥17）★ ⇒ 两处都摘掉再比
-        [j25NoGC removeObject:@"-XX:+MirrorMappedCodeCache"];
+        // ★两档差异 = G1 组（4 条）+ code cache 档位（java-8 32/16/4m，17+ 64/2/1m）★
+        //   MirrorMappedCodeCache 两档都有（2026-12-05 起 java-8 也下发），不是差异项。
+        //   ⇒ 比之前两边都摘掉 code cache 三条，剩下的应当逐项相同。
+        StripCodeCache(j25NoGC);
+        StripCodeCache(want8b);
         g1Start = [j25NoGC indexOfObject:@"-XX:+UnlockExperimentalVMOptions"];
         if (g1Start != NSNotFound && g1Start + 4 <= j25NoGC.count) {
             [j25NoGC removeObjectsInRange:NSMakeRange(g1Start, 4)];
@@ -243,7 +258,7 @@ int main(int argc, const char *argv[]) {
         //   这里验的是“两档除 GC 组外内容完全相同”，顺序不参与判定）
         ok(ArrayEquals([j25NoGC sortedArrayUsingSelector:@selector(compare:)],
                        [want8b sortedArrayUsingSelector:@selector(compare:)]),
-           [NSString stringWithFormat:@"去掉 G1 4 条后与 Java 8 档逐项相同（实际：%@）", Join(j25NoGC)]);
+           [NSString stringWithFormat:@"去掉 G1 4 条与 code cache 档位后与 Java 8 档逐项相同（实际：%@）", Join(j25NoGC)]);
 
         // ================================================================= ⑨
         printf("[⑨] 边界：memoryMB<=0 时不下发任何堆指令（既有语义不变）\n");
