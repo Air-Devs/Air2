@@ -1445,3 +1445,78 @@
   2. ✅ `A2RuntimeBundleCheck`：清单自检（19 项，分必需/按需）+ `[BUNDLE]` 判据行；
   3. ✅ `DEVICE-TEST-PLAN` 新增 T8（现代版本强制 JLI）；
   4. ⬜ 真机验证：26.2 强制 JLI ⇒ 看 `[RT-ENTRY] 按次/偏好` 行 + 是否进主菜单。
+
+---
+
+## ADR-035：front 项里「自研 GLFW」与「补丁 jar」的先后，必须按 lwjglx 档分流
+
+- **状态**：已接受（2026-12-12，真机当天）
+- **日期**：2026-12-12
+- **背景**：
+  真机装 0484582 跑 S4（26.2 + metallum + java-25，B1 同参）时，建 VM 成功、
+  `A2Entry.main` 已派发，然后在 **Java 层**崩：
+
+  ```
+  Description: Loading library GLFW
+  java.lang.NoSuchMethodError: 'org.lwjgl.system.SharedLibrary org.lwjgl.glfw.GLFW.getLibrary()'
+      at com.mojang.blaze3d.platform.NativeLibrariesBootstrap.loadGlfw(...:284)
+  ```
+
+  本次 classpath（日志原样）：
+  `air2-launch.jar : air2-ownglfw.jar : air2-lwjgl-patch.jar : lwjgl-341/*`
+  B1 存档（`docs/baseline/B1-2026-12-05-argv.txt:45`）：
+  `air2-launch.jar : air2-lwjgl-patch.jar : air2-ownglfw.jar : lwjgl-341/*`
+
+  两个 jar 都提供 `org.lwjgl.glfw.GLFW`，谁在前谁生效。差别就这一处。
+
+- **根因（两层，都要写清）**：
+  1. **能力差**：补丁 jar（复用线）**有** `GLFW.getLibrary()`（`GLFW.java:627`），
+     自研 GLFW（净室线）**没有** —— 它按「lwjglx 实际调用的成员」校准，而
+     `getLibrary()` 只有 MC 26.x 的 `NativeLibrariesBootstrap` 用。
+  2. **顺序是谁改的**：`72a02de`（2026-12-06，1.12.2 KW/gl4es 起）把
+     `addObject:patchJarPath` 从「自研 GLFW 之前」移到「之后」，理由写在提交里：
+     1.12.2 走 `lwjgl-333 + lwjglx` 后，补丁 jar 的 GLFW 先命中会在 `glfwInit`
+     抛 `ExceptionInInitializerError`（2026-12-05 lastlog-64）。
+     改完 1.12.2 通过，**26.2 没有复测** —— 而 B1 的 26.2 正是靠「补丁在前」跑通的。
+
+- **决定**：
+  顺序不做全局常量，改为按 LWJGL 档分流，判据落在契约层
+  （`A2LaunchFrontPrefersOwnGlfw(lwjglDir)`，`Air2/Utils/A2LaunchContract.m`）：
+
+  | `lwjglDir` | 对应版本 | 顺序 |
+  |---|---|---|
+  | `lwjgl-333` | ≤1.12.2（lwjglx） | `ownGlfw → patch` |
+  | `lwjgl-331` / `341` / `343` | 1.13+（含 26.2/26.3） | `patch → ownGlfw`（= B1 顺序） |
+
+  每次启动打一行判据：`[A2-FRONT] 顺序=patch→ownGlfw（lwjglDir=lwjgl-341）`。
+  理由：顺序错了不会在构建期报错，只会在真机上以 `NoSuchMethodError` /
+  `ExceptionInInitializerError` 出现，而那两种错误在日志里**都不指向 classpath**。
+
+- **为什么不全局回到「补丁在前」**：
+  1.12.2 会退回 lastlog-64 的失败（`glfwInit` 处 `ExceptionInInitializerError`）。
+  两条证据各自只覆盖一档，合并成一个全局常量必然打哑另一档。
+
+- **为什么不是「给自研 GLFW 补一个 `getLibrary()`」**：
+  补丁 jar 的 `getLibrary()` 返回 `MacOSXLibraryDL(..., RTLD_DEFAULT)`，语义是
+  「从进程全局符号找 `pojav*`」——补一个同名方法容易，但要保证 26.x 后续每一个
+  新 API 都能在净室最小集里真寻址，就得把补丁 jar 整个实现一遍。
+  而补丁 jar 本来就是 26.2 的完整实现，且已被 B1 真机验证 ⇒ 让它在 26.2 生效，
+  比让自研最小集去追 26.x 的 API 面更稳。
+
+- **代价与边界**：
+  - 1.13–1.20 也回到「补丁在前」= 12-06 之前的老行为（那时 1.20.1~26.3 都这么跑）；
+  - 自研 GLFW 仍参与所有版本（只是位置不同），`lwjgl-333` 档的覆盖不变；
+  - 若将来 1.12.2 换档（不再走 333），`A2LaunchFrontPrefersOwnGlfw` 是唯一改动点。
+
+- **落地**：
+  1. ✅ `A2LaunchFrontPrefersOwnGlfw`（契约层纯函数，头文件写两条真机证据）；
+  2. ✅ `A2LaunchRunner` 按它拼 front + `[A2-FRONT]` 判据行；
+  3. ✅ `tests/Backend/front_order_tests.m`（9 条：333 三形态 / 331·341·343·lwjgl-2 / nil·空·`/`）；
+  4. ✅ `BASELINE.md` 把「classpath 顺序」写进 B1 的固定锚点；
+  5. ✅ `DEVICE-TEST-RUNBOOK` / `DEVICE-TEST-PLAN` 的 S4 判据加 `[A2-FRONT]` 行。
+
+- **回归窗口（如实记）**：
+  2026-12-06 → 2026-12-12，B1 组合在 mainline 与本分支上**实际是破的**，
+  因为没人复跑 B1（`check_baseline_log.py` 能抓到 —— 它在这次日志上报了
+  `argv 与存档逐条对比：2 条不同`，其中第 [44] 条就是 classpath）。
+  这不是「双后端改坏了自研链」，而是「自研链自己的回归闸门没被执行」。

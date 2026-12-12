@@ -1427,3 +1427,26 @@ python3 scripts/check_wiring_readiness.py    # 当前 4 / 4（2026-12-08）
 而答案只需要列一下包里有什么。装完包先点它，再谈别的。
 
 细节与失败归因表见 `docs/DEVICE-TEST-PLAN.md` §10（T8）与 §5（T3）。
+
+### 13.7 ★真机第一天撞到的第一个真 bug：classpath 里两个 GLFW jar 的先后★（2026-12-12，ADR-035）
+
+装 `0484582` 跑 S4（26.2 + metallum + java-25，B1 同参），建 VM 成功、`A2Entry.main`
+已派发，然后在 Java 层崩：
+
+```
+Loading library GLFW
+java.lang.NoSuchMethodError: 'org.lwjgl.system.SharedLibrary org.lwjgl.glfw.GLFW.getLibrary()'
+    at com.mojang.blaze3d.platform.NativeLibrariesBootstrap.loadGlfw(...:284)
+```
+
+- **不是**后端问题、**不是**入口问题、**不是**渲染器问题：`[A2-FRONT]` 那行的顺序错了。
+- `air2-ownglfw.jar`（净室最小集）与 `air2-lwjgl-patch.jar`（复用线）**都**提供
+  `org.lwjgl.glfw.GLFW`，谁在 classpath 前面谁生效；`getLibrary()` 只有后者有。
+- 顺序是 12-06（`72a02de`，1.12.2 KW 起）全局翻成「自研在前」的，当时**没复测 26.2**。
+  B1（12-05，`6e33ed8`）的顺序是「补丁在前」—— 所以「mainline 能跑 26.2」指的是
+  12-06 之前的 mainline，**不是现在的 mainline**（现在的 mainline 与本分支同码，同样会崩）。
+- 现在按档分流：`lwjgl-333`（≤1.12.2）自研在前；其余档补丁在前。
+  判据 `[A2-FRONT] 顺序=…（lwjglDir=…）` 每次启动都打，`check_baseline_log.py`
+  也把它算作 B1 的第 9 项（老日志没有该行则跳过）。
+
+> 结论一句话：**「26.2 崩在 GLFW」先看 `[A2-FRONT]`，别先怀疑渲染器或 JVM 入口。**

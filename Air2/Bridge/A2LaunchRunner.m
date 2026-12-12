@@ -437,31 +437,30 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
     // ---- front 项：启动核心 jar + 自研 GLFW jar + LWJGL 补丁 jar ----
     // 三类都必须最先，才能盖住 libs/lwjgl-<ver>/* 里的官方同名类
     // （自研 GLFW jar 覆盖 org.lwjgl.glfw.GLFW / Callbacks / GLFWNativeCocoa）。
-    // ★顺序有语义（2026-12-05 lastlog-64）★：自研 GLFW 必须排在补丁 jar 之前，
-    //   否则 air2-lwjgl-patch.jar 的同名 GLFW 先被类加载器命中，它仍走 Pojav 的
-    //   pojavInit（GLFW.java:614）⇒ 1.12.2 在 glfwInit 处 ExceptionInInitializerError。
-    //   正确顺序：entryJar → ownGlfwJar → patchJar → libs/lwjgl-<ver>/*。
-    // 自研 GLFW jar 与补丁 jar 同目录（<App>/Java/）⇒ 由 entryJarPath 所在目录推出；
-    // 文件不存在则跳过（回退官方实现，不阻断启动）。
+    // ★自研 GLFW 与补丁 jar 的先后按档分流（2026-12-12）★ —— 两个 jar 都提供
+    //   `org.lwjgl.glfw.GLFW`，谁在前谁生效，而覆盖面不同：
+    //     · 补丁 jar 有 `GLFW.getLibrary()`；26.2 的 NativeLibrariesBootstrap.loadGlfw
+    //       在类链接期直接调它 ⇒ 自研 GLFW 在前时 26.2 抛 NoSuchMethodError。
+    //     · 自研 GLFW 按 lwjglx 的调用面校过，没有 `getLibrary()`；lwjglx 档若用
+    //       补丁 jar 的 GLFW，会在 glfwInit 抛 ExceptionInInitializerError（lastlog-64）。
+    //   ⇒ `lwjgl-333`（≤1.12.2）自研在前；其余档（331/341/343）补丁在前（B1 基线顺序）。
+    //   判据由 `A2LaunchFrontPrefersOwnGlfw()` 给（契约层，单测钉住）。
+    //   曾经全局「自研在前」：12-06 为 1.12.2 改的，同时把 26.2 打哑了（没人复测 26.2）。
+    const BOOL ownGlfwFirst = A2LaunchFrontPrefersOwnGlfw(lwjglDir);
     NSMutableArray<NSString *> *frontItems = [NSMutableArray array];
     if (entryJarPath.length > 0) [frontItems addObject:entryJarPath];
+    // ★非 lwjglx 档：补丁 jar 先入（26.2 的 getLibrary 在它身上）★
+    if (!ownGlfwFirst && patchJarPath.length > 0) [frontItems addObject:patchJarPath];
     if (entryJarPath.length > 0) {
         NSString *ownGlfwJar = [[entryJarPath stringByDeletingLastPathComponent]
                                 stringByAppendingPathComponent:A2LaunchJavaOwnGlfwJarName];
-        // ★2026-11-01★ 自研 GLFW 只服务 1.13+（LWJGL3 官方 jar 缺 iOS 适配那条线）；
-        //   1.12 及更早用的是 libs/lwjgl-2 里的 Pojav fat jar，它自带完整 GLFW，
-        //   再叠自研的最小集会把 GLFW 顶掉（真机现象：NoSuchMethodError glfwSetWindowPos）。
-        //   判据用目录名：lwjgl-2 ⇔ MC ≤1.12（A2LaunchPickLWJGLDir 的口径）。
-        // ★↑这段是 2026-11-01 之前的历史口径，已被下面两段推翻，别照它理解现状↑★
-        //   `A2LaunchPickLWJGLDir` 的 `wantsLWJGL2 = NO` 之后，`lwjglDir` 再不会是 `lwjgl-2`
-        //   ⇒ 1.12.2 现在也走 lwjgl-333 + lwjglx，自研 GLFW 覆盖对它是**生效**的。
-        // ★2026-11-01★ 自研 GLFW 已补齐 1.12 链路实际调用的 8 个方法（含 glfwSetWindowPos），
-        //   verify 判据「链路引用 50 个成员 / 缺 0」全绿 ⇒ 恢复对所有版本加载。
-        const BOOL ownGlfwApplies = YES;
-        if (ownGlfwApplies && [NSFileManager.defaultManager fileExistsAtPath:ownGlfwJar]) {
+        // 自研 GLFW jar 与补丁 jar 同目录（<App>/Java/）⇒ 由 entryJarPath 所在目录推出；
+        // 文件不存在则跳过（回退官方实现，不阻断启动）。
+        // ★历史（别再按它理解现状）★ 2026-11-01 之前自研 GLFW 只服务 1.13+，因为那时
+        //   ≤1.12 走 lwjgl-2 fat jar；`A2LaunchPickLWJGLDir` 的 `wantsLWJGL2 = NO` 之后
+        //   1.12.2 也走 lwjgl-333 + lwjglx，自研 GLFW 覆盖对它同样生效（现由顺序分流保证）。
+        if ([NSFileManager.defaultManager fileExistsAtPath:ownGlfwJar]) {
             [frontItems addObject:ownGlfwJar];
-        } else if (!ownGlfwApplies) {
-            [A2Log log:@"[A2-LAUNCH] 1.12 及更早不加载自研 GLFW（改用 lwjgl-2 内 self 的完整 GLFW）"];
         } else {
             [A2Log log:@"[A2-LAUNCH] 自研 GLFW jar 不在包内：%@（回退官方 org.lwjgl.glfw.*）", ownGlfwJar];
         }
@@ -481,10 +480,17 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
             }
         }
     }
-    // ★补丁 jar 必须排在自研 GLFW 之后★：只补非 GLFW 的 LWJGL 类；
-    //   同名 GLFW/Callbacks/GLFWNativeCocoa 由 air2-ownglfw.jar 优先。
-    if (patchJarPath.length > 0) [frontItems addObject:patchJarPath];
+    // ★lwjglx 档：补丁 jar 排在自研 GLFW 之后★（1.12.2 的 glfwInit 必须命中自研实现）。
+    //   非 lwjglx 档的补丁 jar 已在最前面入列（见上），这里只补 lwjglx 档。
+    if (ownGlfwFirst && patchJarPath.length > 0) [frontItems addObject:patchJarPath];
     NSString *frontJar = [frontItems componentsJoinedByString:@":"];
+
+    // ★判据行★：顺序错了不会有构建期报错，只会在真机上以 NoSuchMethodError /
+    //   ExceptionInInitializerError 出现，而那两种错误在日志里都不指向 classpath。
+    //   ⇒ 每次启动都把「选了哪种顺序、依据哪个档」写进 lastlog，现场一眼可判。
+    [A2Log criterion:@"[A2-FRONT] 顺序=%@（lwjglDir=%@）",
+     ownGlfwFirst ? @"ownGlfw→patch" : @"patch→ownGlfw",
+     lwjglDir.lastPathComponent.length ? lwjglDir.lastPathComponent : @"(未选)"];
 
     // P3c-3：插件 classpath 只追加，不替换宿主 front / libraries。重复的 front 项跳过。
     if (extraClassPathEntries.count > 0) {

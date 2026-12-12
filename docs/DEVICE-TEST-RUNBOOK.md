@@ -21,10 +21,10 @@
 | S1 | 装包 + 首启 + 建/进实例 | 10 min（干净设备 +40~90） | 能进 App，日志能导出 | 停 |
 | S2 | **包内自检** | 1 min | `[BUNDLE] ok=1 required=5/5` | 停 |
 | S3 | 后端开关链路 | 2 min | `probe provider=installed armed=1` | 记下来，继续 |
-| S4 | **自研链开关 + 26.2 基线** | 12 min | 基线脚本 **8/8 PASS**、argv=46 | 停 |
+| S4 | **自研链开关 + 26.2 基线** | 12 min | 基线脚本 **9/9 PASS**、argv=46 | 停 |
 | S5 | 1.12.2 回归 | 15 min | 进主菜单 + `[A2-GL2]` 有段 | 记下来，继续 |
 | **S6** | ★**强制 JLI 起 26.2**★ | 12 min | `[RT-P1] 入口=JLI` + 进主菜单 | — 这条本身就是要的答案 |
-| S7 | 切回「自动」+ 复跑基线 | 8 min | 同 S4 的 8/8 | 停（说明开关没切回来） |
+| S7 | 切回「自动」+ 复跑基线 | 8 min | 同 S4 的 9/9 | 停（说明开关没切回来） |
 | S8 | 1.13.2 / 1.14.4 / 1.16.5（sfpew） | 每版 20–30 min | `[A2-SFPEW] 已加载` + 进主菜单 | 记下来，继续 |
 | S9 | 稳定性 3 项 | 20 min | 无崩溃、能重复 | 记下来 |
 
@@ -175,7 +175,7 @@ python3 scripts/check_baseline_log.py <日志> \
     --baseline B1 --argv-archive docs/baseline/B1-2026-12-05-argv.txt
 ```
 
-**算过（8 项全 PASS）**：
+**算过（9 项全 PASS）**：
 
 | 锚点 | 期望 | 变了说明什么 |
 |---|---|---|
@@ -183,12 +183,13 @@ python3 scripts/check_baseline_log.py <日志> \
 | `[A2-LAUNCH] 自研链启动：… argv=46 条` | **46** | 入口包装层塞了参数 |
 | `[A2JVM-DIAG] argv 共 45 条` | **45** | 同上（45 options + mainClass） |
 | `[RT-P1] classpath 对齐(R4 == margv 展开)：5 条` | **5** | 通配没展开 ⇒ 后面必 NoClassDefFoundError |
+| `[A2-FRONT] 顺序=patch→ownGlfw（lwjglDir=lwjgl-341）` | 逐字（12-12 起有；老包没有这行） | 顺序反了 ⇒ 26.2 在 `NativeLibrariesBootstrap` 抛 `NoSuchMethodError: GLFW.getLibrary()`（自研 GLFW 顶掉了补丁 jar） |
 | 建 VM 线程 | 大栈 8MB | 线程策略被动了 |
 | `a2_launch_jvm_with_argv` rc | `0` | 建 VM 失败 |
 | 首帧 / 进世界 | 有 | — |
 | 存活 | ≥ 120s | 只记"能进"不记"稳" |
 
-- [ ] 脚本输出 8/8 PASS，且**把这一行抄下来**：`argv=____`、`classpath=____`
+- [ ] 脚本输出 9/9 PASS，且**把这一行抄下来**：`argv=____`、`classpath=____`
 
 **不过怎么办**：
 
@@ -198,6 +199,7 @@ python3 scripts/check_baseline_log.py <日志> \
 | 一条 `[A2-LAUNCH]` 都没有 | UI → 启动链断在启动前 | 与后端无关，先查启动按钮那条路 |
 | argv ≠ 46 | 参数组装被改 | `git diff origin/merge14-mainline -- Natives/Context/a2_launch.m` 逐行看 |
 | 有 argv、rc≠0 | 建 VM 失败 | 看 `[A2JVM]` 之后的 `dlerror` 原文 |
+| 崩在 `Loading library GLFW` + `NoSuchMethodError: GLFW.getLibrary()` | **front 顺序反了**（不是渲染器、不是入口） | 看 `[A2-FRONT]`：应为 `patch→ownGlfw`；写成 `ownGlfw→patch` 就是它（ADR-035） |
 | rc=0 但无首帧 | 渲染器 / Metal 层 | **不是本轮改动**，记下来 |
 
 > ★S4 不过就不要做 S6★。S6 的价值全在"与 S4 同参、只换入口"这个单变量上。
@@ -275,10 +277,10 @@ python3 scripts/check_baseline_log.py <日志> \
 ```bash
 python3 scripts/check_baseline_log.py <日志> \
     --baseline B1 --argv-archive docs/baseline/B1-2026-12-05-argv.txt
-grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只看 8/8★
+grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只看 9/9★
 ```
 
-- [ ] 8/8 PASS **且** grep 到 `[RT-P1] 入口=JLI`
+- [ ] 9/9 PASS **且** grep 到 `[RT-P1] 入口=JLI`
 - [ ] 结论登记（勾一个）：
   - [ ] **成功** ⇒「Pojav 链能不能建 VM」有答案了：**能**。剩下的只是 Java 侧取舍（S3/S7）
   - [ ] **失败** ⇒ 入口不是 Pojav 的价值所在；价值转 Java 侧（`JavaLauncher`），Phase 2 优先级要重估
@@ -306,11 +308,11 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 2. 日志应出现 `A2ForceJNIPath=未设(自动)`（★注意：是"未设"，不是 `NO`★）。
 3. 再启动一次 26.2，跑 §5.2 的同一条命令。
 
-**算过**：又是 8/8 PASS。
+**算过**：又是 9/9 PASS。
 
 - [ ] 值文本 = 自动
 - [ ] 日志 `A2ForceJNIPath=未设(自动)`
-- [ ] 基线 8/8
+- [ ] 基线 9/9
 
 **不过怎么办**：切了但仍 `A2ForceJNIPath=NO`/`YES` ⇒ 三态行没 `removeObjectForKey`，
 这是设置页 bug（单测里有钉，但真机值另说），先手动记下来。
@@ -361,7 +363,7 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 
 单次进游戏只证明"能跑"，不证明"稳"。
 
-- [ ] **9.1 存活 120s**：同 S4 的 `--min-alive 120`（已在 8 项判据里）
+- [ ] **9.1 存活 120s**：同 S4 的 `--min-alive 120`（已在 9 项判据里）
 - [ ] **9.2 冷启动 ×5**：同实例连续启 5 次，看第 2 次起有没有状态残留
 - [ ] **9.3 后台 → 前台 ×3**：切出去 30 秒再回来
 - [ ] **9.4 连续点两次启动**：第二次**必须**提示"请重启 App"，**不能**原地重建 VM（单进程只能建一次 VM，O1）
@@ -376,7 +378,7 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 | 触发 | 立即停 | 为什么 |
 |---|---|---|
 | S2 `ok=0` 有缺必需项 | 全部停 | 后面每条失败都可能是包的问题，测了也归因不了 |
-| S4 拿不到 8/8 | 停 S6/S8 | 没有对照组，S6 成功失败都说不清 |
+| S4 拿不到 9/9 | 停 S6/S8 | 没有对照组，S6 成功失败都说不清 |
 | 同一现象连续两次"重启就好" | 停，先把日志存齐 | 说明是不稳定复现，现场继续试只会丢证据 |
 | 设备发烫 / 掉到 20% 电 | 停 | 限频会让 S9 的存活判据失真 |
 
@@ -452,7 +454,7 @@ grep -h '\[A2-SFPEW\]' S8-*.txt
 
 ```
 S2 看 ok=1        → 包对不对
-S4 看 8/8 + 46    → 基线还在不在
+S4 看 9/9 + 46    → 基线还在不在
 S6 看 入口=JLI    → 双后端第一层（★脚本不判这个，必须手 grep★）
 S7 看 未设(自动)  → 开关切回来了没有
 S8 看 已加载 path → sfpew 真的进来了没有

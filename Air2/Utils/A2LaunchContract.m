@@ -16,6 +16,16 @@ NSString *const A2LaunchJavaEntryJarName      = @"air2-launch.jar";
 NSString *const A2LaunchJavaPatchJarName      = @"air2-lwjgl-patch.jar";
 NSString *const A2LaunchJavaOwnGlfwJarName    = @"air2-ownglfw.jar";
 
+// ★判据实现（声明与两份真机证据见头文件）★
+// 只认目录名的**最后一段**：调用方传进来的是完整路径（`<App>/libs/lwjgl-333`）。
+// 尾斜杠先去掉 —— `hasSuffix:` 对 "…/lwjgl-333/" 会失配，那是静默错档。
+BOOL A2LaunchFrontPrefersOwnGlfw(NSString *lwjglDir) {
+    NSString *trimmed = [lwjglDir stringByTrimmingCharactersInSet:
+                         [NSCharacterSet characterSetWithCharactersInString:@"/"]];
+    NSString *name = trimmed.lastPathComponent;
+    return [name isEqualToString:@"lwjgl-333"];
+}
+
 const NSInteger A2LaunchPlanSchema = 1;
 
 // ★系统属性名★（读取方 = 复用线覆盖层 GLFW 的静态块；见 A2LaunchContract.h 的注解）

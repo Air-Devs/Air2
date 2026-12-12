@@ -36,6 +36,11 @@ CHECKS = {
         ("argv-count", "argv 条数 = 46", True),
         ("vm-thread", "建 VM 线程 = 大栈(8MB)", True),
         ("vm-rc", "a2_launch_jvm_with_argv 返回 rc=0", True),
+        # ★classpath 里两个 GLFW jar 的先后（ADR-035）★：26.2 的 NativeLibrariesBootstrap
+        #   在类链接期调 `GLFW.getLibrary()`，只有补丁 jar 有它。顺序反了会在 Java 层
+        #   抛 NoSuchMethodError —— 那不是「26.2 起不来」，是「装错了顺序」。
+        #   老日志（12-12 之前）没有这一行 ⇒ 跳过，不冤枉历史录制。
+        ("front-order", "front 顺序 = patch→ownGlfw（B1 形状）", True),
         ("first-frame", "首帧（Setting user / graphics backend）", True),
         ("world", "进入世界（Preparing spawn area / Loaded N advancements）", True),
         ("no-crash", "无崩溃", True),
@@ -123,6 +128,23 @@ def check_b1(text, min_alive):
     rc = grab(r"a2_launch_jvm_with_argv 返回 rc=(-?\d+)", text, cast=int)
     results.append(("vm-rc", rc_ok, f"rc={rc}" if rc is not None else "没有建 VM 返回行"))
 
+    # ★front 顺序★（ADR-035）：B1 的形状是 lwjgl-341 ⇒ patch 在前。
+    #   两种「不该 FAIL」的情况要分开：
+    #     · 老日志没有这一行（12-12 之前录的）⇒ 跳过，别把历史样本判成错；
+    #     · 行在、方向也对 ⇒ 通过。
+    #   只有「行在、方向反了」才 FAIL —— 那正是 12-06~12-12 把 26.2 打哑的形态。
+    front = re.search(r"\[A2-FRONT\] 顺序=(\S+?)（lwjglDir=([^）]*)）", text)
+    if front is None:
+        results.append(("front-order", True, "老日志没有 [A2-FRONT] 行（跳过）"))
+    else:
+        order, lwjgl = front.group(1), front.group(2)
+        results.append((
+            "front-order",
+            order == "patch→ownGlfw",
+            f"顺序={order}（{lwjgl}）" if order == "patch→ownGlfw"
+            else f"顺序={order}（{lwjgl}）⇒ 26.2 会 NoSuchMethodError：GLFW.getLibrary() 只在补丁 jar 里",
+        ))
+
     first = bool(re.search(r"Using graphics backend|Setting user:", text))
     results.append(("first-frame", first, "首帧已出现" if first else "没有首帧标志"))
 
@@ -188,7 +210,7 @@ def self_test():
       2. 全锚点但存活不足 —— 证明不会把「启动成功」当成「基线通过」；
       3. 没有 tap —— 证明能识别「这次根本没录」，而不是报一堆缺锚点。
     """
-    def log(alive, tap=True, world=True):
+    def log(alive, tap=True, world=True, front="patch→ownGlfw"):
         lines = []
         if tap:
             lines.append("[2026-12-05 下午5:58:56.142] [A2-LAUNCH] tap：启动链开关=开 版本=26.2")
@@ -197,6 +219,10 @@ def self_test():
             "[RT] [A2JVM] 建 VM 线程=大栈(8MB)",
             "[RT] [A2JVM] R5 JNI_CreateJavaVM 返回 rc=0",
             "[2026-12-05 下午5:58:58.219] [A2-LAUNCH] a2_launch_jvm_with_argv 返回 rc=0",
+        ]
+        if front is not None:
+            lines.append("[RT] [A2-FRONT] 顺序=%s（lwjglDir=lwjgl-341）" % front)
+        lines += [
             "[06:59:02] [Render thread/INFO]: Setting user: u",
             "[06:59:02] [Render thread/INFO]: Using graphics backend Metal",
         ]
@@ -212,6 +238,10 @@ def self_test():
         ("存活不足", log(42), False),
         ("没点启动", log(130, tap=False), False),
         ("没进世界", log(130, world=False), False),
+        # 顺序反了 = 12-06~12-12 把 26.2 打哑的形态（ADR-035）。
+        ("front 顺序反了", log(130, front="ownGlfw→patch"), False),
+        # 老日志没有该行 ⇒ 必须仍然通过，否则历史样本全成「不成立」。
+        ("老日志无 [A2-FRONT] 行", log(130, front=None), True),
     ]
 
     bad = 0

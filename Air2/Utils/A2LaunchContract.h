@@ -45,6 +45,28 @@ FOUNDATION_EXPORT NSString *const A2LaunchJavaPatchJarName;
 /// `libs/lwjgl-<ver>/*` 之前（与补丁 jar 同列 front 项）。缺该 jar 时自动跳过（回退官方实现）。
 FOUNDATION_EXPORT NSString *const A2LaunchJavaOwnGlfwJarName;
 
+/// ★front 项里「自研 GLFW jar」与「LWJGL 补丁 jar」谁在前★（按 `lwjglDir` 档分流）。
+///
+/// 两个 jar 都提供 `org.lwjgl.glfw.GLFW`，classpath 上谁在前谁生效，而它们各自的
+/// 覆盖范围不同：
+///   · 补丁 jar（`air2-lwjgl-patch.jar`，复用线）：**有** `GLFW.getLibrary()`。
+///     MC 26.2 的 `NativeLibrariesBootstrap.loadGlfw` 在类链接期直接调它
+///     ⇒ 自研 GLFW 在前时 26.2 抛 `NoSuchMethodError`（真机 2026-12-12）。
+///   · 自研 GLFW（`air2-ownglfw.jar`，净室线）：覆盖面按 `lwjgl-lwjglx.jar` 的
+///     调用面校过（`JavaApp/scripts/ownglfw_verify.py` 第 ⑥ 项），**没有** `getLibrary()`；
+///     而 lwjglx 那一档用补丁 jar 的 GLFW 会在 `glfwInit` 抛 `ExceptionInInitializerError`
+///     （真机 2026-12-05 lastlog-64）。
+///
+/// 所以顺序不能全局固定，只能按档分流：
+///   · `lwjgl-333`（≤1.12.2，lwjglx 档）⇒ 自研 GLFW 在前；
+///   · 其余档（331 / 341 / 343，含 26.x）⇒ 补丁 jar 在前（= B1 真机基线的顺序）。
+///
+/// ★这条判据住在这里而不是 Runner 里★：它是「两个 jar 的能力差」，属于契约；
+/// 且纯函数能被 `tests/Backend/front_order_tests.m` 钉住 —— 顺序错了不会崩在
+/// 构建期，只会在真机上以 NoSuchMethodError / ExceptionInInitializerError 出现，
+/// 而那两种错误在日志里都不指向 classpath。
+FOUNDATION_EXPORT BOOL A2LaunchFrontPrefersOwnGlfw(NSString * _Nullable lwjglDir);
+
 /// 启动计划 JSON 的 schema（与 Java 侧 `A2LaunchPlan.SCHEMA_VERSION` 必须一致，否则 Java 侧直接失败）。
 FOUNDATION_EXPORT const NSInteger A2LaunchPlanSchema;
 

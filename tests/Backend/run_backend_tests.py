@@ -59,6 +59,9 @@ IMPL_SETTINGS_VALUE = os.path.join(SETTINGS, "A2SettingsValue.m")
 # Utils 叶子层（A2LaunchMemory = 「-Xmx 怎么算」的唯一实现）。纯 Foundation。
 UTILS             = os.path.join(ROOT, "Air2", "Utils")
 IMPL_LAUNCH_MEMORY = os.path.join(UTILS, "A2LaunchMemory.m")
+# 启动链跨层契约常量 + front 顺序判据（A2LaunchFrontPrefersOwnGlfw）。
+# 纯 Foundation，无对象依赖 ⇒ 可单独链接。
+IMPL_LAUNCH_CONTRACT = os.path.join(UTILS, "A2LaunchContract.m")
 
 # 后端协议与门面所在目录（Air2/Player/Backends/A2GameBackend.h + A2PojavBackend.*）。
 BACKENDS          = os.path.join(ROOT, "Air2", "Player", "Backends")
@@ -136,6 +139,12 @@ PROGRAMS = [
     ("settings_value_tests",
      [IMPL_SETTINGS_VALUE],
      os.path.join(HERE, "settings_value_tests.m")),
+    # front 项顺序（自研 GLFW ⇄ LWJGL 补丁 jar）。失败形态只在真机上出现
+    # （26.2 NoSuchMethodError / 1.12.2 ExceptionInInitializerError），且日志不指向
+    # classpath ⇒ 必须用单测把「哪个档该谁在前」钉在构建期。
+    ("front_order_tests",
+     [IMPL_LAUNCH_CONTRACT],
+     os.path.join(HERE, "front_order_tests.m")),
     # 后端协议的形状看门狗。协议头没有实现、也没人 import —— 也就是说它
     # **从不参与编译**。这个 mock 实现让它被编一次，并且一旦有人给协议加
     # 第四个 required 方法，这里会缺实现而直接编不过。

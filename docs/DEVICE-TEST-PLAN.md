@@ -29,7 +29,7 @@
 | # | 测什么 | 前置 | 通过判据（一句话） | 归因层 | 估时 |
 |---|---|---|---|---|---|
 | T0 | 打出"可测的包" | 无（离线） | 包内四套 JRE + sfpew + pojav 三件套 | 打包 | 0.5 天 |
-| T1 | **self 回归 26.2**（B1） | T0 | `check_baseline_log.py` 8/8 PASS，argv=46 | 自研链 | 10 min |
+| T1 | **self 回归 26.2**（B1） | T0 | `check_baseline_log.py` 9/9 PASS，argv=46 | 自研链 | 10 min |
 | T2 | self 回归 1.12.2（LWJGL 3.3.3 + lwjglx） | T0（需 java-8） | 进主菜单 | 低版本链 | 15 min |
 | T3 | **包内自检**（App 内点一下） | T0 | `[BUNDLE] ok=1 required=5/5` | 包内容 | 1 min |
 | **T8** | ★**现代版本强制 JLI**（双后端第一层）★ | T1 | `[RT-P1] 入口=JLI` + 进主菜单 | native 入口 | 10 min |
@@ -104,7 +104,7 @@
 ```bash
 python3 scripts/check_baseline_log.py <导出的日志> \
     --baseline B1 --argv-archive docs/baseline/B1-2026-12-05-argv.txt
-# 期望：8 项全 PASS
+# 期望：9 项全 PASS
 ```
 
 | 锚点 | 期望值 | 变了说明什么 |
@@ -113,6 +113,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 | `[A2-LAUNCH] 自研链启动：… argv=46 条` | **46** | 入口函数改动带进了参数 —— 查 S4 的包装层 |
 | `[A2JVM-DIAG] argv 共 45 条` | **45** | 同上（45 options + mainClass） |
 | `[RT-P1] classpath 对齐(R4 == margv 展开)：5 条` | **5** | 通配没展开 ⇒ 后续必 `NoClassDefFoundError` |
+| `[A2-FRONT] 顺序=patch→ownGlfw（lwjglDir=lwjgl-341）` | 逐字 | 顺序反了 ⇒ 26.2 在 `NativeLibrariesBootstrap` 抛 `NoSuchMethodError: GLFW.getLibrary()`（ADR-035） |
 | 建 VM 线程 | 大栈 8MB | 线程策略被动了 |
 | `a2_launch_jvm_with_argv` rc | `0` | 建 VM 失败 |
 | 首帧 / 进世界 | 有 | — |
@@ -315,7 +316,7 @@ python3 scripts/check_baseline_log.py <导出的日志> \
 
 > ★`check_baseline_log.py` 也能用，但它不区分入口★：它判 tap / argv 条数 / 建 VM 线程 /
 > rc / 首帧 / 进世界，**不读 `[RT-P1] 入口=`**。所以 T8 的正确判法是
-> 「baseline 8/8 PASS」**加** 「单独 grep 到 `[RT-P1] 入口=JLI`」——
+> 「baseline 9/9 PASS」**加** 「单独 grep 到 `[RT-P1] 入口=JLI`」——
 > 只看前者会把"其实还在走 JNI"读成通过。
 
 **失败归因（这张表就是 T8 的全部价值）**：

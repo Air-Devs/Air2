@@ -105,6 +105,22 @@ diff <(grep -E '^\[RT\] \[A2JVM-DIAG\]   \[' lastlog.txt | sed -E 's/^.*\[[0-9]+
      docs/baseline/B1-2026-12-05-argv.txt
 ```
 
+**classpath 顺序是 B1 的一部分（2026-12-12 补记）**
+
+存档第 45 条（`-Djava.class.path=`）的顺序是
+`air2-launch.jar → air2-lwjgl-patch.jar → air2-ownglfw.jar → lwjgl-341/*`。
+这个顺序**不是**无关细节：两个 jar 都提供 `org.lwjgl.glfw.GLFW`，26.2 的
+`NativeLibrariesBootstrap.loadGlfw` 在类链接期调 `GLFW.getLibrary()`，
+而只有补丁 jar 有这个方法 ⇒ 自研 GLFW 在前时 26.2 抛
+`NoSuchMethodError`（真机 2026-12-12，`0484582`）。
+
+- 12-06 为 1.12.2 的 lwjglx 档把顺序全局翻成「自研在前」，26.2 未复测
+  ⇒ **12-06 ~ 12-12 期间 B1 实际是破的**，本文件却一直写着「已验」。
+- 现在按档分流（ADR-035），B1（`lwjgl-341`）回到「补丁在前」。
+- 以后每次录 B1，除了 argv 条数，**再看一眼 `[A2-FRONT]` 行**：
+  `[A2-FRONT] 顺序=patch→ownGlfw（lwjglDir=lwjgl-341）`。
+  这行缺失或写成 `ownGlfw→patch` ⇒ 不是 B1 的形状，别把结果记成「B1 未回归」。
+
 ### B2 — 1.20.1 + mobileglues + java-21（待实测，**不作判据直到实测通过**）
 
 - 状态：⏳ 待实测（2026-12-05 收到一份 `lastlog1.20.1.txt`，但**只到主页上屏即结束**，
