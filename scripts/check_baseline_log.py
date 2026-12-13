@@ -183,6 +183,27 @@ def check_b2(text):
     return results
 
 
+# ★设备相关参数：跨设备复跑必须忽略★（2026-12-13 真机事故）
+#
+# 这三条的值由**设备**决定，不由启动链决定：
+#   -Xmx…                                ← 设备可用内存（iPhone X 614M vs iPad 3895M）
+#   -Dglfw.windowSize=WxH                ← 屏幕像素（2436x1125 vs 2732x2048）
+#   -DUIScreen.maximumFramesPerSecond=   ← 刷新率（60 vs 120）
+#
+# 拿它们判「逐字一致」，会把「换台设备复跑」误报成 3 条回归，而真正的回归
+# （classpath 顺序 / -Duser.dir / agent）恰好会淹没在这三条噪音里。
+# ★只豁免这三类，其余仍逐字比★：豁免面一旦扩大，这个判据就没有意义了。
+DEVICE_DEPENDENT_PREFIXES = (
+    "-Xmx",
+    "-Dglfw.windowSize=",
+    "-DUIScreen.maximumFramesPerSecond=",
+)
+
+
+def _is_device_dependent(line):
+    return any(line.startswith(p) for p in DEVICE_DEPENDENT_PREFIXES)
+
+
 def compare_argv(text, archive_path):
     """把本次日志的 options 与存档逐条比。返回 (ok, 说明)。"""
     if not os.path.exists(archive_path):
@@ -195,11 +216,24 @@ def compare_argv(text, archive_path):
     if len(want) != len(got):
         return False, f"条数不同：存档 {len(want)} 条，本次 {len(got)} 条"
 
-    diffs = [(i, w, g) for i, (w, g) in enumerate(zip(want, got)) if w != g]
+    diffs, device = [], []
+    for i, (w, g) in enumerate(zip(want, got)):
+        if w == g:
+            continue
+        # 两边都是设备相关项才算「设备差异」：一边有、一边没有 = 参数丢了，必须红。
+        if _is_device_dependent(w) and _is_device_dependent(g):
+            device.append((i, w, g))
+            continue
+        diffs.append((i, w, g))
+
     if diffs:
         head = "\n".join(f"    [{i}] 存档: {w}\n    [{i}] 本次: {g}" for i, w, g in diffs[:5])
         return False, f"{len(diffs)} 条不同（前 5 条）：\n{head}"
-    return True, f"{len(got)} 条逐字相同"
+
+    note = f"{len(got)} 条逐字相同"
+    if device:
+        note += f"（另有 {len(device)} 条设备相关差异，已忽略）"
+    return True, note
 
 
 def self_test():
@@ -251,6 +285,31 @@ def self_test():
         if got != want:
             bad += 1
         print(f"  [{mark}] self-test {name}：期望{'通过' if want else '不通过'}，实际{'通过' if got else '不通过'}")
+
+    # ★argv 对比的两条自测★：设备差异不算回归，真差异仍要红。
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        arch = os.path.join(td, "argv.txt")
+        with open(arch, "w", encoding="utf-8") as f:
+            f.write("-Xmx3895M\n-Dglfw.windowSize=2732x2048\n-Duser.dir=/x\n")
+
+        text = "\n".join([
+            "[A2JVM-DIAG]   [0] -Xmx614M",
+            "[A2JVM-DIAG]   [1] -Dglfw.windowSize=2436x1125",
+            "[A2JVM-DIAG]   [2] -Duser.dir=/x",
+        ])
+        ok, _ = compare_argv(text, arch)
+        mark = "PASS" if ok else "FAIL"
+        if not ok:
+            bad += 1
+        print(f"  [{mark}] self-test 设备相关差异不算回归（-Xmx/窗口尺寸）：期望通过，实际{'通过' if ok else '不通过'}")
+
+        ok2, _ = compare_argv(text.replace("-Duser.dir=/x", "-Duser.dir=/y"), arch)
+        mark2 = "PASS" if not ok2 else "FAIL"
+        if ok2:
+            bad += 1
+        print(f"  [{mark2}] self-test 非设备差异仍判红（-Duser.dir）：期望不通过，实际{'通过' if ok2 else '不通过'}")
+
     return 0 if bad == 0 else 1
 
 
