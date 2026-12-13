@@ -296,6 +296,18 @@ def runtime_stage_script():
         '    cp -f "$f" "$APP/libs/"',
         '  done',
         'fi',
+        # ②b2 ★Pojav 主 jar → <App>/libs/launcher.jar★
+        #   `JavaLauncher` 的 classpath 根写死要 `<App>/libs/launcher.jar`（上游 Pojav 布局），
+        #   而本仓的主类产物在 `Java/<air2-pojav-core.jar>`（上一阶段 Build Java Launch Core 生成；
+        #   两个 phase 的顺序是「先 Build 后 Stage」，所以这里一定已经存在）。
+        #   缺它的真机现象（2026-12-13）：弹「该包没有正确打包（JavaApp 未编译或 libs/ 未注入）」
+        #   + `[POJAV-LAUNCH] launchJVM 返回 rc=1`（CP-GUARD 的第一道闸门）。
+        #   ★只复制、不改名源文件★：`Java/` 那份给自研链用，`libs/` 这份给 pojav 用。
+        'if [ -f "$APP/Java/air2-pojav-core.jar" ]; then',
+        '  mkdir -p "$APP/libs"',
+        '  cp -f "$APP/Java/air2-pojav-core.jar" "$APP/libs/launcher.jar"',
+        '  echo "note: libs/launcher.jar <- Java/air2-pojav-core.jar"',
+        'fi',
         # ②c 光影包资源 → <App>/Assets/shaderpacks/
         #   ★2026-11-14★ metallum 的 PackHost 从 Bundle.main.resourceURL/Assets/shaderpacks
         #   读取 pack.json 与 fragment.metal；此前没有任何打包规则，全靠手工往 IPA 里塞。
