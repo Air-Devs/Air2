@@ -69,7 +69,9 @@ int main(void) {
                                              javaArgs:@"-Dfoo=1" graphicsApi:nil serverIP:nil];
         ok(binder != nil, @"完整输入 ⇒ 构造成功");
 
-        NSDictionary *env = binder.environment;
+        // ★泛型不能丢★：`NSDictionary *` 的取值是 `id`，`.length` 会编不过
+        //   （CI 原话：property 'length' not found on object of type 'id _Nullable'）。
+        NSDictionary<NSString *, NSString *> *env = binder.environment;
         ok([env[@"POJAV_HOME"] isEqualToString:home], @"环境含 POJAV_HOME（= 传入的 pojavHome）");
         ok([env[@"POJAV_GAME_DIR"] isEqualToString:game], @"环境含 POJAV_GAME_DIR");
         ok([env[@"AMETHYST_RENDERER"] isEqualToString:@"libmetallum.dylib"],
