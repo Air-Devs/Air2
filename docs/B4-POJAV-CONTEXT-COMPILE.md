@@ -205,9 +205,34 @@ PUSH_MARGV_FORMAT(@"-Dmetallum.ios.view.pointer=%p", surfaceView);
 3. `A2LaunchSession` 的 pojav 分流点：先建视图（复用现有段）→ 调 coordinator。
 
 ⇒ **surface 的缺口不是 3733 行，是「一个视图 + 一个注入点 + 一处分流」**。
-真正的难点回到 `A2LaunchSession` 的分流（§4.1 第 1 条），而不是 surface 本身。
 
-### 4.4 早期判断（保留）
+★2026-12-13 后续更正★：进一步查 `Natives/Input/a2_glfw_window.m` 后发现**连这个壳也不用写** ——
+本仓用 `System.setProperty("metallum.ios.view.pointer")` 在建窗后发布视图地址，
+完全绕过 `+[SurfaceViewController surface]`。详见 §4.4。
+
+### 4.4 「理论上能出画面」的四环核对（2026-12-13）
+
+把 pojav 链从「JVM 起来」到「画面出现」拆成四环，逐环找证据：
+
+| # | 环 | 本仓怎么满足 | 证据 |
+|---|---|---|---|
+| 1 | MC 的 `glfwCreateWindow` 走自研 GLFW | classpath 里有 `air2-ownglfw.jar`（白名单/A2LaunchRunner 都保证） | `a2_glfw_window_create` 被调用 → 日志 `[A2-GLFW] 建窗 1/6…5/6` |
+| 2 | 建窗产出带 CAMetalLayer 的宿主视图 | `A2GameHostView` 的 `+layerClass` 就是 CAMetalLayer；建窗时挂到 keyWindow 并整屏呈现 | `[A2-HOST] 宿主视图就绪` / `[A2-GLFW] 建窗 4c/6` |
+| 3 | Metallum 能拿到那个视图的地址 | `a2_publish_ios_view_pointer` 用 JNI `System.setProperty("metallum.ios.view.pointer", "0x…")` 发布；**不依赖 `+[SurfaceViewController surface]`** | ★`[A2-METAL] 已发布 UIView 地址 0x…（scale=…）给 metallum`★（26.2 真机日志里已有） |
+| 4 | 渲染器把 GL 画到这个视图 | 渲染器 dylib 由 LWJGL 按 `-Dorg.lwjgl.opengl.libname` 加载，从上面的系统属性取 surface | **闭源 dylib 内部，本仓无法静态证明** |
+
+**关键结论（省掉 3733 行的部分）**：
+
+- 环 3 已经**完全绕过** `SurfaceViewController` —— 本仓用 `System.setProperty` 后置发布，
+  所以 `JavaLauncher` 找不到那个类时打一行 Warning 就够，**不需要写 surface 壳**。
+- 发布时机在建窗之后、Metallum 创建 backend 之前（26.2 日志顺序可证）⇒ 时序成立。
+- 环 4 是唯一没有静态证据的一环：`libmobileglues.dylib` / `libmetallum.dylib` 是闭源产物，
+  「它读哪个属性、什么时候读」只能由真机结果回答。
+
+⇒ **「理论上能出画面」成立到环 3**；环 4 只能真机验。若黑屏，第一件事看
+`[A2-METAL] 已发布` 有没有：有 ⇒ 断在环 4（渲染器）；没有 ⇒ 断在环 1/2（建窗没走到）。
+
+### 4.5 早期判断（保留）
 
 B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自己的 `pJLI_Launch`** ——
 上游靠 `-XstartOnFirstThread` 在主线程建 VM，而 native 的二段式通道
