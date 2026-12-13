@@ -69,6 +69,33 @@ EXCLUDED_SOURCE_DIRS = (
     "Air2/Player/Backends/Pojav",
 )
 
+# ★B-4 白名单：隔离区里允许进编译的文件★（docs/B4-POJAV-CONTEXT-COMPILE.md）
+#
+# 为什么需要：`JavaLauncher.m` 是真正跑 MC 的启动器，而 O1（建 VM 只许走 A2JvmHost）
+# 要求它编进 App 才能交出最后一跳。但它满身 Pojav 标识符，移出隔离区会违反
+# `verify_backend_boundary.py` 的 R1（判据是位置）。
+# ⇒ 折中：**文件不挪，只放开编译**。依赖方向仍由 lint 管（那里没有白名单）。
+#
+# ★只许加「必须编进 App 才能工作」的文件★，不要因为「顺手」把上游文件放进来：
+# 每多一个，主 target 的编译面和链接面就多一份，而这些文件没有主 target 的单测保护。
+EXTRA_INCLUDED_SOURCE_FILES = (
+    "Air2/Player/Backends/Pojav/Context/JavaLauncher.m",
+    "Air2/Player/Backends/Pojav/Contract/LauncherPreferences.m",
+    "Air2/Player/Backends/Pojav/Contract/PLProfiles.m",
+    "Air2/Player/Backends/Pojav/Support/PLLogOutputView.m",
+    "Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m",
+)
+
+# ★B-4：隔离区的头搜索路径★ —— 只为让上面 5 个文件里的裸 import
+# （`"utils.h"` / `"PLProfiles.h"` / `"ios_uikit_bridge.h"` …）能解析。
+# ★这不是「允许主 target 反向依赖隔离区」★：方向仍由 lint R1/R2 管。
+POJAV_INCLUDE_DIRS = [
+    "$(SRCROOT)/Air2/Player/Backends/Pojav/Contract",
+    "$(SRCROOT)/Air2/Player/Backends/Pojav/Context",
+    "$(SRCROOT)/Air2/Player/Backends/Pojav/Support",
+    "$(SRCROOT)/Air2/Player/Backends/Pojav/Renderer",
+]
+
 # [A2-INTEGRATION] 第三方 mbedTLS（Apache-2.0）—— TLS-PSK 隧道后端。
 # 头在 Libraries/ThirdParty/mbedtls/include；静态库链接见下方 MBEDTLS_LDFLAGS。
 MBEDTLS_INCLUDE_DIR = "$(SRCROOT)/Libraries/ThirdParty/mbedtls/include"
@@ -386,9 +413,16 @@ def scan_sources():
             continue
         for dirpath, _, files in os.walk(base):
             rel_dir = os.path.relpath(dirpath, ROOT).replace(os.sep, "/")
-            if any(rel_dir == ex or rel_dir.startswith(ex + "/") for ex in EXCLUDED_SOURCE_DIRS):
-                continue
+            dir_excluded = any(rel_dir == ex or rel_dir.startswith(ex + "/")
+                               for ex in EXCLUDED_SOURCE_DIRS)
             for f in sorted(files):
+                rel_file = os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/")
+                # ★隔离区默认跳过，B-4 白名单逐个放行★（含同名 .h：放进 group 才能被索引）。
+                if dir_excluded:
+                    stem, _ = os.path.splitext(rel_file)
+                    if (rel_file not in EXTRA_INCLUDED_SOURCE_FILES
+                            and (stem + ".m") not in EXTRA_INCLUDED_SOURCE_FILES):
+                        continue
                 if f.endswith(".m") or f.endswith(".mm"):
                     impl.append(os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/"))
                 elif f.endswith(".h"):
@@ -749,7 +783,8 @@ def build():
                 "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
                 # 原生层头搜索路径（Natives 代码按裸文件名互相引用）。
                 "HEADER_SEARCH_PATHS": "(\n\t\t\t\t\t\"$(inherited)\",\n\t\t\t\t\t"
-                    + ",\n\t\t\t\t\t".join('"%s"' % d for d in NATIVES_INCLUDE_DIRS)
+                    + ",\n\t\t\t\t\t".join('"%s"' % d
+                                          for d in list(NATIVES_INCLUDE_DIRS) + list(POJAV_INCLUDE_DIRS))
                     + ",\n\t\t\t\t)",
                 "CURRENT_PROJECT_VERSION": BUILD_VERSION,
                 "GENERATE_INFOPLIST_FILE": "NO",
