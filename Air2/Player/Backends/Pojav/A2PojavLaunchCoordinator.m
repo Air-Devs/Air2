@@ -1,0 +1,113 @@
+//
+//  A2PojavLaunchCoordinator.m
+//  Air2
+//
+//  Copyright (C) 2026 Air-Devs and contributors.
+//
+//  This program is free software: you can redistribute it and/or modify
+//  it under the terms of the GNU General Public License as published by
+//  the Free Software Foundation, either version 3 of the License, or
+//  (at your option) any later version.
+//
+//  This program is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+//  GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License
+//  along with this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.txt>.
+//
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+//
+#import "A2PojavLaunchCoordinator.h"
+
+#import "A2PojavSessionBinder.h"
+#import "JavaLauncher.h"
+
+@implementation A2PojavLaunchCoordinator
+
++ (int)launchWithVersionID:(NSString *)versionID
+                   gameDir:(NSString *)gameDir
+                 pojavHome:(NSString *)pojavHome
+              instanceName:(NSString *)instanceName
+               accountName:(NSString *)accountName
+                 accountID:(NSString *)accountID
+                  javaHome:(NSString *)javaHome
+                 javaMajor:(NSInteger)javaMajor
+                rendererID:(nullable NSString *)rendererID
+                  javaArgs:(nullable NSString *)javaArgs
+               graphicsApi:(nullable NSString *)graphicsApi
+                  serverIP:(nullable NSString *)serverIP
+                     width:(int)width
+                    height:(int)height {
+    // ---- ① 主线程：不是风格问题，是 `-XstartOnFirstThread` 的硬要求 ----
+    if (!NSThread.isMainThread) {
+        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：非主线程调用（Pojav 必须在 thread 0 建 VM）");
+        return A2PojavCoordinatorErrorNotMain;
+    }
+
+    // ---- ② 预检：缺任何一项都不该走到这里（上游会在很深的地方失败） ----
+    if (versionID.length == 0 || accountID.length == 0 ||
+        gameDir.length == 0 || javaHome.length == 0) {
+        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：入参缺失（version=%d account=%d gameDir=%d javaHome=%d）",
+              versionID.length > 0, accountID.length > 0, gameDir.length > 0, javaHome.length > 0);
+        return A2PojavCoordinatorErrorBadInput;
+    }
+
+    // ---- ③ 前置绑定：环境字典 + profile 写盘（PHASE3 §6.1 的 1/2 步） ----
+    A2PojavSessionBinder *binder =
+        [A2PojavSessionBinder binderWithVersionID:versionID
+                                          gameDir:gameDir
+                                       pojavHome:pojavHome
+                                     instanceName:instanceName
+                                      accountName:accountName
+                                         javaHome:javaHome
+                                        javaMajor:javaMajor
+                                       rendererID:rendererID
+                                         javaArgs:javaArgs
+                                      graphicsApi:graphicsApi
+                                         serverIP:serverIP];
+    if (binder == nil) {
+        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：会话绑定构造失败（版本 ID 为空）");
+        return A2PojavCoordinatorErrorBadInput;
+    }
+
+    NSLog(@"[POJAV-PREP] %@", [binder criterionLine]);
+    for (NSString *problem in binder.errors) {
+        NSLog(@"[POJAV-PREP] error: %@", problem);
+    }
+    if (binder.errors.count > 0) {
+        // ★不吞错★：环境不对时 JVM 照样能建、能跑一阵，然后以「存档在别处」
+        // 「资源找不到」的形式失败 —— 那种现象查起来要几小时，不如现在拒绝。
+        return A2PojavCoordinatorErrorPrep;
+    }
+
+    // ---- ④ setenv：必须在建 VM 之前（JVM 继承进程环境，晚一步就设不进去） ----
+    NSDictionary<NSString *, NSString *> *changes = [binder applyEnvironment];
+    for (NSString *key in [changes.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        NSLog(@"[POJAV-PREP] env %@: %@", key, changes[key]);
+    }
+
+    // ---- ⑤ launcher_profiles.json 写一次 ----
+    NSError *writeError = nil;
+    if (![binder writeProfilesWithError:&writeError]) {
+        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：launcher_profiles.json 写盘失败：%@",
+              writeError.localizedDescription ?: @"(未给原因)");
+        return A2PojavCoordinatorErrorWrite;
+    }
+
+    // ---- ⑥ 交给上游启动器（它自己拼 argv、自己调 pJLI_Launch） ----
+    //   第二参数传版本 ID 字符串：上游接受「字符串或字典」两种形态，
+    //   字符串路径走 `net.kdt.pojavlaunch.PojavLauncher <account> <version> <server>`。
+    NSLog(@"[POJAV-LAUNCH] 交给 launchJVM：version=%@ java=%ld %dx%d account=%@",
+          versionID, (long)javaMajor, width, height, accountID);
+
+    int rc = launchJVM(accountID, versionID, width, height, (int)javaMajor);
+
+    // 正常路径不会走到这里（JVM 里 exit / pthread_exit 终结）。走到这里说明启动失败。
+    NSLog(@"[POJAV-LAUNCH] launchJVM 返回 rc=%d（正常运行时不会返回）", rc);
+    return rc;
+}
+
+@end

@@ -103,6 +103,10 @@ EXTRA_INCLUDED_SOURCE_FILES = (
     "Air2/Player/Backends/Pojav/A2PojavSessionBinder.m",
     "Air2/Player/Backends/Pojav/PojavRuntimeProjection.m",
     "Air2/Player/Backends/Pojav/PojavProfileProjection.m",
+    # 协调方：把「实例参数 → 一次真的启动」串起来（调上游 launchJVM）。
+    # ★它现在是「可调用」而不是「已调用」★：接线要动 A2LaunchSession 的启动编排，
+    #   而那一步必须与 surface 同批（否则起得来也没画面）。
+    "Air2/Player/Backends/Pojav/A2PojavLaunchCoordinator.m",
 )
 
 # ★B-4：隔离区的头搜索路径★ —— 只为让上面 5 个文件里的裸 import
