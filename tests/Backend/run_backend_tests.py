@@ -48,6 +48,9 @@ IMPL_POJAV_PROJ   = os.path.join(POJAV_DIR, "PojavRuntimeProjection.m")
 # profile 投影 = 上游 PLProfiles（257 行 / 100 处调用）的「内脏」。
 # 它同样是纯逻辑：不吃 UIKit、不读环境、不写盘，所以能被单测直接链接。
 IMPL_POJAV_PROFILE = os.path.join(POJAV_DIR, "PojavProfileProjection.m")
+# 会话前置绑定 = 环境字典（RuntimeProjection）+ profile 写盘（ProfileProjection）的组合。
+# 它自己不含算法，价值在「两件事必须同时成立」——所以要把两个投影都链进来。
+IMPL_POJAV_BINDER = os.path.join(POJAV_DIR, "A2PojavSessionBinder.m")
 # 内存档位投影 = 上游 A2MemorySettings（内存模型）的「形状翻译」（ADR-030 决定 2）。
 # 它只调 A2LaunchMemory 的预算函数，自己不实现公式 ⇒ 也要把那个实现链进来。
 IMPL_POJAV_MEMORY = os.path.join(POJAV_DIR, "PojavMemoryProjection.m")
@@ -111,6 +114,11 @@ PROGRAMS = [
     ("pojav_profile_projection_tests",
      [IMPL_POJAV_PROFILE],
      os.path.join(HERE, "pojav_profile_projection_tests.m")),
+    # 会话前置绑定（B-4.7 第一步）：环境 + profile 写盘。
+    # 失败形态全是「不崩、只是现象怪」：存档写到别处 / 版本 ID 变空 / 写盘静默跳过。
+    ("pojav_session_binder_tests",
+     [IMPL_POJAV_BINDER, IMPL_POJAV_PROJ, IMPL_POJAV_PROFILE],
+     os.path.join(HERE, "pojav_session_binder_tests.m")),
     # 内存档位投影：锁住「-Xmx 太小 ⇒ 进世界 OOM」「-Xmx 太大 ⇒ jetsam 静默 kill」
     # 这两类**不报错**的失败，顺带把 ADR-030 记的「本仓比上游保守」钉成断言。
     ("pojav_memory_projection_tests",

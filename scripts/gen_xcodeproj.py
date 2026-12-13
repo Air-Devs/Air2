@@ -97,6 +97,12 @@ EXTRA_INCLUDED_SOURCE_FILES = (
     "Air2/Player/Backends/Pojav/PojavMemoryProjection.m",
     # B-4.5：越狱环境遗留符号的桩（沙盒里这些动作不存在，见文件头表格）。
     "Air2/Player/Backends/Pojav/Contract/PojavLegacyCompat.m",
+    # ★B-4.7 第一批：会话前置绑定 + 它依赖的两个投影★
+    #   binder 本身不含算法，但它必须能调投影 ⇒ 三者同批进 target，
+    #   否则就是「有调用点、符号却不在包里」的链接错。
+    "Air2/Player/Backends/Pojav/A2PojavSessionBinder.m",
+    "Air2/Player/Backends/Pojav/PojavRuntimeProjection.m",
+    "Air2/Player/Backends/Pojav/PojavProfileProjection.m",
 )
 
 # ★B-4：隔离区的头搜索路径★ —— 只为让上面 5 个文件里的裸 import
