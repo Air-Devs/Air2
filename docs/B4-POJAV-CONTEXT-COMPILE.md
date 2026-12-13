@@ -161,7 +161,44 @@ Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补�
 ⇒ T4 阶段原样调用被真机验证过的 `launchJVM`，门面统一留给 Phase 2 收尾。
 这条只在 `A2BackendPolicy` 选中 pojav 且开关 armed 时才走。
 
-### 4.3 早期判断（保留）
+### 4.3 surface 的最小接入面（2026-12-13 实测，结论：不用搬 3733 行）
+
+把上游 `SurfaceViewController.m`（Air1 3733 行 / Air2 历史同版）的依赖逐个对过之后：
+
+**JavaLauncher 对 surface 的硬需求只有一处**（`JavaLauncher.m:2041-2045`）：
+
+```objc
+id surfaceView = [(Class)NSClassFromString(@"SurfaceViewController") surface];
+PUSH_MARGV_FORMAT(@"-Dmetallum.ios.view.pointer=%p", surfaceView);
+```
+
+找不到就 `Warning: +[SurfaceViewController surface] returned nil`，Metallum 自己兜底。
+⇒ 只需要一个**类名是 `SurfaceViewController`、有 `+surface` 返回 UIView** 的东西。
+
+**不需要搬的东西**（原文件 26 个 import 里）：
+
+| 依赖 | 处理 |
+|---|---|
+| `egl_bridge` | 不需要 —— EGL 由本仓 `a2_gl_bridge` 提供（`JavaLauncher.m:1635` 已写明） |
+| `customcontrols/*`（4 个）、`TouchControllerBridge` | 不搬（ADR-028：控件只留 `A2GameControlsView`） |
+| `ControllerInput` / `GyroInput` / `KeyboardInput` | 属 S7 输入那批，与「能不能起」无关 |
+| `BaseAuthenticator` / `MinecraftResourceUtils` / `MultiplayerManager` / `GameMenuOverlayView` / `BackgroundManager` | 业务层，Air2 已用 `A2*` 重写 |
+| `GameSurfaceView` | 只有 31 行（空 UIView 子类），搬 |
+
+**最小方案**（下一轮，约 100 行）：
+
+1. 隔离区写 `SurfaceViewController`：只有一个 `+surface`，内部调注入的 provider：
+   ```c
+   typedef UIView *(*A2PojavSurfaceProvider)(void);
+   void A2PojavSurfaceSetProvider(A2PojavSurfaceProvider provider);
+   ```
+2. App 层装配时注入「返回游戏宿主视图」的实现（`a2_gl_bridge` 绑的那个 view）。
+3. `A2LaunchSession` 的 pojav 分流点：先建视图（复用现有段）→ 调 coordinator。
+
+⇒ **surface 的缺口不是 3733 行，是「一个视图 + 一个注入点 + 一处分流」**。
+真正的难点回到 `A2LaunchSession` 的分流（§4.1 第 1 条），而不是 surface 本身。
+
+### 4.4 早期判断（保留）
 
 B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自己的 `pJLI_Launch`** ——
 上游靠 `-XstartOnFirstThread` 在主线程建 VM，而 native 的二段式通道
