@@ -66,6 +66,9 @@
 //   而 native 的二段式通道会把该标志过滤掉（a2_jli_launch.m:318），那是 self 的形状。
 //   详见 A2JvmHost.h 的 +markExternalJvmCreated 注释与 ADR-036。
 #import "A2JvmHost.h"
+// ★B-4.7 补（2026-12-13 真机第二次）★：建 VM 改走 native 的二段式通道，
+//   不再直调 `pJLI_Launch` —— 原因见下面调用点的注释。
+#import "a2_launch.h"
 
 // JavaLauncher.h 里是 extern 声明，这里给唯一定义
 JLI_Launch_func *pJLI_Launch = 0;
@@ -2840,10 +2843,8 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
 
     // 标记进程内 JVM 已创建（此后任何 JLI_Launch 都会崩溃，需重启 app）
     gJvmUsedInProcess = YES;
-    // ★同一件事必须在 host 那边也记一次★：UI 的「请重启」判据读的是
-    //   `a2_launch_jvm_created()`，而它只被 self 链的 native 入口置位。
-    //   少了这一行，Pojav 建完 VM 后判据仍是 0 ⇒ 再点一次启动 = 二次建 VM。
-    [A2JvmHost markExternalJvmCreated];
+    // ★这里不再手动 mark★（B-4.7.4）：建 VM 已经改走 `A2JvmHost launchWithArgv:`，
+    //   记账由 host 自己做。手动 mark 会让 host 的守卫把它当成「已建过」而直接拒绝。
 
     // ★ [LAUNCH-PROGRESS] 阶段7/8：等待游戏画面。
     //   JLI_Launch 起 JVM 后本线程即阻塞在这个调用里，直到 MC 出首帧
@@ -2895,16 +2896,41 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
         }
     }
 
-    return pJLI_Launch(++margc, margv,
-                   0, NULL, // sizeof(const_jargs) / sizeof(char *), const_jargs,
-                   0, NULL, // sizeof(const_appclasspath) / sizeof(char *), const_appclasspath,
-                   // These values are ignored in Java 17, so keep it anyways
-                   "1.8.0-internal",
-                   "1.8",
+    // ★2026-12-13 真机（第二次）★：**不能直接调 `pJLI_Launch`**。
+    //   libjli 在 iOS 上会捕获进程的 main：第一次 JLI_Launch 经 `apple_main` 回调它，
+    //   而本仓 main 是 `UIApplicationMain` ⇒ 重入崩在
+    //   `NSInternalInconsistencyException: There can only be one UIApplication instance.`
+    //   （两次真机栈都是 `libjli apple_main → Air2 main → UIApplicationMain`，
+    //     去掉 `-XstartOnFirstThread` 也没用 —— 触发条件不是这个参数，而是 libjli 的
+    //     「app launcher」模式本身。）
+    //
+    //   native 的二段式通道（`a2_launch` → `a2_jli_launch`）正是为这件事写的：
+    //   第一次调用只完成回调（打给本仓自己的注册函数，不碰 UIApplication），
+    //   第二次才真正建 VM。26.2 强制 JLI 走的就是它（S6 通过）⇒ 对 pojav 走同一条路。
+    A2LaunchInput a2Input = {0};
+    a2Input.javaHome = javaHome;
+    a2Input.gameDir = gameDir;
+    {
+        const char *pojavHome = getenv("POJAV_HOME");
+        if (pojavHome != NULL && pojavHome[0] != '\0') a2Input.userHome = @(pojavHome);
+    }
+    a2Input.tmpDir = NSTemporaryDirectory();
+    a2Input.frameworksPath = NSBundle.mainBundle.bundlePath;
 
-                   "java", "openjdk",
-                   /* (const_jargs != NULL) ? JNI_TRUE : */ JNI_FALSE,
-                   JNI_TRUE, JNI_FALSE, JNI_TRUE);
+    // ★走 `A2JvmHost`（O1 的唯一入口）★：R3 的边界检查只允许那里调 native，
+    //   而且 host 会做「进程内只建一次」的记账 —— 比本文件自己 mark 更可靠
+    //   （本文件原来那两处 mark 已删：现在真走 host 建 VM，记账自然发生）。
+    NSError *a2HostError = nil;
+    A2JvmLaunchOutcome a2Outcome =
+        [A2JvmHost launchWithArgv:(const char *const *) margv
+                            count:margc + 1
+                     threadPolicy:A2JvmThreadPolicyDedicated
+                      entryPolicy:A2JvmEntryPolicyJLI
+                      nativeInput:&a2Input
+                            error:&a2HostError];
+    NSLog(@"[JavaLauncher] A2JvmHost outcome=%ld err=%@（二段式；正常运行时不会返回）",
+          (long)a2Outcome, a2HostError.localizedDescription ?: @"(none)");
+    return (a2Outcome == A2JvmLaunchOutcomeOK) ? 0 : 1;
 }
 
 // ============================================================================
