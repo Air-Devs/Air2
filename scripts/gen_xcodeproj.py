@@ -296,6 +296,36 @@ def runtime_stage_script():
         '    cp -f "$f" "$APP/libs/"',
         '  done',
         'fi',
+        # ②b1 ★pojav 运行期依赖：gson + lwjgl 补丁 → <App>/libs/★
+        #   `JavaLauncher` 的 classpath 只认 `<App>/libs/*.jar` + `libs/lwjgl-<ver>/*`，
+        #   而 pojav 的 Java 侧需要两样本仓自己没在 libs/ 放的东西：
+        #     · com.google.gson        —— `Tools.<clinit>` 第一行就 `new GsonBuilder()`
+        #     · org.lwjgl.glfw.CallbackBridge —— 在 `air2-lwjgl-patch.jar` 里（官方 LWJGL 没有）
+        #   ★缺 gson 的真机现象（2026-12-13 21:21）★：
+        #     NoClassDefFoundError: com/google/gson/GsonBuilder
+        #       at net.kdt.pojavlaunch.Tools.<clinit>(Tools.java:59)
+        #       at net.kdt.pojavlaunch.PojavLauncher.launchMinecraft(PojavLauncher.java:94)
+        #   —— 注意它发生在 `launchMinecraft` 里，说明入口/JVM/参数全都对了，
+        #      只差「classpath 少一个 jar」。
+        'if [ -d "$SRCROOT/JavaApp/libs/others" ]; then',
+        '  for f in "$SRCROOT"/JavaApp/libs/others/*.jar; do',
+        '    [ -f "$f" ] || continue',
+        '    cp -f "$f" "$APP/libs/"',
+        '  done',
+        'fi',
+        'if [ -f "$APP/Java/air2-lwjgl-patch.jar" ]; then',
+        '  cp -f "$APP/Java/air2-lwjgl-patch.jar" "$APP/libs/"',
+        'fi',
+        # ②b1a 包内自证：上面两个 jar 缺任何一个，真机都会在 JVM 深处才失败
+        #   （gson ⇒ Tools.<clinit>；CallbackBridge ⇒ 建窗那一步），归因成本极高。
+        'if ! ls "$APP"/libs/gson-*.jar >/dev/null 2>&1; then',
+        '  echo "error: 包内缺 libs/gson-*.jar —— pojav 的 Tools.<clinit> 会 NoClassDefFoundError" >&2',
+        '  exit 1',
+        'fi',
+        'if [ ! -f "$APP/libs/air2-lwjgl-patch.jar" ]; then',
+        '  echo "error: 包内缺 libs/air2-lwjgl-patch.jar —— org.lwjgl.glfw.CallbackBridge 无法解析" >&2',
+        '  exit 1',
+        'fi',
         # ②b2 ★Pojav 主 jar → <App>/libs/launcher.jar★
         #   `JavaLauncher` 的 classpath 根写死要 `<App>/libs/launcher.jar`（上游 Pojav 布局），
         #   而本仓的主类产物在 `Java/<air2-pojav-core.jar>`（上一阶段 Build Java Launch Core 生成；

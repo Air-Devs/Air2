@@ -26,6 +26,7 @@
 
 #import "PojavProfileProjection.h"
 #import "PojavRuntimeProjection.h"
+#import "PLProfiles.h"
 
 static NSString *const kProfilesFileName = @"launcher_profiles.json";
 
@@ -184,6 +185,12 @@ static NSString *const kProfilesFileName = @"launcher_profiles.json";
         if (error) *error = writeError;
         return NO;
     }
+
+    // ★写完必须让 PLProfiles 重新读盘★（`PLProfiles.h` 的 `+updateCurrent` 原文：
+    //   「协调方写完 launcher_profiles.json 之后必须调它一次，否则本进程里还是旧内容」）。
+    //   不调的后果不会崩，只会让刚写进去的 renderer / javaVersion "看起来没生效"
+    //   —— 2026-12-13 真机就是这样：文件里有值，`AMETHYST_RENDERER` 却是 (null)。
+    [PLProfiles updateCurrent];
     return YES;
 }
 

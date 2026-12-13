@@ -275,6 +275,22 @@ static NSString *const kDefaultProfileName = @"default";
     if (_versionID.length > 0) profile[kKeyLastVersionId] = _versionID;
     if (_resolvedGameDir.length > 0) profile[kKeyGameDir] = _resolvedGameDir;
 
+    // ★③a renderer：设置层的值必须**写进 profile**★（2026-12-13 真机）
+    //
+    //   `buildSelectedProfile` 原来只遍历 `_profileValues`（调用方传进来的旧 profile），
+    //   而设置层的值只参与了「解析」（`_resolvedRenderer`），没落进写盘结果。
+    //   后果：`launcher_profiles.json` 里没有 renderer ⇒ `JavaLauncher` 侧
+    //   `[PLProfiles resolveKeyForCurrentProfile:@"renderer"]` 拿到 nil ⇒
+    //   `AMETHYST_METAL` 不置位 ⇒ 日志
+    //     [MetallumAgent] non-Metal renderer: … (render patches disabled)
+    //   ⇒ 26.2 即使 JVM 起来也永远不出画面（而且看起来像渲染器坏了）。
+    //
+    //   ★为什么写进 profile 而不是靠环境变量★：`AMETHYST_RENDERER` 只是缓存，
+    //   JavaLauncher 会用自己的解析结果**覆盖**它；profile 才是那份唯一真相。
+    if (_resolvedRenderer.length > 0) {
+        profile[kKeyRenderer] = _resolvedRenderer;
+    }
+
     // ③ javaVersion：有确定答案就写成字符串，让上游 `resolveKey` 命中 profile 层。
     //    未知（"0" 且是 builtin 默认）就不写 —— 写 "0" 等于伪造一个"显式指定"。
     if (_resolvedJavaVersion.length > 0 && _catalogJavaMajor > 0) {
