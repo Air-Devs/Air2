@@ -123,6 +123,14 @@ FOUNDATION_EXPORT NSString *const A2BackendReasonFactsInvalid;          // 事�
 /// 把「比较」收在策略层，调用方只问一个是非题 —— 常量仍然只有一处真相。
 + (BOOL)decisionIsPojav:(nullable A2BackendDecision *)decision;
 
+/// 把 facts 复制一份并把 `userOverrideBackendID` 设成 pojav。
+///
+/// ★为什么需要它★：矩阵对 26.x / 1.17–1.21 / 1.7–1.12.2 的默认后端都是 **self**
+/// （pojav 只是「允许」）。所以「用户打开 pojav 开关」这件事如果不写进 override，
+/// 决策永远是 self —— 分流点永远不会触发，而日志上看不出哪里错了。
+/// 语义边界：override 仍受矩阵约束（该段不允许 pojav 时会被拒并记 reason）。
++ (A2BackendFacts *)factsByForcingPojav:(A2BackendFacts *)facts;
+
 @end
 
 NS_ASSUME_NONNULL_END

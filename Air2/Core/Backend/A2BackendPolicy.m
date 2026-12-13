@@ -262,6 +262,16 @@ NSString *const A2BackendReasonFactsInvalid         = @"facts.invalid";
 }
 
 
++ (A2BackendFacts *)factsByForcingPojav:(A2BackendFacts *)facts {
+    A2BackendFacts *copy = [[A2BackendFacts alloc] init];
+    copy.versionID = facts.versionID;
+    copy.javaMajor = facts.javaMajor;
+    copy.javaInstalled = facts.javaInstalled;
+    copy.lwjglMajor = facts.lwjglMajor;
+    copy.userOverrideBackendID = A2BackendIDPojav;
+    return copy;
+}
+
 + (BOOL)decisionIsPojav:(nullable A2BackendDecision *)decision {
     return [decision.chosenBackendID isEqualToString:A2BackendIDPojav];
 }

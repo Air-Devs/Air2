@@ -817,6 +817,10 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         facts.javaMajor = [A2BackendMatrix javaMajorForVersionID:version.name];
         facts.javaInstalled = [A2JavaRuntimeCatalog isUsableJavaHome:javaHome];
         facts.lwjglMajor = [A2BackendMatrix lwjglMajorForVersionID:version.name];
+        // ★开关 armed 的语义就是「本次请用 Pojav」★：矩阵对 26.x / 1.17–1.21 / 1.7–1.12.2
+        //   的默认后端都是 self（pojav 只是「允许」），不写进 override 就永远不会分流。
+        //   1.13–1.16.5 例外：那一段矩阵只允许 pojav，本来就会走这里。
+        facts = [A2BackendPolicy factsByForcingPojav:facts];
 
         A2BackendDecision *decision = [A2BackendPolicy decideWithFacts:facts];
         [A2Log criterion:@"[A2-BACKEND] decision=%@ reason=%@ javaMajor=%ld lwjgl=%ld jre=%@",
