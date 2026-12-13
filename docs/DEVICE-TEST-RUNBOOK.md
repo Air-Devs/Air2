@@ -451,7 +451,7 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 | `[A2-BACKEND] decision=pojav` | 有 | 闸门 1/2 没过（开关没开 or 决策不是 pojav） |
 | `[A2-BACKEND] ★分流到 Pojav★` | 有 | 同上 |
 | `[POJAV-PREP] version=… env=N profiles=1 usable=1` | 有 | binder 构造失败 |
-| `[POJAV-PREP] env POJAV_HOME: (未设) → …` | 有 | `setenv` 没执行（改动只在变化时打印） |
+| `[POJAV-PREP] env POJAV_HOME: (未设) → …/Documents` | 有 | `setenv` 没执行（改动只在变化时打印）。★路径是 `Documents` 本身，不是 `Documents/pojav`★（账号在 `<POJAV_HOME>/account/`） |
 | `[POJAV-LAUNCH] 交给 launchJVM … target=dict` | 有 | 写盘失败（看上一行的 error） |
 | `[VER-ISOLATE-PCL] gameDir=…/minecraft …` | 有 | `POJAV_GAME_DIR` 没传到（会退化成 `-jar` 或找不到版本） |
 | `[A2JVM] 外部建 VM 已记账` | 有 | 没走到建 VM（JIT / JLI / JRE 问题） |
@@ -467,7 +467,9 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 | `launchJVM 返回 rc=-1…-5` | JIT / JLI / JRE（**不是 pojav 的问题**） | 对照 `JavaLauncher.h` 的错误码 |
 | 走到 `交给 launchJVM` 后无更多日志 | JVM 建到一半卡住 | 取 lastlog，记「有价值的负结果」 |
 | Java 侧 `NoSuchFileException: <版本号>` | **装的是旧包**（`a85d012` 之前的 argv 是 `-jar <版本>`） | 换 CI 产物重装；别改代码 |
-| Java 侧 `ClassNotFoundException: …MetalNativeBridge` | metallum agent 在 26.2 上找不到自己的类（1.12.2 无此层） | 先用 **1.12.2** 验通路 |
+| Java 侧 `ClassNotFoundException: …MetalNativeBridge` | metallum agent 在 premain 阶段用系统加载器找它，而版本类集还没 define（**警告，非致命**，见 Agent 说明） | 忽略；真正配置在 `MetalBackend` 初始化时补 |
+| Java 侧 `NoClassDefFoundError: com/google/gson/GsonBuilder` | 装的是 `5bd1b90` 之前的包（`libs/` 里没有 gson） | 换新包 |
+| Java 侧 `non-Metal renderer … render patches disabled` | profile 里没有 `renderer`（`5bd1b90` 之前的包） | 换新包；26.2 必须看到 `AMETHYST_METAL=1` |
 | **有画面** | ★意外收获★ | 说明 Metallum fallback 通了，T5 提前闭环 |
 
 ---

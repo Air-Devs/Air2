@@ -261,6 +261,10 @@ B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自
 | 15:29 | `853b29e` | libjli 已加载、`apple_main` 已跑 | `NSInternalInconsistencyException: There can only be one UIApplication instance` | libjli 会 `dlsym(main)` 回调宿主 main，而本仓 main 是 `UIApplicationMain` ⇒ 改走 native 二段式（`e6fc34e`）。★`-XstartOnFirstThread` 不是原因★（`800a971` 去掉后照样崩） |
 | 18:51 | `e6fc34e` | JVM 建起、`net.kdt.pojavlaunch.PojavLauncher.main` 在跑 | `NoSuchFileException: 26.2`（`UIKit.callback_..._launchJarFile`） | `launchTarget` 传的是 NSString ⇒ `JavaLauncher` 落进 `execute_jar` 分支 ⇒ argv 变 `-jar 26.2`。★判定看**类型**，与目录内容无关★ ⇒ 传 `@{@"id": …}`（`a85d012`） |
 
+| 21:21 | `761ecd9` | **Java 侧 `launchMinecraft` 真执行了**（`programArgs=3`、`target=dict`、`VER-ISOLATE-PCL gameDir=…/minecraft`） | `NoClassDefFoundError: com/google/gson/GsonBuilder`（`Tools.<clinit>:59`） | `JavaLauncher` 的 classpath 只认 `<App>/libs/*.jar`，而 gson 一直在 `JavaApp/libs/others/`（只用于编译）⇒ 打包补 `libs/` + 包内自证（`5bd1b90`） |
+| 21:21 同轮 | `761ecd9` | 同上 | `[JavaLauncher] RENDERER is set to (null)` ⇒ `[MetallumAgent] non-Metal renderer … render patches disabled` | `PojavProfileProjection` 只把旧 profile 的 `_profileValues` 写盘，设置层的 renderer 只参与解析 ⇒ 补写 `renderer` + binder 写盘后 `PLProfiles updateCurrent`（`5bd1b90`） |
+| 待验 | `e469884` | — | — | 预判并提前修：`POJAV_HOME` 改指 `Documents`（账号目录）+ `MinecraftAccount` 的 `AmethystAccountJNI` 加载兜底（`e469884`） |
+
 **这一串说明「入口」这条线已经通了**：JLI 加载、二段式、建 VM、Java main 全部成立。
 后面每一步都在 Java 侧（版本解析 → 参数拼装 → MC 启动），与后端/入口无关。
 
