@@ -428,9 +428,11 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 
 ## 10.2 S11：pojav 首启（T4，★B-4.7 之后唯一需要真机的项★）
 
-> 前置：包含 B-4.7 接线（`df23981` 及之后）。**预计黑屏** —— surface 的 Metallum
-> fallback 没在真机验证过（`docs/B4-POJAV-CONTEXT-COMPILE.md` §4.3）。
-> 这一轮的判据**不是「有画面」**，是「日志能走到 `交给 launchJVM`」。
+> 前置：包含 `a85d012`（launchTarget 传字典）及之后，且 **CI 全绿**。
+> `e6fc34e` 及更早的包会在 Java 侧报 `NoSuchFileException: 26.2`（argv 被拼成 `-jar 26.2`），
+> 那不是本轮要测的东西。
+> **预计黑屏** —— surface 的 Metallum fallback 没在真机验证过（`B4-POJAV-CONTEXT-COMPILE.md` §4.3）。
+> 这一轮的判据**不是「有画面」**，是「Java 侧能走到 `launchMinecraft`」。
 
 ### 操作
 
@@ -450,7 +452,8 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 | `[A2-BACKEND] ★分流到 Pojav★` | 有 | 同上 |
 | `[POJAV-PREP] version=… env=N profiles=1 usable=1` | 有 | binder 构造失败 |
 | `[POJAV-PREP] env POJAV_HOME: (未设) → …` | 有 | `setenv` 没执行（改动只在变化时打印） |
-| `[POJAV-LAUNCH] 交给 launchJVM` | 有 | 写盘失败（看上一行的 error） |
+| `[POJAV-LAUNCH] 交给 launchJVM … target=dict` | 有 | 写盘失败（看上一行的 error） |
+| `[VER-ISOLATE-PCL] gameDir=…/minecraft …` | 有 | `POJAV_GAME_DIR` 没传到（会退化成 `-jar` 或找不到版本） |
 | `[A2JVM] 外部建 VM 已记账` | 有 | 没走到建 VM（JIT / JLI / JRE 问题） |
 | MC 日志（`Setting user` / `[POJAV-EXIT]`） | 有 | 起来了但退出，或压根没起来 |
 
@@ -463,6 +466,8 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 | `usable=0` | 环境 / profile 前置失败 | 看 `[POJAV-PREP] error:` 那几行 |
 | `launchJVM 返回 rc=-1…-5` | JIT / JLI / JRE（**不是 pojav 的问题**） | 对照 `JavaLauncher.h` 的错误码 |
 | 走到 `交给 launchJVM` 后无更多日志 | JVM 建到一半卡住 | 取 lastlog，记「有价值的负结果」 |
+| Java 侧 `NoSuchFileException: <版本号>` | **装的是旧包**（`a85d012` 之前的 argv 是 `-jar <版本>`） | 换 CI 产物重装；别改代码 |
+| Java 侧 `ClassNotFoundException: …MetalNativeBridge` | metallum agent 在 26.2 上找不到自己的类（1.12.2 无此层） | 先用 **1.12.2** 验通路 |
 | **有画面** | ★意外收获★ | 说明 Metallum fallback 通了，T5 提前闭环 |
 
 ---

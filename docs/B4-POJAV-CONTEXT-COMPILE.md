@@ -252,6 +252,23 @@ B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自
 
 ---
 
+### 4.6 真机时间线（2026-12-13，逐关记录）
+
+| 时刻 | 包 | 走到哪 | 断在哪 | 根因 / 修法 |
+|---|---|---|---|---|
+| 12:08 | `4bad52b` 之前 | 分流 → 协调方 → `launchJVM` 返回 1 | CP-GUARD：`该包没有正确打包（libs/ 未注入）` | 布局名不一致：上游要 `<App>/libs/launcher.jar`，产物在 `Java/air2-pojav-core.jar` ⇒ 打包时复制一份（`4bad52b`） |
+| 14:13 | `4bad52b` | `launchJVM` 进到 JIT 闸门 | `[POJAV-DIALOG] legacy script has been removed` ⇒ `rc=1` | brk #0x69 的语义在两条链上不同（自研链下发脚本后返回的是**建好的地址**，不是哨兵）⇒ `A2_JIT_PREARMED` 标记（`853b29e`） |
+| 15:29 | `853b29e` | libjli 已加载、`apple_main` 已跑 | `NSInternalInconsistencyException: There can only be one UIApplication instance` | libjli 会 `dlsym(main)` 回调宿主 main，而本仓 main 是 `UIApplicationMain` ⇒ 改走 native 二段式（`e6fc34e`）。★`-XstartOnFirstThread` 不是原因★（`800a971` 去掉后照样崩） |
+| 18:51 | `e6fc34e` | JVM 建起、`net.kdt.pojavlaunch.PojavLauncher.main` 在跑 | `NoSuchFileException: 26.2`（`UIKit.callback_..._launchJarFile`） | `launchTarget` 传的是 NSString ⇒ `JavaLauncher` 落进 `execute_jar` 分支 ⇒ argv 变 `-jar 26.2`。★判定看**类型**，与目录内容无关★ ⇒ 传 `@{@"id": …}`（`a85d012`） |
+
+**这一串说明「入口」这条线已经通了**：JLI 加载、二段式、建 VM、Java main 全部成立。
+后面每一步都在 Java 侧（版本解析 → 参数拼装 → MC 启动），与后端/入口无关。
+
+★两次 CI 红都被误判成「代码错」，实际是**语法门 include 路径缺项**★
+（`a2_launch.h` 在 `Natives/Context`，主 target 早就含它，语法门没含），
+而且脚本只打 stderr 头 12 行，clang 把警告排在最前 ⇒ 真正的 error 看不见。
+已在 `f40a1f8` 修：补路径 + 诊断改为「有 error 只打 error」。
+
 ## 5. 风险与边界
 
 1. **`JavaLauncher.m` 里大量 `#if` / 平台分支**：它原本是越狱环境写的，`getEntitlementValue`
