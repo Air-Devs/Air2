@@ -90,6 +90,15 @@ def include_dirs():
     # Core/Logging（`A2Logger.h`）：同样是纯 Foundation 的叶子设施，`JavaLauncher.m`
     # 用它打启动日志。★只加叶子层★：`Air2/Core/` 下带 UI 的头不在其中。
     dirs.append(os.path.join(ROOT, "Air2", "Core", "Logging"))
+    # ★B-4 新增两个叶子层★（2026-12-13）：
+    #   · Core/Settings（`A2Settings.h`）—— `LauncherPreferences.m` 的壳转调它；
+    #   · Core/Version（`A2JavaRuntimeCatalog.h`）—— `getSelectedJavaHome` 的目录表。
+    #   两者都是纯逻辑层（Foundation），不是 UI/App ⇒ R2 不拦。
+    #   ★为什么必须在这里也加★：这份语法门与主 target 是两套 include 路径，
+    #   只改 gen_xcodeproj 会出现「CI 语法门红、真实编译绿」（或反过来），
+    #   而给出红绿判断的是语法门 —— 两边必须同时补。
+    dirs.append(os.path.join(ROOT, "Air2", "Core", "Settings"))
+    dirs.append(os.path.join(ROOT, "Air2", "Core", "Version"))
     return dirs
 
 
