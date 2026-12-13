@@ -467,7 +467,13 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         });
     };
 
-    if (![self runtimeChainEnabled]) {
+    // ★B-4.7 补（2026-12-13 真机）★：真机上 pojav 开关已 armed，却先撞这条「自研链未启用」——
+    //   因为分流点（下面 JRE 解析之后）在这段 return 后面，永远到不了。
+    //   语义上「自研链关」不等于「不能启动」：pojav 是另一条链，不该被自研链的开关挡住。
+    //   ⇒ 关着的时候：pojav 也关 ⇒ 原样失败（行为与旧版逐字一致）；pojav 开着 ⇒ 放行到分流点。
+    BOOL a2ChainOn = [self runtimeChainEnabled];
+    BOOL a2PojavArmed = [A2PojavBackendDiagnostics isEnabled];
+    if (!a2ChainOn) {
         // ★开关=关的判据行★（默认关 ⇒ 与旧版零行为差异）
         [A2Log log:@"[A2-CHAIN] 开关=关（debug.rt_p1_runtime / RT_P1_RUNTIME / 标志文件）⇒ 零副作用返回，行为与旧版一致"];
         // ★[A2-JITVM] 判据行（gate 步）★：属于「未就绪路径」—— 还没走到判据
@@ -477,10 +483,15 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                                     enableJIT:NO
                                                    reasonText:@"自研启动链未启用（开关=关）"
                                                      evidence:nil]];
-        finish(NO, 0, @"自研启动链未启用（设置 → 诊断 → 运行环境 · 启动链）");
-        return;
+        if (!a2PojavArmed) {
+            finish(NO, 0, @"自研启动链未启用（设置 → 诊断 → 运行环境 · 启动链）");
+            return;
+        }
+        // 放行：下面这段（渲染器选择 / JRE 选择）是两条链都要用的公共解析，
+        // 分流出结果后要么 return（pojav），要么被下面的守卫拦下（不是 pojav）。
+        [A2Log criterion:@"[A2-CHAIN] 自研链=关、pojav 开关=开 ⇒ 继续解析版本/JRE，稍后由后端分流决定"];
     }
-    // ★开关=开的判据行★
+    // ★开关=开的判据行★（关着但 pojav 开着时，下一行不会打）
     // ========================================================================
     // ★JIT 闸门（启动链的唯一入口）★
     // ------------------------------------------------------------------------
@@ -560,7 +571,9 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     }
     [A2Log log:@"[A2-JIT] 已就绪 ⇒ 直接启动（判据明细见上一条 [A2-JIT-ENABLER] 行）"];
 
-    [A2Log log:@"[A2-CHAIN] 开关=开 ⇒ 走自研链（① 下发 JIT 脚本 → ② 探测 JIT → ③ 建 VM）"];
+    if (a2ChainOn) {
+        [A2Log log:@"[A2-CHAIN] 开关=开 ⇒ 走自研链（① 下发 JIT 脚本 → ② 探测 JIT → ③ 建 VM）"];
+    }
 
     A2Version *version = A2VersionManager.shared.currentVersion;
     if (version == nil) {
@@ -870,6 +883,14 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         // 开关开着但这次不该走 pojav（版本段只允许 self）⇒ 明确记一行，继续自研链。
         [A2Log criterion:@"[A2-BACKEND] 开关=开但本次决策≠pojav（%@）⇒ 继续走自研链",
          decision.chosenBackendID ?: @"(不可启动)"];
+    }
+
+    // ★守卫（2026-12-13 真机）★：自研链关着、pojav 开着，但决策不是 pojav ⇒ 两条链都用不了。
+    //   不拦的话会继续跑自研链的 plan / 建 VM，而那些代码是假设「开关=开」写的。
+    if (!a2ChainOn) {
+        [A2Log criterion:@"[A2-CHAIN] 自研链=关、决策≠pojav ⇒ 没有可用的启动链，中止"];
+        finish(NO, 0, @"自研启动链=关，且本次版本的后端决策不是 Pojav ⇒ 没有可用的启动链");
+        return;
     }
 
     // ========================================================================
