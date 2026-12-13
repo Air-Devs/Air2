@@ -134,8 +134,12 @@
 		1896B8DFF824F7B8FA369D65 /* A2PojavBackendDiagnostics.m in Sources */ = {isa = PBXBuildFile; fileRef = 91767D3455E4D5A72A8F42B6 /* A2PojavBackendDiagnostics.m */; };
 		F7DD92CF2EB90ED45DAF31F3 /* A2RuntimeBundleCheck.m in Sources */ = {isa = PBXBuildFile; fileRef = 6D64848456328DD926B64D57 /* A2RuntimeBundleCheck.m */; };
 		C1B8E83A58F124622C93E20A /* JavaLauncher.m in Sources */ = {isa = PBXBuildFile; fileRef = 88996BCD835E5ADE27175E44 /* JavaLauncher.m */; };
+		82150FB3AEDED9B15AEAFEFD /* AmeLaunchProgress.m in Sources */ = {isa = PBXBuildFile; fileRef = 034551BCA881AD2AD4E5BE25 /* AmeLaunchProgress.m */; };
 		25B86BE25C8B6900C93A97A7 /* LauncherPreferences.m in Sources */ = {isa = PBXBuildFile; fileRef = F39062323458CCFEBE2550A8 /* LauncherPreferences.m */; };
 		853AEAE86D0BCFC1E3FE77DD /* PLProfiles.m in Sources */ = {isa = PBXBuildFile; fileRef = 659EC68ED902AE584F3E50BF /* PLProfiles.m */; };
+		A6F3AEFFA0065B6743BF2085 /* utils.m in Sources */ = {isa = PBXBuildFile; fileRef = F13D2A2690316C9541F1CBC5 /* utils.m */; };
+		BD097C0EE55D39B729DEBECB /* PojavMemoryProjection.m in Sources */ = {isa = PBXBuildFile; fileRef = 0AAB0EC86CBEE430391C2E73 /* PojavMemoryProjection.m */; };
+		E952CFDD8FAE6547D9A61C2B /* ZinkConfig.m in Sources */ = {isa = PBXBuildFile; fileRef = 6D88FE676A6B2909FC47938C /* ZinkConfig.m */; };
 		AA6DCA4BE82339FC3E974584 /* PLLogOutputView.m in Sources */ = {isa = PBXBuildFile; fileRef = F097A96259040E1C7FFEEFDF /* PLLogOutputView.m */; };
 		1EE1AD7B868FD1F1FCD8EC9E /* ios_uikit_bridge.m in Sources */ = {isa = PBXBuildFile; fileRef = ACE2F086250BFB7C8A0B7F61 /* ios_uikit_bridge.m */; };
 		B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */ = {isa = PBXBuildFile; fileRef = 2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */; };
@@ -438,8 +442,12 @@
 		91767D3455E4D5A72A8F42B6 /* A2PojavBackendDiagnostics.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2PojavBackendDiagnostics.m"; sourceTree = "<group>"; };
 		6D64848456328DD926B64D57 /* A2RuntimeBundleCheck.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2RuntimeBundleCheck.m"; sourceTree = "<group>"; };
 		88996BCD835E5ADE27175E44 /* JavaLauncher.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "JavaLauncher.m"; sourceTree = "<group>"; };
+		034551BCA881AD2AD4E5BE25 /* AmeLaunchProgress.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "AmeLaunchProgress.m"; sourceTree = "<group>"; };
 		F39062323458CCFEBE2550A8 /* LauncherPreferences.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "LauncherPreferences.m"; sourceTree = "<group>"; };
 		659EC68ED902AE584F3E50BF /* PLProfiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PLProfiles.m"; sourceTree = "<group>"; };
+		F13D2A2690316C9541F1CBC5 /* utils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "utils.m"; sourceTree = "<group>"; };
+		0AAB0EC86CBEE430391C2E73 /* PojavMemoryProjection.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PojavMemoryProjection.m"; sourceTree = "<group>"; };
+		6D88FE676A6B2909FC47938C /* ZinkConfig.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "ZinkConfig.m"; sourceTree = "<group>"; };
 		F097A96259040E1C7FFEEFDF /* PLLogOutputView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PLLogOutputView.m"; sourceTree = "<group>"; };
 		ACE2F086250BFB7C8A0B7F61 /* ios_uikit_bridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "ios_uikit_bridge.m"; sourceTree = "<group>"; };
 		2FCE1C7FAA88C923A28813B2 /* A2BackendRequestBuilder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2BackendRequestBuilder.m"; sourceTree = "<group>"; };
@@ -736,8 +744,12 @@
 		AFA689EA5AB1B16F220E4103 /* A2PojavBackendDiagnostics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2PojavBackendDiagnostics.h"; sourceTree = "<group>"; };
 		7355D55A6A12B2DFB9102FE5 /* A2RuntimeBundleCheck.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RuntimeBundleCheck.h"; sourceTree = "<group>"; };
 		CA65FC1799A6D8BD890ABA17 /* JavaLauncher.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "JavaLauncher.h"; sourceTree = "<group>"; };
+		FEB79FF5BCBD7B262BB5ECA0 /* AmeLaunchProgress.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "AmeLaunchProgress.h"; sourceTree = "<group>"; };
 		1FDF8FA66C5E08E06D289EA1 /* LauncherPreferences.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "LauncherPreferences.h"; sourceTree = "<group>"; };
 		D9DFADB820BF1A8605898F52 /* PLProfiles.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "PLProfiles.h"; sourceTree = "<group>"; };
+		8114DC4AB2CE9C3EA3FE1479 /* utils.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "utils.h"; sourceTree = "<group>"; };
+		D9C7AA57F29DECA614A399EA /* PojavMemoryProjection.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "PojavMemoryProjection.h"; sourceTree = "<group>"; };
+		B7642DF9E5B7539AE7B2F73C /* ZinkConfig.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "ZinkConfig.h"; sourceTree = "<group>"; };
 		75D5800F62584A06E343EEE4 /* PLLogOutputView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "PLLogOutputView.h"; sourceTree = "<group>"; };
 		43FFF82683EBBA123002CDC4 /* ios_uikit_bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "ios_uikit_bridge.h"; sourceTree = "<group>"; };
 		F2A67987D69908ACFBDE91C4 /* A2BackendRequestBuilder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2BackendRequestBuilder.h"; sourceTree = "<group>"; };
@@ -1740,8 +1752,11 @@
 		15AAB7F99568B568836E76B9 /* Pojav */ = {
 			isa = PBXGroup;
 			children = (
+				0AAB0EC86CBEE430391C2E73 /* PojavMemoryProjection.m */,
+				D9C7AA57F29DECA614A399EA /* PojavMemoryProjection.h */,
 				FBDE5F55C091A2FEFD74EFF9 /* Context */,
 				551F611CB752437FC829BE4C /* Contract */,
+				892604C2D865C9CCF2A14012 /* Renderer */,
 				52E30E606612F45487AB0B98 /* Support */,
 			);
 			path = Pojav;
@@ -1920,12 +1935,26 @@
 		551F611CB752437FC829BE4C /* Contract */ = {
 			isa = PBXGroup;
 			children = (
+				034551BCA881AD2AD4E5BE25 /* AmeLaunchProgress.m */,
 				F39062323458CCFEBE2550A8 /* LauncherPreferences.m */,
 				659EC68ED902AE584F3E50BF /* PLProfiles.m */,
+				F13D2A2690316C9541F1CBC5 /* utils.m */,
+				FEB79FF5BCBD7B262BB5ECA0 /* AmeLaunchProgress.h */,
 				1FDF8FA66C5E08E06D289EA1 /* LauncherPreferences.h */,
 				D9DFADB820BF1A8605898F52 /* PLProfiles.h */,
+				8114DC4AB2CE9C3EA3FE1479 /* utils.h */,
 			);
 			path = Contract;
+			sourceTree = "<group>";
+		};
+
+		892604C2D865C9CCF2A14012 /* Renderer */ = {
+			isa = PBXGroup;
+			children = (
+				6D88FE676A6B2909FC47938C /* ZinkConfig.m */,
+				B7642DF9E5B7539AE7B2F73C /* ZinkConfig.h */,
+			);
+			path = Renderer;
 			sourceTree = "<group>";
 		};
 
@@ -2175,8 +2204,12 @@
 				1896B8DFF824F7B8FA369D65 /* A2PojavBackendDiagnostics.m in Sources */,
 				F7DD92CF2EB90ED45DAF31F3 /* A2RuntimeBundleCheck.m in Sources */,
 				C1B8E83A58F124622C93E20A /* JavaLauncher.m in Sources */,
+				82150FB3AEDED9B15AEAFEFD /* AmeLaunchProgress.m in Sources */,
 				25B86BE25C8B6900C93A97A7 /* LauncherPreferences.m in Sources */,
 				853AEAE86D0BCFC1E3FE77DD /* PLProfiles.m in Sources */,
+				A6F3AEFFA0065B6743BF2085 /* utils.m in Sources */,
+				BD097C0EE55D39B729DEBECB /* PojavMemoryProjection.m in Sources */,
+				E952CFDD8FAE6547D9A61C2B /* ZinkConfig.m in Sources */,
 				AA6DCA4BE82339FC3E974584 /* PLLogOutputView.m in Sources */,
 				1EE1AD7B868FD1F1FCD8EC9E /* ios_uikit_bridge.m in Sources */,
 				B9ECBAF07DEF1F15D68A90AC /* A2BackendRequestBuilder.m in Sources */,
@@ -2424,7 +2457,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "5a8efc7";
+				CURRENT_PROJECT_VERSION = "280d8a7";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2440,6 +2473,7 @@
 					"$(SRCROOT)/Natives/OwnGlfw",
 					"$(SRCROOT)/Natives/StikJIT",
 					"$(SRCROOT)/Libraries/ThirdParty/mbedtls/include",
+					"$(SRCROOT)/Air2/Player/Backends/Pojav",
 					"$(SRCROOT)/Air2/Player/Backends/Pojav/Contract",
 					"$(SRCROOT)/Air2/Player/Backends/Pojav/Context",
 					"$(SRCROOT)/Air2/Player/Backends/Pojav/Support",
@@ -2479,7 +2513,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "5a8efc7";
+				CURRENT_PROJECT_VERSION = "280d8a7";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2495,6 +2529,7 @@
 					"$(SRCROOT)/Natives/OwnGlfw",
 					"$(SRCROOT)/Natives/StikJIT",
 					"$(SRCROOT)/Libraries/ThirdParty/mbedtls/include",
+					"$(SRCROOT)/Air2/Player/Backends/Pojav",
 					"$(SRCROOT)/Air2/Player/Backends/Pojav/Contract",
 					"$(SRCROOT)/Air2/Player/Backends/Pojav/Context",
 					"$(SRCROOT)/Air2/Player/Backends/Pojav/Support",

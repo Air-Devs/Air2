@@ -548,6 +548,38 @@ static void TestEntryPolicy(void) {
 }
 
 // ---------------------------------------------------------------------------
+// 12. 外部建 VM 的记账（Pojav 链：自走 pJLI_Launch，不经 launchWithArgv）
+// ---------------------------------------------------------------------------
+
+static void TestExternalMark(void) {
+    printf("\n-- 12. 外部记账（Pojav 链）--\n");
+    [A2JvmHost resetForTesting];
+    InstallFakeOps();
+
+    ok(![A2JvmHost jvmAlreadyCreated], @"记账前：未建过");
+
+    gFakeMarkCalls = 0;
+    [A2JvmHost markExternalJvmCreated];
+    // ★这条是 UI 判据的来源★：`a2_launch_jvm_created()` 只被 self 链的 native 入口
+    //   置位；Pojav 自走 pJLI_Launch 时若漏了这次记账，再点一次启动就是二次建 VM。
+    ok(gFakeMarkCalls == 1, @"调到了 native 的 markCreated");
+    ok([A2JvmHost jvmAlreadyCreated], @"记账后：已建过");
+
+    // 记账之后再走 launchWithArgv 必须被拦（同一进程只建一次 VM）。
+    NSArray<NSString *> *argv = TwoArgv();
+    int argc = 0;
+    const char **cargv = MakeCArgv(argv, &argc);
+    gFakeLaunchCalls = 0;
+    NSError *err = nil;
+    A2JvmLaunchOutcome outcome = [A2JvmHost launchWithArgv:cargv count:argc
+                                             threadPolicy:A2JvmThreadPolicyDedicated
+                                                    error:&err];
+    ok(outcome == A2JvmLaunchOutcomeAlreadyCreated, @"外部记账后返回 AlreadyCreated");
+    ok(gFakeLaunchCalls == 0, @"★没有进 native（否则就是二次建 VM）★");
+    free((void *)cargv);
+}
+
+// ---------------------------------------------------------------------------
 
 int main(void) {
     @autoreleasepool {
@@ -560,6 +592,7 @@ int main(void) {
         TestOpsMissing();
         TestNativeInputPayload();
         TestEntryPolicy();
+        TestExternalMark();
         TestCArgv();
         TestArgvFromRequest();
         TestLaunchWithRequest();

@@ -80,20 +80,49 @@ Air2/Player/Backends/Pojav/Support/PLLogOutputView.m        （新写，先桩�
 Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补被调面）
 ```
 
+★2026-12-13 扩到 8 个★：链接期还要三个「实现」——`Contract/utils.m`（`localize` 等 22 处）、
+`Contract/AmeLaunchProgress.m`（阶段上报）、`Renderer/ZinkConfig.m`（渲染器环境注入）。
+判据是链接错误里的 undefined symbol，不是「看着相关」。
+
+---
+
+## 3.1 已知的两处编译错（2026-12-13，已修）
+
+| 错误 | 根因 | 修法 |
+|---|---|---|
+| `'A2Settings.h' file not found`（语法门） | 语法门与主 target 是两套 include 路径 | `check_pojav_quarantine.py` 补 `Core/Settings`、`Core/Version`、`Player/Jvm` |
+| `unknown type name 'SecTaskRef'`（语法门） | `SecTask.h` 是 Security.framework 的 **SPI**，公开 SDK 没有 | 手写原型（`Air1/Natives/utils.m:24-25` 口径，`void *` 参数） |
+| `'PojavProfileProjection.h' file not found`（编译） | `PLProfiles.m` 只读盘、从不调投影，import 多余且该头没进工程 | 删 import |
+| `'A2Settings.h'`… 之后若出现 `undefined symbol: _localize` | `utils.m` 没进 target | 加白名单（见上） |
+
 ---
 
 ## 4. 顺序（每步一个提交，每步都能单独回滚）
 
-| 步 | 做什么 | 判据 |
-|---|---|---|
-| B-4.1 | 写 `LauncherPreferences.m`（5 个函数） | `check_pojav_quarantine.py` 语法过 |
-| B-4.2 | 写 `PLProfiles.m`（6 个成员，转调投影） | 同上 + 投影单测仍绿 |
-| B-4.3 | 写两个桩（`PLLogOutputView` / `ios_uikit_bridge`） | 同上 |
-| B-4.4 | `gen_xcodeproj.py` 白名单 + 重生成工程 | `pbxproj` 里 `JavaLauncher` 命中 ≥1；`verify_pbxproj.py` 绿 |
-| B-4.5 | 推 CI，修编译错（预期 1–3 轮：缺头路径、缺类、UIKit 不可用） | CI 编译 job 绿 |
-| B-4.6 | **最后一跳**：`pJLI_Launch(margc, margv, …)` → `A2JvmHost`（O1：不许自己调 JLI） | `check_wiring_readiness.py` 的「Phase 2 已切」变 ✓ |
-| B-4.7 | 协调方：`A2LaunchSession` 按 `A2BackendPolicy` 分流 → `A2PojavBackend launchWithRequest:` | 单测 + 真机 T4 |
-| B-4.8 | 真机 T4：日志 `[POJAV-BACKEND] launch … outcome=0` | **预计黑屏**（surface 未接，见 S7） |
+| 步 | 做什么 | 状态（2026-12-13） | 判据 |
+|---|---|---|---|
+| B-4.1 | 写 `LauncherPreferences.m`（5 个函数） | ✅ | 语法门过（修了 SecTask SPI 原型） |
+| B-4.2 | 写 `PLProfiles.m`（读盘壳） | ✅ | 语法门过（删掉多余的投影 import） |
+| B-4.3 | 写两个桩（`PLLogOutputView` / `ios_uikit_bridge`） | ✅ | 只补被调面，3 个符号 |
+| B-4.4 | `gen_xcodeproj.py` 白名单 + 重生成工程 | ✅ | `pbxproj` 里 `JavaLauncher` 命中 6；`verify_pbxproj.py` 绿 |
+| B-4.5 | 推 CI，修编译/链接错 | 🔄 进行中 | 预期 1–3 轮：已修 2 处（SecTask、投影 import），待链接错 |
+| B-4.6 | 记账：`[A2JvmHost markExternalJvmCreated]`（**不换启动通道**） | ✅ | 单测第 12 组（外部记账 + 二次启动被拦） |
+| B-4.7 | 协调方：按 `A2BackendPolicy` 分流到门面 | ⬜ **未做**（见 §4.1） | 单测 + 真机 T4 |
+| B-4.8 | 真机 T4：日志 `[POJAV-BACKEND] launch … outcome=0` | ⬜ | **预计黑屏**（surface 未接，见 S7） |
+
+### 4.1 为什么 B-4.7 停在这里
+
+B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自己的 `pJLI_Launch`** ——
+上游靠 `-XstartOnFirstThread` 在主线程建 VM，而 native 的二段式通道
+（`a2_jli_launch.m:318`）会把这个标志过滤掉。那是 self 链的形状，对 Pojav 是反的
+（ADR-036 已记）。所以 B-4.6 只借 host 的「进程内只建一次」记账，不换启动通道。
+
+⇒ B-4.7 不是「改一行调用」，而是要**在 `A2LaunchSession` 之外另起一条启动编排**
+（JavaLauncher 走完自己的 6 步准备 → 建 VM → 等首帧），并且这条编排的结果
+**没有 surface 可验**（必然黑屏）。它属于「必须真机 + 必须 S7 同批」的工作，
+不宜在离线阶段盲写。
+
+**判断**：B-4.1–4.6 是离线的自然终点；再往下每写一行都无法验证。
 
 > B-4.8 之前的所有步骤都是**离线可验证**的，不需要设备。
 

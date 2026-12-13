@@ -92,8 +92,10 @@ PROGRAMS = [
      os.path.join(HERE, "backend_request_tests.m")),
     # ADR-026 / O1：JVM 唯一所有者。这一组锁的是「必崩」级行为
     # （二次建 VM ⇒ SIGTRAP），真机几乎不可能稳定复现。
+    # ★IMPL_LOG 必带★：B-4.6 之后 `markExternalJvmCreated` 要打一行判据
+    # （`[A2JVM] 外部建 VM 已记账`），少了 A2Log.m 链接期就缺 `_OBJC_CLASS_$_A2Log`。
     ("jvm_host_tests",
-     [IMPL_REQUEST, IMPL_JVM_HOST],
+     [IMPL_REQUEST, IMPL_JVM_HOST, IMPL_LOG],
      os.path.join(HERE, "jvm_host_tests.m")),
     ("request_builder_tests",
      [IMPL_BUILDER],

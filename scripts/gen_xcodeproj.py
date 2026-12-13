@@ -84,12 +84,27 @@ EXTRA_INCLUDED_SOURCE_FILES = (
     "Air2/Player/Backends/Pojav/Contract/PLProfiles.m",
     "Air2/Player/Backends/Pojav/Support/PLLogOutputView.m",
     "Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m",
+    # ★B-4.5：JavaLauncher 的实现闭包★ —— 只加「它真的会调到、且没有别的实现」的三个。
+    #   · utils.m         —— `localize()` 等 22 处调用；
+    #   · AmeLaunchProgress.m —— 启动阶段上报（`AmeLaunchProgressSetStage`）；
+    #   · ZinkConfig.m    —— 渲染器环境注入（JavaLauncher 调它的 getter）。
+    # 判据是「链接期 undefined symbol」，不是「看着相关」：每多一个都要能在
+    # CI 的链接错误里指出对应的符号，否则就是顺手带进来的编译面。
+    "Air2/Player/Backends/Pojav/Contract/utils.m",
+    "Air2/Player/Backends/Pojav/Contract/AmeLaunchProgress.m",
+    "Air2/Player/Backends/Pojav/Renderer/ZinkConfig.m",
+    # JavaLauncher 的内存档位走投影（ADR-030），不是上游的 A2MemorySettings。
+    "Air2/Player/Backends/Pojav/PojavMemoryProjection.m",
 )
 
 # ★B-4：隔离区的头搜索路径★ —— 只为让上面 5 个文件里的裸 import
 # （`"utils.h"` / `"PLProfiles.h"` / `"ios_uikit_bridge.h"` …）能解析。
 # ★这不是「允许主 target 反向依赖隔离区」★：方向仍由 lint R1/R2 管。
 POJAV_INCLUDE_DIRS = [
+    # ★根目录必须在内★：`PojavMemoryProjection.h` / `PojavProfileProjection.h` 就放在
+    #   `Air2/Player/Backends/Pojav/` 下（不在任何子目录），而 JavaLauncher 是裸 import。
+    #   2026-12-13 的编译错 `'PojavMemoryProjection.h' file not found` 就是漏了这一条。
+    "$(SRCROOT)/Air2/Player/Backends/Pojav",
     "$(SRCROOT)/Air2/Player/Backends/Pojav/Contract",
     "$(SRCROOT)/Air2/Player/Backends/Pojav/Context",
     "$(SRCROOT)/Air2/Player/Backends/Pojav/Support",
