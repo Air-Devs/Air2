@@ -33,6 +33,8 @@
 @property (nonatomic, strong) UIView *dimOverlay;
 /// 右侧渐隐
 @property (nonatomic, strong) CAGradientLayer *fadeLayer;
+
+
 @end
 
 @implementation A2BackgroundView
@@ -61,6 +63,8 @@
     _blurView.alpha = 0;
     [self addSubview:_blurView];
 
+
+
     // ---- 遮罩 ----
     _dimOverlay = [[UIView alloc] initWithFrame:CGRectZero];
     _dimOverlay.userInteractionEnabled = NO;
@@ -82,6 +86,7 @@
                                           selector:@selector(handleBackgroundChanged:)
                                               name:A2BackgroundDidChangeNotification
                                             object:nil];
+
     return self;
 }
 
@@ -173,7 +178,6 @@
     _fadeLayer.hidden = (fadeW <= 1);
 
     [CATransaction commit];
-
     [self updateFadeColors];
 }
 

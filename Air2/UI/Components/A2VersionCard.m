@@ -26,6 +26,14 @@
 #import "A2Metrics.h"
 #import "A2Typography.h"
 
+/// 取「首字符」——按组合字符序列取，不会把 emoji / 代理对劈成半个。
+static NSString *A2FirstComposedCharacter(NSString *text) {
+    if (text.length == 0) return nil;
+    NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    if (r.location == NSNotFound || r.length == 0) return nil;
+    return [text substringWithRange:r];
+}
+
 @interface A2VersionCard ()
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *initialLabel;   // 无图标时的字母占位
@@ -242,8 +250,10 @@
 #pragma mark - 辅助
 
 - (void)updateInitial {
-    NSString *initial = _versionName.length > 0 ? [_versionName substringToIndex:1] : @"?";
-    _initialLabel.text = [initial uppercaseString];
+    // 首字符按组合字符序列取：substringToIndex:1 是按 UTF-16 码元切的，
+    // 名字以 emoji 开头时会切出孤立代理项（交给 CoreText 画出来是乱码）。
+    NSString *initial = A2FirstComposedCharacter(_versionName);
+    _initialLabel.text = initial.length > 0 ? initial.uppercaseString : @"?";
 }
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)g {

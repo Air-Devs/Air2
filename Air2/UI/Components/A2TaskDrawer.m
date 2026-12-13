@@ -27,7 +27,9 @@
 #import "A2Metrics.h"
 #import "A2Typography.h"
 
-@interface A2TaskDrawer ()
+static const CGFloat kA2TaskDrawerPeekHeight = 18;
+
+@interface A2TaskDrawer () <UIGestureRecognizerDelegate>
 // ★原来是 UIVisualEffectView + SystemThickMaterialDark（系统深色材质）★
 // 用户批注：下载进度界面太黑。二级界面一律 MD3、不用系统材质，
 // 这里换成不透明的 MD3 surfaceContainerHigh 填充（与其它卡片同一层语义色）。
@@ -35,6 +37,8 @@
 @property (nonatomic, strong) UIView *grabber;
 @property (nonatomic, strong) UILabel *summaryLabel;
 @property (nonatomic, strong) UILabel *percentLabel;
+@property (nonatomic, strong) UIButton *hideButton;
+@property (nonatomic, assign) BOOL userHidden;
 @property (nonatomic, strong) UIView *summaryTrack;
 @property (nonatomic, strong) UIView *summaryFill;
 @property (nonatomic, strong) UIScrollView *listScroll;
@@ -75,8 +79,10 @@
     _tapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
     [self addGestureRecognizer:_tapGesture];
 
-    // 上滑展开、下滑收起
+    // ★不与内嵌列表的滚动抢手势★：展开态下手指落在列表区时，pan 应该归 UIScrollView；
+    //   原来没有 delegate，拖列表会同时把抽屉高度一起拽着变。
     _panGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    _panGesture.delegate = self;
     [self addGestureRecognizer:_panGesture];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -127,6 +133,17 @@
     _percentLabel.text = @"";
     [self addSubview:_percentLabel];
 
+    _hideButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _hideButton.translatesAutoresizingMaskIntoConstraints = NO;
+    UIImageSymbolConfiguration *hideCfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
+    [_hideButton setImage:[UIImage systemImageNamed:@"chevron.down" withConfiguration:hideCfg]
+                 forState:UIControlStateNormal];
+    _hideButton.accessibilityLabel = @"隐藏下载栏";
+    [_hideButton addTarget:self action:@selector(handleHideTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_hideButton];
+
     _summaryTrack = [[UIView alloc] initWithFrame:CGRectZero];
     _summaryTrack.translatesAutoresizingMaskIntoConstraints = NO;
     _summaryTrack.layer.cornerRadius = 1.25;
@@ -144,9 +161,16 @@
         [_summaryLabel.centerYAnchor constraintEqualToAnchor:self.topAnchor constant:_collapsedHeight / 2],
         [_summaryLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_percentLabel.leadingAnchor constant:-A2SpaceS],
 
-        [_percentLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-A2SpaceXL],
+        [_percentLabel.trailingAnchor constraintEqualToAnchor:_hideButton.leadingAnchor
+                                                      constant:-A2SpaceS],
         [_percentLabel.centerYAnchor constraintEqualToAnchor:_summaryLabel.centerYAnchor],
         [_percentLabel.widthAnchor constraintGreaterThanOrEqualToConstant:44],
+
+        [_hideButton.trailingAnchor constraintEqualToAnchor:self.trailingAnchor
+                                                   constant:-A2SpaceM],
+        [_hideButton.centerYAnchor constraintEqualToAnchor:_summaryLabel.centerYAnchor],
+        [_hideButton.widthAnchor constraintEqualToConstant:28],
+        [_hideButton.heightAnchor constraintEqualToConstant:28],
 
         [_summaryTrack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [_summaryTrack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
@@ -213,21 +237,20 @@
         ? speed
         : [NSString stringWithFormat:@"%.0f%%", progress * 100];
 
+    // ★不加动画★：任务中心 100ms 广播一次，0.35s 的布局动画会被反复重启，
+    // 填充块一直在追目标、看着发黏，主线程还要每 100ms 起一个 UIViewPropertyAnimator。
+    // 10Hz 的直接落位本身已经够连贯（任务页的行内进度块也是 animated:NO，同一口径）。
     _summaryFillWidth.constant = self.bounds.size.width * MAX(0, MIN(1, progress));
-    [UIView animateWithDuration:A2AnimDuration animations:^{
-        [self layoutIfNeeded];
-    }];
+    [self setNeedsLayout];
 }
 
 - (void)updateVisibility {
     BOOL hasTasks = _listStack.arrangedSubviews.count > 0;
     if (!hasTasks) {
-        // ★没有任务就必须收起并隐藏，不管之前是否展开过★
-        // 原来条件是「没任务 && 未展开」，用户展开过之后任务全部完成，
-        // 抽屉会一直停在展开态、空列表、还没有关闭入口（批注：完成后不会消失，
-        // 也不能关闭）。这里先强制回到收起态，再走隐藏动画。
-        if (_expanded) {
-            _expanded = NO;
+        // ★没有任务就必须收起并隐藏，不管之前是否展开/藏起过★
+        _userHidden = NO;
+        _expanded = NO;
+        if (self.heightConstraint.constant != _collapsedHeight) {
             self.heightConstraint.constant = _collapsedHeight;
             [self.superview layoutIfNeeded];
         }
@@ -236,7 +259,11 @@
             self.alpha = 0;
         }];
     } else {
+        CGFloat target = _userHidden ? kA2TaskDrawerPeekHeight
+                      : (_expanded ? _expandedHeight : _collapsedHeight);
         [UIView animateWithDuration:A2AnimDuration animations:^{
+            self.heightConstraint.constant = target;
+            [self.superview layoutIfNeeded];
             self.transform = CGAffineTransformIdentity;
             self.alpha = 1;
         }];
@@ -245,7 +272,19 @@
 
 #pragma mark - 展开 / 收起
 
+#pragma mark UIGestureRecognizerDelegate
+
+/// 展开态下，手指落在任务列表里 ⇒ 这是一次「滚列表」，pan 归 UIScrollView。
+/// 只有点在摘要条 / 抓手那一带才当「拖抽屉高度」。
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer != _panGesture) return YES;
+    if (!self.isExpanded) return YES;
+    CGPoint p = [gestureRecognizer locationInView:self];
+    return !CGRectContainsPoint(_listScroll.frame, p);
+}
+
 - (void)setExpanded:(BOOL)expanded animated:(BOOL)animated {
+    if (_userHidden) _userHidden = NO;
     if (_expanded == expanded) return;
     _expanded = expanded;
 
@@ -267,13 +306,57 @@
     [fb impactOccurred];
 }
 
+- (void)setUserHidden:(BOOL)userHidden animated:(BOOL)animated {
+    if (_userHidden == userHidden) return;
+    _userHidden = userHidden;
+    if (userHidden) _expanded = NO;
+
+    CGFloat target = userHidden ? kA2TaskDrawerPeekHeight
+                                : (_expanded ? _expandedHeight : _collapsedHeight);
+    void (^change)(void) = ^{
+        self.heightConstraint.constant = target;
+        [self.superview layoutIfNeeded];
+    };
+    if (animated) {
+        UIViewPropertyAnimator *a = A2SpringAnimator(A2AnimDuration);
+        [a addAnimations:change];
+        [a startAnimation];
+    } else {
+        change();
+    }
+
+    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [fb impactOccurred];
+    if (self.onUserHiddenChanged) self.onUserHiddenChanged(userHidden);
+}
+
+- (void)handleHideTapped {
+    [self setUserHidden:YES animated:YES];
+}
+
+/// 点击按钮（隐藏/暂停/取消）时不要让抽屉的 tap 手势再展开一次。
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    if (gestureRecognizer != _tapGesture) return YES;
+    UIView *view = touch.view;
+    while (view && view != self) {
+        if ([view isKindOfClass:UIControl.class]) return NO;
+        view = view.superview;
+    }
+    return YES;
+}
+
 - (void)handleTap {
+    if (_userHidden) {
+        [self setUserHidden:NO animated:YES];
+        return;
+    }
     [self setExpanded:!self.isExpanded animated:YES];
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     CGPoint translation = [pan translationInView:self.superview];
-    CGFloat baseHeight = self.isExpanded ? _expandedHeight : _collapsedHeight;
+    CGFloat baseHeight = self.heightConstraint.constant;
 
     switch (pan.state) {
         case UIGestureRecognizerStateBegan:
@@ -281,9 +364,9 @@
             break;
 
         case UIGestureRecognizerStateChanged: {
-            // 手指向上为负，抽屉变高
+            // 手指向上为负，抽屉变高；藏起时也能从 14pt 抓手往上拉。
             CGFloat h = _panStartHeight - translation.y;
-            h = MAX(_collapsedHeight, MIN(_expandedHeight, h));
+            h = MAX(kA2TaskDrawerPeekHeight, MIN(_expandedHeight, h));
             self.heightConstraint.constant = h;
             [self.superview layoutIfNeeded];
             break;
@@ -292,17 +375,20 @@
         case UIGestureRecognizerStateEnded:
         case UIGestureRecognizerStateCancelled: {
             CGFloat velocity = [pan velocityInView:self.superview].y;
+            CGFloat h = self.heightConstraint.constant;
             BOOL shouldExpand;
             if (fabs(velocity) > 400) {
-                // 快速滑动时以方向为准
                 shouldExpand = (velocity < 0);
             } else {
-                // 慢速拖动时看过了中点没有
                 CGFloat mid = (_collapsedHeight + _expandedHeight) / 2;
-                shouldExpand = (self.heightConstraint.constant > mid);
+                shouldExpand = (h > mid);
             }
-            _expanded = !shouldExpand;   // 触发 setExpanded 的状态变更
-            [self setExpanded:shouldExpand animated:YES];
+
+            if (h <= kA2TaskDrawerPeekHeight + 12 && velocity > 200) {
+                [self setUserHidden:YES animated:YES];
+            } else {
+                [self setExpanded:shouldExpand animated:YES];
+            }
             break;
         }
 
@@ -324,6 +410,7 @@
     _grabber.backgroundColor = [t.cOnSurfaceVariant colorWithAlphaComponent:0.5];
     _summaryLabel.textColor = t.cOnSurface;
     _percentLabel.textColor = t.cPrimary;
+    _hideButton.tintColor = t.cOnSurfaceVariant;
     _summaryTrack.backgroundColor = [t.cOnSurface colorWithAlphaComponent:0.12];
     _summaryFill.backgroundColor = t.cPrimary;
     self.layer.borderWidth = 0.5;

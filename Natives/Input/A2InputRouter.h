@@ -51,6 +51,9 @@ void a2_input_post_mouse(int button, int down);
 /// 调用点：A2GameHostView.m 的 `-postCursor:`（触摸绝对位置 / 抓取模式的增量累积值）。
 void a2_input_post_cursor(double x, double y);
 
+/// 按增量投递 cursor（抓取模式用）。
+void a2_input_post_cursor_delta(double dx, double dy);
+
 #ifdef __cplusplus
 }
 #endif

@@ -68,3 +68,7 @@ void a2_input_post_cursor(double x, double y) {
     }
     a2_glfw_input_post_cursor(a2_router_fallback_window(), x, y);
 }
+
+void a2_input_post_cursor_delta(double dx, double dy) {
+    a2_glfw_input_post_cursor_delta(a2_router_fallback_window(), dx, dy);
+}

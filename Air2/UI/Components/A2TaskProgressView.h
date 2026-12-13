@@ -45,6 +45,8 @@ typedef NS_ENUM(NSInteger, A2TaskState) {
 @property (nonatomic, assign) A2TaskState state;
 @property (nonatomic, assign) CGFloat progress;
 @property (nonatomic, copy, nullable) NSString *speedText;
+/// 是否显示「暂停/继续」按钮；安装任务为 NO（安装器不支持暂停）。
+@property (nonatomic, assign) BOOL allowsPause;
 
 /// 右侧操作按钮回调（运行中显示暂停，暂停/失败显示继续）
 @property (nonatomic, copy, nullable) void (^onTogglePause)(void);

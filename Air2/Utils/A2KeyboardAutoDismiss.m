@@ -27,6 +27,8 @@
 static BOOL sA2KeyboardVisible = NO;
 
 /// 在视图树里找第一响应者（UIKit 没有公开 API 直接拿）。
+/// 保留给将来需要「只收文本类响应者」的场景；滚动收键盘现在走 endEditing:。
+static UIResponder *A2FindFirstResponder(UIView *view) __attribute__((unused));
 static UIResponder *A2FindFirstResponder(UIView *view) {
     if (view.isFirstResponder) {
         return view;
@@ -67,13 +69,18 @@ static UIResponder *A2FindFirstResponder(UIView *view) {
 }
 
 - (void)a2_setContentOffset:(CGPoint)contentOffset {
+    // ★先记旧值★：原来是在调完原实现之后才比较 self.contentOffset 与传入值，
+    //   此时两者必然相等 ⇒ 后面的判定恒为真、永远提前 return，
+    //   「滚动页面收键盘」这个功能从来没有生效过。
+    const CGPoint previousOffset = self.contentOffset;
+
     // 先走原实现（此时 a2_ 与 setContentOffset: 已交换）
     [self a2_setContentOffset:contentOffset];
 
     if (!sA2KeyboardVisible) {
         return;
     }
-    if (CGPointEqualToPoint(self.contentOffset, contentOffset)) {
+    if (CGPointEqualToPoint(previousOffset, contentOffset)) {
         return;
     }
 
@@ -92,16 +99,13 @@ static UIResponder *A2FindFirstResponder(UIView *view) {
             break;
         }
     }
-    UIResponder *responder = A2FindFirstResponder(keyWindow.rootViewController.view);
-    if (![responder isKindOfClass:[UITextField class]] &&
-        ![responder isKindOfClass:[UITextView class]]) {
-        return;
-    }
 
-    // 收起键盘：结束编辑（UITextView 需要把 scrollEnabled 临时打开才收得掉的情况也存在，
-    // 这里先走标准 resignFirstResponder；它对 UITextField / UITextView 都有效）
-    [responder resignFirstResponder];
-    NSLog(@"[A2-KEYBOARD] 页面滚动，已收起键盘");
+    // ★用 endEditing: 收键盘★：原来是在整棵视图树里递归找第一响应者（O(n) 全树遍历），
+    //   键盘可见时每次 contentOffset 变化（滚动时就是每帧）都要走一遍，是滚动掉帧的来源。
+    //   endEditing:NO 是 UIKit 自己的 O(1) 路径，语义等价（结束当前第一响应者的编辑）。
+    if (keyWindow != nil) {
+        [keyWindow endEditing:NO];
+    }
 }
 
 @end

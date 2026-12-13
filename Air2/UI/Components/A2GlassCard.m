@@ -45,6 +45,8 @@
 @property (nonatomic, strong) UIView *borderView;
 @property (nonatomic, strong) UIView *contentViewInternal;
 @property (nonatomic, strong) UIImpactFeedbackGenerator *impact;
+/// 可点时挂的 tap 手势；tappable 变 NO 时必须摘掉（见 setTappable:）。
+@property (nonatomic, strong, nullable) UITapGestureRecognizer *tapGesture;
 @end
 
 @implementation A2GlassCard
@@ -194,14 +196,23 @@
     _tappable = tappable;
     if (tappable && !_impact) {
         _impact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-        UITapGestureRecognizer *tap =
-            [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
-        [self addGestureRecognizer:tap];
-        self.userInteractionEnabled = YES;
     }
+    if (tappable && _tapGesture == nil) {
+        _tapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
+        [self addGestureRecognizer:_tapGesture];
+    } else if (!tappable && _tapGesture != nil) {
+        // ★必须真的摘掉★：原来只在 tappable 变 YES 时加手势，变回 NO 时手势还挂着，
+        //   onTap 照样会触发 —— 「关掉可点」形同虚设。
+        [self removeGestureRecognizer:_tapGesture];
+        _tapGesture = nil;
+    }
+    // 注意：不要在这里把 userInteractionEnabled 置 NO —— 卡片里可能装着按钮 /
+    // 开关等子控件，卡片自身不可点不代表内容不可点。
 }
 
 - (void)handleTap {
+    // 二次保险：手势可能还挂在别处（子类重写 / 直接 addGestureRecognizer）。
+    if (!_tappable) return;
     if (self.onTap) self.onTap();
 }
 

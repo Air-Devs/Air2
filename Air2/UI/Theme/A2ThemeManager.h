@@ -138,6 +138,9 @@ extern NSNotificationName const A2BackgroundDidChangeNotification;
 
 /// 持久化背景图（存到沙盒，返回是否成功）
 - (BOOL)persistBackgroundImage:(UIImage *)image;
+/// 异步版：缩放 + JPEG 编码 + 写盘全部在后台队列，回调回主线程。
+/// 相册原图缩到 2400 再编码要几十到上百毫秒，同步跑在主线程会卡界面。
+- (void)persistBackgroundImageAsync:(UIImage *)image completion:(void (^ _Nullable)(BOOL ok))completion;
 /// 从沙盒读取已保存的背景图
 - (nullable UIImage *)loadPersistedBackground;
 /// 清除自定义背景

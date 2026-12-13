@@ -301,18 +301,21 @@
 - (void)setTitle:(NSString *)title {
     _title = [title copy];
     _titleLabel.text = title;
+    [self updateAccessibility];
 }
 
 - (void)setSubtitle:(NSString *)subtitle {
     _subtitle = [subtitle copy];
     _subtitleLabel.text = subtitle;
     _subtitleLabel.hidden = (subtitle.length == 0);
+    [self updateAccessibility];
 }
 
 - (void)setValueText:(NSString *)valueText {
     _valueText = [valueText copy];
     _valueLabel.text = valueText;
     _valueLabel.hidden = (valueText.length == 0);
+    [self updateAccessibility];
 }
 
 - (void)setAccessory:(A2SettingsRowAccessory)accessory {
@@ -324,6 +327,7 @@
                             accessory != A2SettingsRowAccessoryDownloadable);
     _downloadIcon.hidden = (accessory != A2SettingsRowAccessoryDownloadable);
     _warningIcon.hidden = (accessory != A2SettingsRowAccessoryWarning);
+    [self updateAccessibility];
 }
 
 - (void)setCustomAccessoryView:(UIView *)customAccessoryView {
@@ -341,6 +345,7 @@
 - (void)setOn:(BOOL)on {
     _on = on;
     [_toggle setOn:on animated:YES];
+    [self updateAccessibility];
 }
 
 - (void)setDestructive:(BOOL)destructive {
@@ -401,6 +406,40 @@
     ]];
 }
 
+#pragma mark - 无障碍
+
+/// 整行作为一个无障碍元素：标题 + 副标题合成 label，当前值 / 开关状态放 value，
+/// 按 accessory 给语义（开关 / 按钮 / 已选中）。
+- (void)updateAccessibility {
+    self.isAccessibilityElement = YES;
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (_title.length > 0) [parts addObject:_title];
+    if (_subtitle.length > 0) [parts addObject:_subtitle];
+    self.accessibilityLabel = [parts componentsJoinedByString:@"，"];
+
+    UIAccessibilityTraits traits = UIAccessibilityTraitButton;
+    switch (_accessory) {
+        case A2SettingsRowAccessorySwitch:
+            traits = UIAccessibilityTraitButton;
+            self.accessibilityValue = _on ? @"已开启" : @"已关闭";
+            break;
+        case A2SettingsRowAccessoryCheckmark:
+            traits = UIAccessibilityTraitButton | UIAccessibilityTraitSelected;
+            self.accessibilityValue = nil;
+            break;
+        case A2SettingsRowAccessoryWarning:
+            traits = UIAccessibilityTraitButton;
+            self.accessibilityValue = @"有警告";
+            break;
+        default:
+            self.accessibilityValue = _valueText.length > 0 ? _valueText : nil;
+            break;
+    }
+    if (!self.isEnabled) traits |= UIAccessibilityTraitNotEnabled;
+    self.accessibilityTraits = traits;
+}
+
 #pragma mark - 交互
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -454,6 +493,10 @@
 
     // [JIT-IMPL] 禁用态视觉：整行变暗（UIControl.enabled 的视觉落地）。
     self.alpha = self.isEnabled ? 1.0 : 0.4;
+
+    // ★无障碍★ 设置行是 UIControl，isAccessibilityElement 默认 NO —— 整个设置页
+    //   对 VoiceOver 是空的。整行作为单一元素暴露：标题 + 副标题 + 当前值 + 控件语义。
+    [self updateAccessibility];
 
     // 背景：按层级取值，圆角按位置
     UIColor *fill = _useHighContainer ? t.cSurfaceContainerHigh : t.cSurfaceContainerLow;

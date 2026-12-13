@@ -35,6 +35,14 @@
 #import "A2Metrics.h"
 #import "A2Typography.h"
 
+/// 取「首字符」——按组合字符序列取，不会把 emoji / 代理对劈成半个。
+static NSString *A2FirstComposedCharacter(NSString *text) {
+    if (text.length == 0) return nil;
+    NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    if (r.location == NSNotFound || r.length == 0) return nil;
+    return [text substringWithRange:r];
+}
+
 /// 行副标题：加载器 版本 · 作者（只取前两位，人多标等N人）。
 /// 未识别只有一句话，不拼。
 static NSString *A2ModRowMeta(A2LocalMod *mod) {
@@ -124,8 +132,9 @@ static NSString *A2ModRowMeta(A2LocalMod *mod) {
     _initialLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _initialLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     _initialLabel.textAlignment = NSTextAlignmentCenter;
-    _initialLabel.text = mod.displayName.length
-        ? [[mod.displayName substringToIndex:1] uppercaseString] : @"?";
+    // 首字符按组合字符序列取：substringToIndex:1 是按 UTF-16 码元切的，
+    // mod 名以 emoji 开头时会切出孤立代理项。
+    _initialLabel.text = A2FirstComposedCharacter(mod.displayName).uppercaseString ?: @"?";
     [_iconBox addSubview:_initialLabel];
 
     _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];

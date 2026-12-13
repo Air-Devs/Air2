@@ -9,6 +9,7 @@
 
 static const CGFloat kTrackHeight = 6;
 static const CGFloat kThumbWidth = 3;
+static const CGFloat kThumbHeight = 20;
 static const CGFloat kPillHeight = 36;
 
 @interface A2Slider () {
@@ -62,6 +63,13 @@ static const CGFloat kPillHeight = 36;
     _thumb.translatesAutoresizingMaskIntoConstraints = NO;
     _thumb.layer.cornerRadius = kThumbWidth / 2;
     [self addSubview:_thumb];
+    // ★必须有尺寸★：_thumb 用 translatesAutoresizingMaskIntoConstraints = NO 且没有位置约束
+    //   （位置由 positionThumb 手写 .center），如果连尺寸约束都不给，它的 frame 永远停在
+    //   initWithFrame:CGRectZero 的 0×0 —— 竖条滑块整根看不见，只剩轨道与胶囊。
+    [NSLayoutConstraint activateConstraints:@[
+        [_thumb.widthAnchor constraintEqualToConstant:kThumbWidth],
+        [_thumb.heightAnchor constraintEqualToConstant:kThumbHeight],
+    ]];
 
     // ---- 数值胶囊 ----
     _pill = [[UIView alloc] initWithFrame:CGRectZero];
@@ -188,7 +196,11 @@ static const CGFloat kPillHeight = 36;
 }
 
 - (void)updateUIAnimated:(BOOL)animated {
-    [self.superview layoutIfNeeded];
+    // ★只排自己★：原来排的是 self.superview —— 拖动滑杆时每个 touch-move 都会强制
+    //   整页（甚至整个滚动容器）重新布局一次，是设置页拖动掉帧的直接来源。
+    //   layoutSubviews 里本来就会按同一公式重算 _fillWidth / positionThumb，
+    //   这里只需要保证自己的 _track 已经有真实宽度。
+    [self layoutIfNeeded];
 
     CGFloat range = _maximumValue - _minimumValue;
     CGFloat ratio = (range > 0) ? ((_value - _minimumValue) / range) : 0;

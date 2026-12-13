@@ -30,17 +30,22 @@
 #import "A2TaskDrawer.h"
 #import "A2TaskProgressView.h"
 #import "A2DownloadTaskCenter.h"
+#import "A2Toast.h"
 #import "A2ThemeManager.h"
 #import "A2Metrics.h"
 #import "A2Log.h"
+#import <UserNotifications/UserNotifications.h>
 
-@interface A2RootViewController ()
+
+@interface A2RootViewController () <UNUserNotificationCenterDelegate>
 @property (nonatomic, strong) A2NavigationController *nav;
 @property (nonatomic, strong) A2LauncherViewController *launcher;
 @property (nonatomic, strong) A2TaskDrawer *taskDrawer;
 @property (nonatomic, strong) UIView *surfaceBackdrop;
 /// 抽屉内每个下载任务对应的卡片，按 taskID 索引，用于增量增删改。
 @property (nonatomic, strong) NSMutableDictionary<NSString *, A2TaskProgressView *> *taskViews;
+/// 本次启动是否已经请求过通知权限（系统只会弹一次，避免反复请求）。
+@property (nonatomic, assign) BOOL notificationAuthRequested;
 @end
 
 @implementation A2RootViewController
@@ -77,6 +82,12 @@
                                           selector:@selector(handleDownloadTasksChanged:)
                                               name:A2DownloadTasksDidChangeNotification
                                             object:nil];
+    // 任务完成/失败 → 全局轻提示（下载和安装共用）
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(handleDownloadTaskFinished:)
+                                              name:A2DownloadTaskDidFinishNotification
+                                            object:nil];
+    [UNUserNotificationCenter currentNotificationCenter].delegate = self;
     [self syncDownloadTasks];
     [self setNeedsStatusBarAppearanceUpdate];
 }
@@ -128,9 +139,99 @@
     // 无任务时收起在屏幕外
     _taskDrawer.alpha = 0;
     _taskDrawer.transform = CGAffineTransformMakeTranslation(0, 86);
+
+
 }
 
 #pragma mark - 下载任务 → 抽屉
+
+- (void)handleDownloadTaskFinished:(NSNotification *)note {
+    A2DownloadTask *task = note.userInfo[A2DownloadTaskDidFinishTaskKey];
+    if (!task) return;
+    BOOL install = (task.kind == A2DownloadTaskKindInstall);
+    NSString *prefix = nil;
+    if (task.state == A2DownloadStateCompleted) {
+        prefix = install ? @"安装完成" : @"下载完成";
+    } else if (task.state == A2DownloadStateFailed) {
+        prefix = install ? @"安装失败" : @"下载失败";
+    }
+    if (!prefix) return;
+
+    NSString *body = task.title ?: @"";
+    if (task.state == A2DownloadStateFailed && task.errorMessage.length > 0) {
+        body = [NSString stringWithFormat:@"%@：%@", body, task.errorMessage];
+    }
+
+    // 前台用 Toast（不打断当前操作）；退到后台/锁屏时用系统本地通知。
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+        UIView *host = self.view.window ?: self.view;
+        [A2Toast show:[NSString stringWithFormat:@"%@：%@", prefix, body] inView:host];
+    } else {
+        [self postLocalNotificationWithTitle:prefix body:body taskID:task.taskID];
+    }
+}
+
+#pragma mark - 本地通知
+
+- (void)requestNotificationAuthorizationIfNeeded {
+    if (self.notificationAuthRequested) return;
+    self.notificationAuthRequested = YES;
+
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    __weak typeof(self) weakSelf = self;
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        if (settings.authorizationStatus != UNAuthorizationStatusNotDetermined) {
+            [A2Log log:@"[A2-NOTIFY] 通知权限已有 status=%ld", (long)settings.authorizationStatus];
+            return;
+        }
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert |
+                                                 UNAuthorizationOptionSound |
+                                                 UNAuthorizationOptionBadge)
+                              completionHandler:^(BOOL granted, NSError *error) {
+            [A2Log log:@"[A2-NOTIFY] 请求通知权限 granted=%d err=%@",
+                        granted, error.localizedDescription ?: @"-"];
+        }];
+    }];
+}
+
+- (void)postLocalNotificationWithTitle:(NSString *)title
+                                  body:(NSString *)body
+                                taskID:(NSString *)taskID {
+    UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+    content.title = title ?: @"Air2";
+    content.body = body ?: @"";
+    content.sound = [UNNotificationSound defaultSound];
+    if (taskID.length > 0) {
+        content.userInfo = @{ @"taskID": taskID };
+    }
+
+    NSString *identifier = taskID.length > 0
+        ? [NSString stringWithFormat:@"a2.download.%@", taskID]
+        : [NSString stringWithFormat:@"a2.download.%@", NSUUID.UUID.UUIDString];
+    UNNotificationRequest *request =
+        [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter]
+        addNotificationRequest:request
+             withCompletionHandler:^(NSError *error) {
+        if (error) {
+            [A2Log log:@"[A2-NOTIFY] 本地通知发送失败 %@", error.localizedDescription];
+        }
+    }];
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    if (@available(iOS 14.0, *)) {
+        completionHandler(UNNotificationPresentationOptionBanner |
+                          UNNotificationPresentationOptionSound);
+    } else {
+        completionHandler(UNNotificationPresentationOptionAlert |
+                          UNNotificationPresentationOptionSound);
+    }
+}
 
 - (void)handleDownloadTasksChanged:(NSNotification *)note {
     // 通知可能来自后台线程，统一回主线程刷新
@@ -145,6 +246,10 @@
 /// 只展示 Running/Paused —— 已结束的任务留在「任务」页，避免浮层越堆越多。
 - (void)syncDownloadTasks {
     NSArray<A2DownloadTask *> *tasks = [[A2DownloadTaskCenter shared] activeTasks];
+    // 第一次真正有下载/安装任务时再请求，避免冷启动就弹权限框。
+    if (tasks.count > 0) {
+        [self requestNotificationAuthorizationIfNeeded];
+    }
 
     NSMutableSet<NSString *> *liveIDs = [NSMutableSet setWithCapacity:tasks.count];
     for (A2DownloadTask *task in tasks) {
@@ -164,9 +269,13 @@
             _taskViews[taskID] = view;
             [_taskDrawer addTaskView:view];
         }
+        view.allowsPause = (task.kind != A2DownloadTaskKindInstall);
         view.state = [self uiStateForEngineState:task.state];
         view.speedText = [task speedText];
-        [view setProgress:(CGFloat)task.progress animated:YES];
+        // ★animated:NO★：任务中心 100ms 广播一次，每次都起一个 0.35s 的弹簧 ⇒
+        // 动画被反复重启、进度条一直在追目标。10Hz 直接落位已经够连贯，
+        // 与下载任务页（A2DownloadApplyTaskToProgressRow）同一口径。
+        [view setProgress:(CGFloat)task.progress animated:NO];
     }
 
     // 已不在进行中的任务（完成/失败/取消）从抽屉移除
@@ -182,6 +291,7 @@
                             progress:(CGFloat)head.progress
                                speed:[head speedText]];
     }
+
 }
 
 /// 引擎态 → 抽屉卡片态。抽屉不展示已取消，这里不会收到 Cancelled。

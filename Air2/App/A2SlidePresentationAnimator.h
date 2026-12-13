@@ -17,9 +17,11 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// 右进右出的全屏转场（推入 0.35s / spring 0.90；退出 0.30s）
+///
+/// ★每次转场都由 transitioningDelegate 新建一个实例★（不是单例）——
+/// presenting / zoomSource 是可变状态，并发转场时共享实例会互相覆盖。
 @interface A2SlidePresentationAnimator : NSObject <UIViewControllerAnimatedTransitioning>
 @property (nonatomic, assign) BOOL presenting;
-+ (instancetype)shared;
 @end
 
 @interface UIViewController (A2SlidePresentation)

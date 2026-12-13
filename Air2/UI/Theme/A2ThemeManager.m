@@ -403,6 +403,23 @@ static NSString *const kKeyPluginThemeTokens = @"A2PluginThemeTokens";
     return ok;
 }
 
+/// 异步版：把「缩放 + JPEG 编码 + 写盘」整段搬离主线程。
+///
+/// 选图回来的是相册原图（常见 4000×3000），缩到 2400 再编码在真机上要几十到上百毫秒 ——
+/// 原来同步跑在主线程，用户看到的是选完图之后卡一下；改成后台队列后界面不再掉帧。
+/// 完成回调回主线程，调用方只需在回调里刷新预览。
+- (void)persistBackgroundImageAsync:(UIImage *)image completion:(void (^ _Nullable)(BOOL ok))completion {
+    if (!image) {
+        if (completion) completion(NO);
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ok = [self persistBackgroundImage:image];
+        if (completion == nil) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(ok); });
+    });
+}
+
 - (UIImage *)loadPersistedBackground {
     NSString *path = [self backgroundFilePath];
     if (!path) return nil;

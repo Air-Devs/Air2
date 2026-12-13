@@ -70,6 +70,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// javaHome 为空 ⇒ NO（未内置/不完整，不猜）。
 + (BOOL)isUsableJavaHome:(nullable NSString *)javaHome;
 
+/// 按 MC 版本自动选择 JRE（26.x→25；1.17–1.21→21；1.13–1.16→17；≤1.12→8）。
++ (NSString *)defaultDirectoryNameForMajor:(NSInteger)major minor:(NSInteger)minor;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -514,13 +514,75 @@ static const NSInteger kA2CtrlLayoutVer = 3;
 /// 只在命中子控件（按钮/摇杆）时返回它，点空白返回 nil ⇒ 事件落到下面的游戏视图。
 static int a2_touchSeen = 0;
 
+// ★2026-12-13 26.4 转视角★
+// 之前空白 hitTest 返回 nil，想让触摸落到下面的 SDL 视图；但 26.4 的
+// SDL_uikitmetalview 在控件层上面，nil 之后触摸落到 metal view，SDL touch
+// 根本没收到。这里改成：空白也由控件层接收，再通过 A2InputRouter →
+// SdlInputBridge 注入 cursor/mouse motion。按钮仍然返回自己的子视图。
+static __weak UITouch *gA2CamTouch = nil;
+static CGPoint gA2CamLast;
+static CGPoint gA2CamDown;
+static CFTimeInterval gA2CamDownTime;
+static BOOL gA2CamMoved;
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit != nil && hit != self && a2_touchSeen < 3) {
         a2_touchSeen++;
         NSLog(@"[A2-CONTROLS] 触摸命中控件层 #%d (hit=%@)", a2_touchSeen, NSStringFromClass(hit.class));
     }
-    return (hit == self) ? nil : hit;
+    return hit;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *t = [touches anyObject];
+    if (t == nil) return;
+    gA2CamTouch = t;
+    gA2CamLast = [t locationInView:self];
+    gA2CamDown = gA2CamLast;
+    gA2CamDownTime = CACurrentMediaTime();
+    gA2CamMoved = NO;
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *t = [touches anyObject];
+    if (t == nil || t != gA2CamTouch) return;
+    CGPoint p = [t locationInView:self];
+    CGFloat dx = p.x - gA2CamLast.x;
+    CGFloat dy = p.y - gA2CamLast.y;
+    if (fabs(dx) + fabs(dy) > 0.5) {
+        gA2CamMoved = YES;
+        // 逻辑点坐标（874x402），与 MouseHandler.getScreenWidth 同口径。
+        extern int a2_glfw_input_is_grabbing(void);
+        if (a2_glfw_input_is_grabbing()) {
+            a2_input_post_cursor_delta((double)dx, (double)dy);
+        } else {
+            a2_input_post_cursor((double)p.x, (double)p.y);
+        }
+    }
+    gA2CamLast = p;
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *t = [touches anyObject];
+    if (t == nil || t != gA2CamTouch) return;
+    CGPoint p = [t locationInView:self];
+    CFTimeInterval dt = CACurrentMediaTime() - gA2CamDownTime;
+    CGFloat moved = hypot(p.x - gA2CamDown.x, p.y - gA2CamDown.y);
+    extern int a2_glfw_input_is_grabbing(void);
+    if (!a2_glfw_input_is_grabbing()) {
+        a2_input_post_cursor((double)p.x, (double)p.y);
+    }
+    // 空白轻点 = 左键单击（放置/攻击由游戏自己判定）；拖动只转视角。
+    if (!gA2CamMoved && moved < 8.0 && dt < 0.35) {
+        a2_input_post_mouse(0, 1);
+        a2_input_post_mouse(0, 0);
+    }
+    gA2CamTouch = nil;
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    gA2CamTouch = nil;
 }
 
 - (void)willMoveToWindow:(UIWindow *)newWindow {

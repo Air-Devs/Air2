@@ -61,6 +61,14 @@
 #import "A2Log.h"
 #import "A2Toast.h"
 
+/// 取「首字符」——按组合字符序列取，不会把 emoji / 代理对劈成半个。
+static NSString *A2FirstComposedCharacter(NSString *text) {
+    if (text.length == 0) return nil;
+    NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    if (r.location == NSNotFound || r.length == 0) return nil;
+    return [text substringWithRange:r];
+}
+
 static NSString *const kDownloadTaskCellID = @"A2DownloadTaskCell";
 
 /// 任务行左侧资源图标边长。
@@ -92,6 +100,16 @@ typedef NS_ENUM(NSInteger, A2DownloadRowAction) {
 /// 「解压」不在这里：解压属于安装器（安装进度页的 7 阶段清单），
 /// 下载引擎只负责把文件落到磁盘。
 static NSString *A2DownloadStageText(A2DownloadTask *task) {
+    if (task.kind == A2DownloadTaskKindInstall) {
+        switch (task.state) {
+            case A2DownloadStateRunning:   return @"安装中";
+            case A2DownloadStatePaused:    return @"安装已暂停";
+            case A2DownloadStateCompleted: return @"安装完成";
+            case A2DownloadStateFailed:    return @"安装失败";
+            case A2DownloadStateCancelled: return @"安装已取消";
+        }
+        return @"安装";
+    }
     switch (task.state) {
         case A2DownloadStateRunning:
             if (task.totalBytes > 0 && task.downloadedBytes >= task.totalBytes) return @"校验中";
@@ -121,6 +139,18 @@ static A2DownloadProgressTone A2DownloadProgressToneForState(A2DownloadState sta
 static void A2DownloadApplyTaskToProgressRow(A2DownloadProgressRow *row,
                                              A2DownloadTask *task,
                                              double smoothedSpeed) {
+    // 安装任务没有「字节总量」：进度直接来自安装器（阶段 + 阶段内进度）。
+    if (task.kind == A2DownloadTaskKindInstall) {
+        row.stageText = A2DownloadStageText(task);
+        row.showsPercent = YES;
+        row.detailText = task.detailText ?: @"准备中";
+        row.remainingText = nil;
+        row.speedText = nil;
+        [row setProgress:(CGFloat)task.progress animated:NO];
+        [row applyTone:A2DownloadProgressToneForState(task.state)];
+        return;
+    }
+
     BOOL hasKnownTotal = (task.totalBytes > 0);
     BOOL running = (task.state == A2DownloadStateRunning) && smoothedSpeed > 0;
 
@@ -221,6 +251,10 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
 @property (nonatomic, copy, nullable) NSString *taskID;
 @property (nonatomic, assign) A2DownloadState rowState;
 @property (nonatomic, assign) CGFloat rowProgress;
+/// 配置时进度块的宽度还是 0，填充比例要等首帧布局完成后再补一次。
+/// 用标记而不是「每次 layoutSubviews 都补」—— 后者在滚动时会每帧强制一次
+/// 嵌套的 layoutIfNeeded，是任务列表滚动掉帧的来源。
+@property (nonatomic, assign) BOOL needsInitialProgressApply;
 @end
 
 @implementation A2DownloadTaskCell
@@ -372,6 +406,7 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
     self.taskID = task.taskID;
     self.rowState = task.state;
     self.rowProgress = (CGFloat)task.progress;
+    self.needsInitialProgressApply = YES;
 
     self.titleLabel.text = task.title.length ? task.title : task.taskID;
     self.subtitleLabel.text = task.subtitle;
@@ -379,7 +414,7 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
 
     // 资源图标 / 类型 / 版本 —— 这三项就是「下载任务页过于简陋」缺的信息。
     // 先给首字母兜底再请求网络图：无图项目也不会留下空方块。
-    self.iconView.fallbackText = task.title.length ? [task.title substringToIndex:1] : nil;
+    self.iconView.fallbackText = A2FirstComposedCharacter(task.title);
     [self.iconView setImageURL:task.iconURL placeholder:nil];
 
     if (task.resourceClass == A2DownloadResourceClassUnknown) {
@@ -403,7 +438,8 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
 
     // 按钮矩阵：Running/Paused → 暂停或继续 + 取消；Failed/Cancelled → 重试；Completed → 无。
     BOOL active = (task.state == A2DownloadStateRunning || task.state == A2DownloadStatePaused);
-    self.toggleButton.hidden = !active;
+    // 安装任务不支持暂停（安装器没有 pause/resume），只保留取消/重试。
+    self.toggleButton.hidden = (!active || task.kind == A2DownloadTaskKindInstall);
     [self.toggleButton setTitle:(task.state == A2DownloadStateRunning ? @"暂停" : @"继续")
                        forState:UIControlStateNormal];
     self.retryButton.hidden = !(task.state == A2DownloadStateFailed ||
@@ -418,8 +454,11 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     // 首帧布局完成后再补一次进度：配置时进度块的宽度还是 0，
-    // 填充比例要按最终宽度重算才不会停在 0。
-    [self.progressRow setProgress:self.rowProgress animated:NO];
+    // 填充比例要按最终宽度重算才不会停在 0。只补一次，之后交给 configureWithTask:。
+    if (_needsInitialProgressApply && self.progressRow.bounds.size.width > 0) {
+        _needsInitialProgressApply = NO;
+        [self.progressRow setProgress:self.rowProgress animated:NO];
+    }
 }
 
 #pragma mark - 交互
@@ -747,24 +786,34 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
     BOOL hasKnownTotal = NO;
     double aggregateSpeed = 0;
     NSUInteger runningCount = 0;
+    NSUInteger installCount = 0;
+    double installProgressSum = 0;
 
     for (A2DownloadTask *task in tasks) {
+        if (task.state == A2DownloadStateRunning) runningCount += 1;
+        if (task.kind == A2DownloadTaskKindInstall) {
+            installCount += 1;
+            installProgressSum += task.progress;
+            continue;   // 安装任务没有字节总量，不参与字节加权
+        }
         downloaded += MAX((int64_t)0, task.downloadedBytes);
         if (task.totalBytes > 0) {
             total += task.totalBytes;
             hasKnownTotal = YES;
         }
         aggregateSpeed += [self smoothedSpeedForTaskID:task.taskID];
-        if (task.state == A2DownloadStateRunning) runningCount += 1;
     }
 
     BOOL allPaused = (runningCount == 0);
-    double progress = (hasKnownTotal && total > 0) ? (double)downloaded / (double)total : 0;
+    BOOL onlyInstall = (installCount > 0 && !hasKnownTotal);
+    double progress = (hasKnownTotal && total > 0)
+        ? (double)downloaded / (double)total
+        : (installCount > 0 ? installProgressSum / (double)installCount : 0);
 
     self.summaryTitleLabel.text = allPaused ? @"总进度 · 已全部暂停" : @"总进度";
     self.summaryRow.stageText = [NSString stringWithFormat:@"%lu 个任务",
                                  (unsigned long)tasks.count];
-    self.summaryRow.showsPercent = hasKnownTotal;
+    self.summaryRow.showsPercent = (hasKnownTotal || onlyInstall);
     if (hasKnownTotal) {
         self.summaryRow.detailText = [NSString stringWithFormat:@"已下 %@ / %@",
                                       [A2DownloadProgressFormatter bytesText:downloaded],
@@ -773,6 +822,9 @@ static UIButton *A2DownloadMakePillButton(NSString *title) {
             ? nil
             : [A2DownloadProgressFormatter remainingTextWithBytes:(total - downloaded)
                                                             speed:aggregateSpeed];
+    } else if (onlyInstall) {
+        self.summaryRow.detailText = @"安装任务进行中";
+        self.summaryRow.remainingText = nil;
     } else {
         self.summaryRow.detailText = [NSString stringWithFormat:@"已下载 %@",
                                       [A2DownloadProgressFormatter bytesText:downloaded]];

@@ -41,6 +41,7 @@ const NSInteger A2DownloadResourceClassUnknown = -1;
     task.subtitle = subtitle;
     task.createdAt = createdAt;
     task.state = A2DownloadStateRunning;
+    task.kind = A2DownloadTaskKindDownload;
     task.resourceClass = A2DownloadResourceClassUnknown;
     return task;
 }
@@ -62,13 +63,22 @@ const NSInteger A2DownloadResourceClassUnknown = -1;
     self.downloadedBytes += deltaBytes;
 }
 
+- (void)applyInstallProgress:(double)progress message:(NSString *)message {
+    self.installProgress = MAX(0.0, MIN(1.0, progress));
+    self.detailText = message.length ? message : nil;
+}
+
 - (double)progress {
+    if (self.kind == A2DownloadTaskKindInstall) {
+        return MAX(0.0, MIN(1.0, self.installProgress));
+    }
     if (self.totalBytes <= 0) return 0;
     double value = (double)self.downloadedBytes / (double)self.totalBytes;
     return MAX(0.0, MIN(1.0, value));
 }
 
 - (NSString *)speedText {
+    if (self.kind == A2DownloadTaskKindInstall) return nil;
     if (self.speed <= 0) return nil;
     // 不用手写 MB 换算：NSByteCountFormatter 自带单位与有效位处理（Foundation，跨层安全）。
     NSByteCountFormatter *formatter = [[NSByteCountFormatter alloc] init];

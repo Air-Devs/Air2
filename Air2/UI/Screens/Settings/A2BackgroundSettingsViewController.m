@@ -217,7 +217,11 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (!image) return;
 
     A2ThemeManager *tm = A2ThemeManager.shared;
-    [tm persistBackgroundImage:image];
+    // ★写盘搬离主线程★：相册原图缩到 2400 + JPEG 编码要几十到上百毫秒。
+    // 内存里的背景图立刻生效（预览立刻换），磁盘那一份后台补写。
+    [tm persistBackgroundImageAsync:image completion:^(BOOL ok) {
+        if (!ok) [A2Toast show:@"背景图保存失败（内存中仍生效，重启后会丢失）" inView:self.view];
+    }];
     tm.backgroundImage = image;
 
     [self refreshPreview];

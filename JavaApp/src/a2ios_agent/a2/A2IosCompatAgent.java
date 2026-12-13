@@ -354,6 +354,54 @@ public final class A2IosCompatAgent implements ClassFileTransformer {
                 changed = true;
             }
         }
+        // ★[A2-FONT-PROBE] 1.16.5 字体黑字定点诊断★
+        //   BakedGlyph 混淆类名 dmz，render 描述符 (ZFFLb;Ldfq;FFFFI)V。
+        //   入口记录 RGBA 并强制白色：字变白 ⇒ 顶点色/颜色路径；仍黑 ⇒ 字体纹理 RGB。
+        if ((A2_MC_MINOR == 0 || A2_MC_MINOR == 16) && "dmz".equals(className)) {
+            byte[] probed = patchFontProbe(work);
+            if (probed != null) {
+                work = probed;
+                changed = true;
+                System.out.println("[A2-FONT-PROBE] dmz.a 已注入（1.16.5：日志 + 强制白色）");
+            } else {
+                System.out.println("[A2-FONT-PROBE] dmz.a(ZFFLb;Ldfq;FFFFI)V 未命中");
+            }
+        }
+
+        // ★[A2-FONT-ALPHA] 1.16.5 字体纹理改 ALPHA★
+        //   现象：BakedGlyph 的 RGBA 已经是白色/正常文字色，字仍纯黑 ⇒ 字体纹理 RGB 为 0。
+        //   做法：FontTexture 统一走 InternalGlFormat.INTENSITY 分支，并把该枚举的
+        //   GL 值从 GL_INTENSITY(32841) 改成 GL_ALPHA(6406)。这样 gl4es 的 FPE 会把
+        //   它归类为 FPE_TEX_ALPHA（只乘 alpha，RGB 保留顶点色），字应恢复白色。
+        // ★[A2-FONT-SWIZZLE] 1.16.5 字体纹理 RGB 丢失★
+        //   证据：BakedGlyph 的顶点色是白色，强制白色后字仍黑；ALPHA 内部格式又变成黑块。
+        //   结论：RGBA 字体纹理的 alpha 正常、RGB 被后端丢成 0。
+        //   修法：FontTexture 构造完（纹理已绑定）后设置 swizzle R/G/B = ALPHA，
+        //   采样时 RGB 直接取字形 alpha；FPE 的 fColor *= texColor 就会得到白色字形。
+        // ★[A2-FONT-ATLAS] 1.16.5 字体专用层★
+        //   已证伪：顶点色是白的；强制白无效；GL_ALPHA 黑块；swizzle 调用把 JVM 崩了。
+        //   现在只在字体纹理上做「整图重建」：FontTexture 构造完标记纹理 id；
+        //   NativeImage 每次子图上传后，读回整张 256x256，把 alpha>0 的像素 RGB 置白，
+        //   再用整图 glTexImage2D 重传。整图上传路径是 logo/按钮已经验证可用的路径。
+        if ("dmx".equals(className)) {
+            byte[] mark = patchFontAtlasMark(work);
+            if (mark != null) {
+                work = mark;
+                changed = true;
+                System.out.println("[A2-FONT-ATLAS] dmx.<init> 已标记字体纹理");
+            } else {
+                System.out.println("[A2-FONT-ATLAS] dmx.<init>(Lvk;Z)V 未命中");
+            }
+        }
+        if ("det".equals(className)) {
+            byte[] up = patchNativeUpload(work);
+            if (up != null) {
+                work = up;
+                changed = true;
+                System.out.println("[A2-FONT-ATLAS] det.b 已注入整图重建");
+            }
+        }
+
         if (changed) {
             return work;
         }
@@ -470,7 +518,7 @@ public final class A2IosCompatAgent implements ClassFileTransformer {
         }
         // ★2026-12-06 lastlog-210★ MC 1.0 是合法版本，minor=0 不能当成“属性缺失”。
         //   旧口径 `minor==0 || minor>=13` 会把 1.0 的 EntityRenderer(adt) 雾调用
-        //   全部换成 POP2 ⇒ 雾参数从未设置 ⇒ 默认浓雾。
+        //   全部换成 POP2 ⇒ 雾参数从未设置 ⇒ 默认浓雾（用户截图）。
         //   现在只有真正 1.13–1.16 / 26.x 才置空；1.0–1.12 保留真实雾。
         if (A2_MC_VERSION == null) {
             return false;
@@ -1289,6 +1337,193 @@ public final class A2IosCompatAgent implements ClassFileTransformer {
             return 0;
         }
         return ((b[6] & 0xff) << 8) | (b[7] & 0xff);
+    }
+
+    /// ★[A2-FONT-ATLAS]★ FontTexture 构造末尾标记当前 GL 纹理。
+    private static byte[] patchFontAtlasMark(byte[] classfileBuffer) {
+        final boolean[] hit = { false };
+        ClassReader cr = new ClassReader(classfileBuffer);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!"<init>".equals(name) || !"(Lvk;Z)V".equals(desc)) {
+                    return mv;
+                }
+                hit[0] = true;
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitInsn(int opcode) {
+                        if (opcode == Opcodes.RETURN) {
+                            visitMethodInsn(Opcodes.INVOKESTATIC, "a2/A2FontAtlas", "markCurrent", "()V", false);
+                        }
+                        super.visitInsn(opcode);
+                    }
+                };
+            }
+        }, 0);
+        return hit[0] ? cw.toByteArray() : null;
+    }
+
+    /// ★[A2-FONT-ATLAS]★ NativeImage 子图上传返回前调用 afterUpload(width,height)。
+    private static byte[] patchNativeUpload(byte[] classfileBuffer) {
+        final boolean[] hit = { false };
+        ClassReader cr = new ClassReader(classfileBuffer);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!"b".equals(name) || !"(IIIIIIIZZZZ)V".equals(desc)) {
+                    return mv;
+                }
+                hit[0] = true;
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        // 入口记录 width/height；返回点不再读局部变量（避免 VerifyError）。
+                        visitVarInsn(Opcodes.ILOAD, 4);
+                        visitVarInsn(Opcodes.ILOAD, 5);
+                        visitMethodInsn(Opcodes.INVOKESTATIC, "a2/A2FontAtlas", "beforeUpload", "(II)V", false);
+                    }
+                    @Override
+                    public void visitInsn(int opcode) {
+                        if (opcode == Opcodes.RETURN) {
+                            visitMethodInsn(Opcodes.INVOKESTATIC, "a2/A2FontAtlas", "afterUpload", "()V", false);
+                        }
+                        super.visitInsn(opcode);
+                    }
+                };
+            }
+        }, 0);
+        return hit[0] ? cw.toByteArray() : null;
+    }
+
+    /// ★[A2-FONT-SWIZZLE]★ FontTexture 构造函数末尾调用 A2FontSwizzle.apply()。
+    private static byte[] patchFontSwizzle(byte[] classfileBuffer) {
+        final boolean[] hit = { false };
+        ClassReader cr = new ClassReader(classfileBuffer);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!"<init>".equals(name) || !"(Lvk;Z)V".equals(desc)) {
+                    return mv;
+                }
+                hit[0] = true;
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitInsn(int opcode) {
+                        if (opcode == Opcodes.RETURN) {
+                            visitMethodInsn(Opcodes.INVOKESTATIC, "a2/A2FontSwizzle", "apply", "()V", false);
+                        }
+                        super.visitInsn(opcode);
+                    }
+                };
+            }
+        }, 0);
+        return hit[0] ? cw.toByteArray() : null;
+    }
+
+    /// ★[A2-FONT-ALPHA]★ 把 InternalGlFormat.INTENSITY 的 GL 值 32841 改成 GL_ALPHA 6406。
+    private static byte[] patchFontAlphaEnum(byte[] classfileBuffer) {
+        final boolean[] hit = { false };
+        ClassReader cr = new ClassReader(classfileBuffer);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!"<clinit>".equals(name)) {
+                    return mv;
+                }
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitLdcInsn(Object value) {
+                        if (value instanceof Integer && ((Integer) value) == 32841) {
+                            value = 6406; // GL_ALPHA
+                            hit[0] = true;
+                        }
+                        super.visitLdcInsn(value);
+                    }
+                };
+            }
+        }, 0);
+        return hit[0] ? cw.toByteArray() : null;
+    }
+
+    /// ★[A2-FONT-ALPHA]★ FontTexture 构造函数里 det$b.a(RGBA) ⇒ det$b.e(INTENSITY/ALPHA)。
+    private static byte[] patchFontTextureAlpha(byte[] classfileBuffer) {
+        final boolean[] hit = { false };
+        ClassReader cr = new ClassReader(classfileBuffer);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!"<init>".equals(name) || !"(Lvk;Z)V".equals(desc)) {
+                    return mv;
+                }
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitFieldInsn(int opcode, String owner, String field, String fdesc) {
+                        if (opcode == Opcodes.GETSTATIC && "det$b".equals(owner) && "a".equals(field)) {
+                            field = "e";
+                            hit[0] = true;
+                        }
+                        super.visitFieldInsn(opcode, owner, field, fdesc);
+                    }
+                };
+            }
+        }, 0);
+        return hit[0] ? cw.toByteArray() : null;
+    }
+
+    /// ★[A2-FONT-PROBE]★ 1.16.5 BakedGlyph.render：入口记录 RGBA 并强制白色。
+    private static byte[] patchFontProbe(byte[] classfileBuffer) {
+        final boolean[] found = { false };
+        ClassReader cr = new ClassReader(classfileBuffer);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        cr.accept(new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc,
+                                             String signature, String[] exceptions) {
+                MethodVisitor mv = super.visitMethod(access, name, desc, signature, exceptions);
+                if (!"a".equals(name) || !"(ZFFLb;Ldfq;FFFFI)V".equals(desc)) {
+                    return mv;
+                }
+                found[0] = true;
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        visitVarInsn(Opcodes.FLOAD, 6);
+                        visitVarInsn(Opcodes.FLOAD, 7);
+                        visitVarInsn(Opcodes.FLOAD, 8);
+                        visitVarInsn(Opcodes.FLOAD, 9);
+                        visitMethodInsn(Opcodes.INVOKESTATIC, "a2/A2TextProbe", "log",
+                                        "(FFFF)V", false);
+                        visitInsn(Opcodes.FCONST_1);
+                        visitVarInsn(Opcodes.FSTORE, 6);
+                        visitInsn(Opcodes.FCONST_1);
+                        visitVarInsn(Opcodes.FSTORE, 7);
+                        visitInsn(Opcodes.FCONST_1);
+                        visitVarInsn(Opcodes.FSTORE, 8);
+                        visitInsn(Opcodes.FCONST_1);
+                        visitVarInsn(Opcodes.FSTORE, 9);
+                    }
+                };
+            }
+        }, 0);
+        return found[0] ? cw.toByteArray() : null;
     }
 
     private static byte[] patchGl11cGetInteger(byte[] classfileBuffer) {

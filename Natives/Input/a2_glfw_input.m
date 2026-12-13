@@ -24,7 +24,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <string.h>
-#include <stdlib.h>
+#include <stdlib.h>   // getenv/atoi?A2_TAP_HOLD_MS?
 
 // 鼠标左键（官方 glfw3.h：GLFW_MOUSE_BUTTON_LEFT = GLFW_MOUSE_BUTTON_1 = 0）
 #define A2_GLFW_MOUSE_BUTTON_LEFT 0
@@ -129,10 +129,17 @@ static int a2_glfw_mods_from_flags(UIKeyModifierFlags flags) {
 - (void)a2_scroll:(UIPanGestureRecognizer *)pan;
 @end
 
+static int sA2LastGrabbing = 0;
+// 最后一次真正投递到事件总线的光标坐标（UIView 逻辑点）。
+// 抓取模式的增量必须从这里累加：LWJGLX 的 GLFWInputImplementation 用
+// lastPhysical（上一次事件坐标）作差，只有与此处连续，MC 收到的才是纯手指位移。
+static double sA2LastPostedPointX = 0.0;
+static double sA2LastPostedPointY = 0.0;
+
 @implementation A2GlfwView
 {
     NSTimer *_a2HoldTimer;
-    NSTimer *_a2TapReleaseTimer;
+    NSTimer *_a2TapReleaseTimer;      // classic：轻点按下后的延迟释放
     BOOL     _a2TapReleasePending;
     BOOL     _a2LeftPressed;
     CGPoint  _a2DownPoint;
@@ -312,7 +319,10 @@ static int a2_glfw_mods_from_flags(UIKeyModifierFlags flags) {
 static const CGFloat kA2TapSlop = 8.0;
 static const NSTimeInterval kA2HoldDelay = 0.25;
 
-// ★Classic 轻点保持★ 给 press/release 之间留时间（默认 0 = 原行为）。
+// ★Classic 轻点保持★ 1.5.2 的 GuiScreen 在同一个 Mouse.next() 批次里连收
+// press+release 时，二级菜单（Select World / Multiplayer）的按钮不执行动作；
+// 给按下与抬起之间留一点时间，让 MC 先跑一次 handleMouseInput。
+// 默认 0（保持原行为）；启动链对 Classic 下发 A2_TAP_HOLD_MS=120。
 static int a2_tap_hold_ms(void) {
     static int ms = -1;
     if (ms < 0) {
@@ -333,6 +343,22 @@ static int a2_tap_hold_ms(void) {
 }
 
 // ---- 触摸 ----
+// 26.3 同款：抓到鼠标的那一刻，虚拟光标必须和 MC 的 glfwSetCursorPos(center) 用同一个基准。
+// 否则第一段位移从手指触点起算 ⇒ MC 收到一个巨大 delta ⇒ 视角跳/锁死。
+- (void)a2SyncGrabStateIfNeeded {
+    extern int a2_glfw_input_is_grabbing(void);
+    int grabbing = a2_glfw_input_is_grabbing();
+    if (grabbing && !sA2LastGrabbing) {
+        // 2026-12-06 A2: 不补发“归中”事件。1.12.2 的 LWJGLX
+        // Mouse.setCursorPosition 是空实现，GLFWInputImplementation.lastPhysical
+        // 不会跟着归中；补发 center 本身就会产生 (center - lastPhysical) 的一次跳变。
+        // 保持“最后一次投递坐标”连续，第一段手指位移就不会被放大。
+        a2_log_f(@"[A2-GLFW] 进入抓取态 ⇒ 只发相对位移（基准 %.0f,%.0f）",
+                 sA2LastPostedPointX, sA2LastPostedPointY);
+    }
+    sA2LastGrabbing = grabbing;
+}
+
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void) event;
     // ★多点触控（2026-10-18 第二轮）★
@@ -352,6 +378,7 @@ static int a2_tap_hold_ms(void) {
     if (t == nil) {
         return;
     }
+    // 上一笔轻点的延迟释放还没发 ⇒ 先补发，避免左键一直按着。
     if (_a2TapReleaseTimer != nil) {
         [_a2TapReleaseTimer invalidate];
         _a2TapReleaseTimer = nil;
@@ -366,9 +393,10 @@ static int a2_tap_hold_ms(void) {
     [self noteFirstTouch:p];
     // 记下起点：抓取模式靠增量，不靠绝对位置
     self.a2LastTouch = p;
-    self.a2VirtualCursor = p;
+    [self a2SyncGrabStateIfNeeded];
     extern int a2_glfw_input_is_grabbing(void);
     if (!a2_glfw_input_is_grabbing()) {
+        self.a2VirtualCursor = p;
         // ★2026-10-18 你的现象①「手指落下瞬间视角仍跳一下」★
         //   抓取模式下这里不能再发绝对位置（那会变成一次「瞬间移动」→ 视角跳）。
         //   只记录起点，位移从下一次 touchesMoved 开始算。
@@ -400,6 +428,7 @@ static int a2_tap_hold_ms(void) {
     if (t == nil || ![touches containsObject:t]) {
         return;   // 移动的是第二根手指 ⇒ 不影响光标
     }
+    [self a2SyncGrabStateIfNeeded];
     CGPoint p = [t locationInView:self];
     if (!_a2LeftPressed && _a2HoldTimer != nil) {
         CGFloat dx0 = p.x - _a2DownPoint.x, dy0 = p.y - _a2DownPoint.y;
@@ -425,8 +454,10 @@ static int a2_tap_hold_ms(void) {
         }
         CGFloat dx = (p.x - self.a2LastTouch.x) * sSens;
         CGFloat dy = (p.y - self.a2LastTouch.y) * sSens;
-        self.a2VirtualCursor = CGPointMake(self.a2VirtualCursor.x + dx,
-                                           self.a2VirtualCursor.y + dy);
+        // 基准 = 最后一次真正投递的坐标（不是归中点），保证与 Java 侧
+        // lastPhysical 连续 ⇒ MC 收到的增量 = 手指位移 × 灵敏度。
+        self.a2VirtualCursor = CGPointMake(sA2LastPostedPointX + dx,
+                                           sA2LastPostedPointY + dy);
         self.a2LastTouch = p;
         [self postCursor:self.a2VirtualCursor];
     } else {
@@ -559,6 +590,9 @@ static int a2_tap_hold_ms(void) {
 /// 实现只有这一份：A2GlfwView 的 -postCursor:、A2GameHostView 的 sink、路由器退化路径都调它。
 /// 调用点：见上（三处），没有第四处。
 void a2_glfw_input_post_cursor(long window, double x, double y) {
+    // 记录“最后一次投递”的输入点坐标（未乘 scale），供抓取模式续接增量。
+    sA2LastPostedPointX = x;
+    sA2LastPostedPointY = y;
     double px = x, py = y;
     A2GlfwSurface surf;
     if (a2_glfw_window_surface(window, &surf)) {
@@ -574,6 +608,13 @@ void a2_glfw_input_post_cursor(long window, double x, double y) {
     // ★26.3★ 指针位置同步进 SDL（SdlInputBridge 用 lastX/lastY 给按键事件定位）
     a2_sdl_input_cursor(px, py);
     a2_glfw_event_post(&ev);
+}
+
+/// 按增量投递：基准 = 上次投递坐标，不是手指绝对坐标。
+void a2_glfw_input_post_cursor_delta(long window, double dx, double dy) {
+    double x = sA2LastPostedPointX + dx;
+    double y = sA2LastPostedPointY + dy;
+    a2_glfw_input_post_cursor(window, x, y);
 }
 
 /// ★控件用★ 合成鼠标按键（button: 0=左 1=右；action: 1=按下 0=抬起）。

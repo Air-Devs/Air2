@@ -29,7 +29,10 @@
 
 /// Classic 世代的堆上限（MB）。参照真机结论：Alpha/Beta/1.0–1.6 时代的客户端
 /// 常态只用几十 MB，给大堆只会让 iOS 的虚拟地址空间更紧张（Java 8 的连续预留）。
-static const NSInteger kA2LegacyHeapCapMB = 192;
+// 2026-12-12 回归：1.6.4 在 165 chunks / 130 entities 的世界里注册
+// chest/normal.png 时 OOM（heap 159MB / cap 192MB）。Classic 世代整体抬到
+// 512MB；设备 8GB，旧版本不会因此有副作用。
+static const NSInteger kA2LegacyHeapCapMB = 512;
 
 @interface A2LegacyProfile ()
 

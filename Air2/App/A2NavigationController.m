@@ -41,8 +41,12 @@
 @implementation A2TransitionAnimator
 
 - (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx {
-    // ★iOS 基准★ 推入/返回 0.35s；弹层（sheet）稍慢 0.40s
-    return ((self.style == A2TransitionStyleSheet) ? 0.40 : 0.35) * [A2NavigationController transitionSpeedMultiplier];
+    const CGFloat multiplier = [A2NavigationController transitionSpeedMultiplier];
+    // ★「减弱动态效果」★ 仓内组件（A2GlassCard / A2PrimaryButton / A2Toast / A2Switch …）
+    //   都遵守这个开关，只有转场没有 —— 开着「减弱动态效果」的用户仍然会被强制看
+    //   整屏缩放 / 横向推入。这里把时长压到近乎瞬时，位移与缩放自然就看不见了。
+    if (A2ReduceMotionEnabled()) return 0.01;
+    return ((self.style == A2TransitionStyleSheet) ? 0.40 : 0.35) * multiplier;
 }
 
 /// ★iOS 开 App 观感（遮罩版）★
@@ -54,7 +58,7 @@
     UIViewController *toVC   = [ctx viewControllerForKey:UITransitionContextToViewControllerKey];
     UIView *fromView = fromVC.view;
     UIView *toView   = toVC.view;
-    const NSTimeInterval dur = (self.isPresenting ? 0.36 : 0.30) * [A2NavigationController transitionSpeedMultiplier];
+    const NSTimeInterval dur = [self transitionDuration:ctx];
 
     CGRect src = CGRectZero;
     BOOL haveSource = NO;

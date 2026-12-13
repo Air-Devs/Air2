@@ -131,6 +131,11 @@ void *a2_gl_bridge_frontend_symbol(const char *name);
 /// flat namespace 可能命中系统 OpenGLES（无当前上下文）⇒ glCreateShader=0 的静默失效。
 /// 调用点：Natives/Renderer/a2_gl2_shim.m 的 `a2gl2_sym`（唯一）。
 void *a2_gl_bridge_gles_symbol(const char *name);
+/// ★1.6.4 viewport-only★ 用桥自身已验证的 glViewport/glScissor 指针做点→像素修正。
+/// 不重新解析 GLES（首帧前可能落到错误上下文 ⇒ 全黑）。
+void a2_gl_bridge_apply_viewport(int x, int y, int w, int h);
+void a2_gl_bridge_apply_scissor(int x, int y, int w, int h);
+
 
 /// 取当前绘制表面的像素尺寸（drawable 像素；未附着/未知 ⇒ 0）。
 /// 调用点：a2_gl2_jni_bind.m 的 glViewport/glScissor 直通 —— 1.12 传进来的是

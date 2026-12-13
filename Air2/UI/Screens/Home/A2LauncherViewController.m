@@ -2071,6 +2071,7 @@
     [_launchButton.heightAnchor constraintEqualToConstant:A2ButtonHeight].active = YES;
     [_launchButton addTarget:self action:@selector(launchGame)
             forControlEvents:UIControlEventTouchUpInside];
+
 }
 
 #pragma mark - 数据刷新

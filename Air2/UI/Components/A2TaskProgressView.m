@@ -46,6 +46,7 @@
     _title = [title copy];
     _subtitle = [subtitle copy];
     _state = A2TaskStatePending;
+    _allowsPause = YES;
     [self setup];
     return self;
 }
@@ -175,7 +176,19 @@
             _toggleButton.hidden = YES;
             break;
     }
+    if (!self.allowsPause &&
+        (state == A2TaskStateRunning || state == A2TaskStatePaused)) {
+        _toggleButton.hidden = YES;
+    }
     [self applyTheme];
+}
+
+- (void)setAllowsPause:(BOOL)allowsPause {
+    _allowsPause = allowsPause;
+    if (!allowsPause &&
+        (_state == A2TaskStateRunning || _state == A2TaskStatePaused)) {
+        _toggleButton.hidden = YES;
+    }
 }
 
 - (void)handleToggle {
@@ -216,6 +229,15 @@
     }
 
     _toggleButton.tintColor = t.cOnSurfaceVariant;
+    // ★无障碍★ 只有图标的按钮 VoiceOver 读不出任何东西；把状态说清楚。
+    switch (_state) {
+        case A2TaskStateRunning:   _toggleButton.accessibilityLabel = @"暂停"; break;
+        case A2TaskStatePaused:    _toggleButton.accessibilityLabel = @"继续"; break;
+        case A2TaskStateCompleted: _toggleButton.accessibilityLabel = @"已完成"; break;
+        case A2TaskStateFailed:    _toggleButton.accessibilityLabel = @"重试"; break;
+        case A2TaskStatePending:
+        default:                   _toggleButton.accessibilityLabel = nil; break;
+    }
 }
 
 @end

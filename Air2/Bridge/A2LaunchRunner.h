@@ -89,6 +89,9 @@ NS_ASSUME_NONNULL_BEGIN
 ///        （三重闸门都在 Player：渲染器自带固定管线 / FPE 模组 / 已选独立档位）——
 ///        Bridge 只把它下发成 Natives 的开关位；★NO 时 Natives 不加载 SFPEW、不写 env★。
 ///        本层不读偏好、不判闸门（与 rendererDylib / renderScale 同一约定）。
+/// @param useOwnGlfw ★是否加载 air2-ownglfw.jar★。只对 MC ≤1.12.2（LWJGLX 链）为 YES：
+///        自研 GLFW 只补了这条链需要的成员；1.13+ 必须让补丁 jar / 官方 LWJGL GLFW 接管，
+///        否则 1.20.1 的 glfwGetMonitorPos(int[]) / 26.2 的 GLFW.getLibrary() 会 NoSuchMethodError。
 /// @param extraClassPathEntries P3c-3 插件 classpath 追加项（已由 Player / Core 校验过的
 ///        绝对 .jar 路径）。只追加在宿主 front 项之后，不替换宿主 classpath；为空等价旧行为。
 /// @return `a2_launch_jvm_with_argv` 的返回码（0 成功；负值见 a2_launch.h 契约）；
@@ -109,6 +112,7 @@ NS_ASSUME_NONNULL_BEGIN
             rendererDylib:(nullable NSString *)rendererDylib
               renderScale:(double)renderScale
              sfpewCompat:(BOOL)sfpewCompat
+                useOwnGlfw:(BOOL)useOwnGlfw
    extraClassPathEntries:(nullable NSArray<NSString *> *)extraClassPathEntries;
 
 @end

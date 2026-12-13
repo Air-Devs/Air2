@@ -236,6 +236,14 @@ static const NSTimeInterval A2ProgressBarIndeterminateDuration = 1.4;
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    // ★光晕阴影必须给 shadowPath★：没有 path 时 CoreAnimation 要按图层 alpha 逐帧
+    //   重新光栅化阴影（离屏渲染），而 _glow 的位置每次进度刷新都在变 ⇒ 每帧都在算。
+    //   注：阴影本来就被 _track.clipsToBounds 裁掉看不见，这里只是把白算的部分省掉，
+    //   画面一字不变。
+    if (_glow.layer.shadowOpacity > 0) {
+        _glow.layer.shadowPath =
+            [UIBezierPath bezierPathWithRoundedRect:_glow.bounds cornerRadius:3].CGPath;
+    }
     if (!_indeterminate) {
         _fillWidth.constant = self.bounds.size.width * _progress;
     }

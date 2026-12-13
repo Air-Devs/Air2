@@ -54,6 +54,8 @@ static int                       gSfpewCompatLayer    = 0;
 static int                       gSfpewPending        = 0;   // 1 = 已登记，尚未加载
 static int                       gSfpewPendingFailed  = 0;   // 1 = 尝试过且失败，不再重试
 static int                       gSfpewPendingCompat  = 0;
+/// ★建 VM 前不加载★：见 a2_sfpew_host_arm_load。0 = 未放行（getprocaddress 一律 NULL）。
+static int                       gSfpewLoadArmed     = 0;
 static NSString                 *gSfpewPendingFrameworks = nil;
 static NSString                 *gSfpewPendingBackendPath = nil;
 
@@ -231,6 +233,7 @@ static int a2_sfpew_host_load_impl(NSString *frameworksPath, NSString *backendEg
 
 /// 首次使用时真正 dlopen；失败只记一次，不反复重试、不阻断。
 static void a2_sfpew_host_ensure_loaded(void) {
+    if (!gSfpewLoadArmed) return;   // 建 VM 前不加载：见 a2_sfpew_host_arm_load
     if (gSfpewHandle != NULL) return;
     if (!gSfpewPending || gSfpewPendingFailed) return;
     int rc = a2_sfpew_host_perform_load(gSfpewPendingFrameworks, gSfpewPendingBackendPath,
@@ -248,6 +251,30 @@ int a2_sfpew_host_load(NSString *frameworksPath) {
 
 int a2_sfpew_host_load_compat(NSString *frameworksPath, NSString *backendDylibPath) {
     return a2_sfpew_host_load_impl(frameworksPath, backendDylibPath, 1);
+}
+
+/// ★[A2-SFPEW] 放行加载★（唯一调用点：a2_launch.m 在 a2_vm_create 成功之后）。
+///   SFPEW 的 makeCurrent/swapBuffers 由宿主 EGL 分发器在 handle 出现后自动接管，
+///   所以这里只负责「现在可以 dlopen」；没有登记过 pending 时是空操作。
+void a2_sfpew_host_arm_load(void) {
+    if (gSfpewLoadArmed) return;
+    gSfpewLoadArmed = 1;
+    if (!gSfpewPending) return;
+    a2_log_criterion(@"[A2-SFPEW] VM 已建好 ⇒ 允许加载（此前不碰 dylib；避开建 VM 前的地址空间竞争）");
+    a2_sfpew_host_ensure_loaded();
+}
+
+/// ★[A2-SFPEW] EGL 全量路由前置加载★（老 Air `AMETHYST_SFPEW_EGL_ROUTE=1` 同款）。
+///   attach 阶段在建 display/context 之前调用；SFPEW 必须先就位，才能用它的
+///   `eglGetProcAddress` 解析全部 EGL 入口（infra 由它转发 SFPEW_EGL）。
+int a2_sfpew_host_load_for_egl(void) {
+    if (!gSfpewPending && gSfpewHandle == NULL) return -4;
+    gSfpewLoadArmed = 1;                 // 这一次是「建 EGL 需要」，不是建 VM 后的延迟点
+    a2_sfpew_host_ensure_loaded();
+    if (gSfpewHandle == NULL) return -5;
+    a2_log_criterion(@"[A2-SFPEW] EGL 全量路由：attach 前已加载 SFPEW（后端 EGL=%s）",
+                     gSfpewPendingBackendPath.length ? gSfpewPendingBackendPath.UTF8String : "(包内 ANGLE)");
+    return 0;
 }
 
 static int a2_sfpew_host_perform_load(NSString *frameworksPath, NSString *backendEglPath, int compat) {
@@ -316,6 +343,42 @@ static int a2_sfpew_host_perform_load(NSString *frameworksPath, NSString *backen
     a2_log_criterion(@"[A2-SFPEW] %@已加载 path=%s 符号 gl=%d egl=%d",
                      role, sfpewPath.UTF8String, glCount, eglCount);
     return 0;
+}
+
+/// ★2026-12-12 lastlog-218★ 手动把 MG 的当前 context 登记给 SFPEW（Wrapped 模式）。
+///   SFPEW 的 eglMakeCurrent 返回 false，但它的内部 API 仍可用：dlsym 后直接登记。
+///   只在 makeCurrent 成功后调用；不改变任何 EGL 生命周期。
+static void *a2_sfpew_dlsym_cxx(void *handle, const char *plain, const char *mangled) {
+    void *p = dlsym(handle, plain);
+    if (p == NULL) p = dlsym(handle, mangled);
+    return p;
+}
+
+void a2_sfpew_host_note_context(void *context) {
+    a2_sfpew_host_ensure_loaded();
+    if (gSfpewHandle == NULL || context == NULL) return;
+    typedef void (*A2SFPEWNoteContext)(void *);
+    typedef void (*A2SFPEWRegisterContext)(void *, int);
+    // ★2026-12-12 lastlog-219★ 这些是 C++ 导出：dlsym("sfpewNoteCurrentContext") 取不到，
+    //   必须用 Itanium ABI 的 mangled 名（Mach-O 镜像里是 __Z23...，dlsym 传 _Z23... 即可）。
+    A2SFPEWNoteContext note = (A2SFPEWNoteContext)a2_sfpew_dlsym_cxx(
+        gSfpewHandle, "sfpewNoteCurrentContext",
+        "_Z23sfpewNoteCurrentContextPv");
+    A2SFPEWNoteContext noteDispatch = (A2SFPEWNoteContext)a2_sfpew_dlsym_cxx(
+        gSfpewHandle, "sfpewNoteDispatchCurrentContext",
+        "_Z31sfpewNoteDispatchCurrentContextPv");
+    A2SFPEWRegisterContext reg = (A2SFPEWRegisterContext)a2_sfpew_dlsym_cxx(
+        gSfpewHandle, "sfpewRegisterContextDispatch",
+        "_Z28sfpewRegisterContextDispatchPv24SfpewContextDispatchMode");
+    if (note != NULL) note(context);
+    if (noteDispatch != NULL) noteDispatch(context);
+    if (reg != NULL) reg(context, 0);   // 0 = SfpewContextDispatchMode::Wrapped
+    static int logged = 0;
+    if (!logged) {
+        logged = 1;
+        a2_log_criterion(@"[A2-SFPEW] 已手动登记当前 context=%p（note=%d noteDispatch=%d reg=%d；Wrapped）",
+                         context, note != NULL, noteDispatch != NULL, reg != NULL);
+    }
 }
 
 void *a2_sfpew_host_handle(void) {

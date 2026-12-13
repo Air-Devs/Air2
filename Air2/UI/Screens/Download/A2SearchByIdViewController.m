@@ -57,6 +57,9 @@
 
     _inputField = [[A2TextField alloc] initWithLabel:@"项目 ID / slug"];
     _inputField.translatesAutoresizingMaskIntoConstraints = NO;
+    // 与资源搜索/游戏搜索一致：单行紧凑形态，不再是大号填充框。
+    _inputField.compactHeight = 36;
+    [_inputField.heightAnchor constraintEqualToConstant:36].active = YES;
     _inputField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     _inputField.supportText = @"支持 Modrinth 的 project id 或 slug，也支持 CurseForge 的 mod id。";
 

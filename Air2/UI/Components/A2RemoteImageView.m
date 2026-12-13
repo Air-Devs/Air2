@@ -138,6 +138,30 @@ static void A2RemoteImageLogFailure(NSString *urlString) {
     [A2Log log:@"远程图片加载失败: %@", urlString];
 }
 
+/// 首字母占位图的缓存：同一段文字在同一亮暗模式下只画一次。
+///
+/// 为什么需要：列表 cell 每次 configure 都会走 setFallbackText: + setImageURL:placeholder:，
+/// 两条路径都会调 renderFallbackImage —— 每张卡每次复用都要开一个 128×128 的
+/// UIGraphics 上下文画一遍。下载任务页 100ms 刷新一次、每个可见 cell 都重配，
+/// 等于每秒几十次位图渲染，全在主线程。缓存后只剩一次字典查找。
+static NSCache<NSString *, UIImage *> *A2FallbackImageCache(void) {
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 256;
+    });
+    return cache;
+}
+
+/// 取「首字符」——按组合字符序列取，不会把 emoji / 代理对劈成半个。
+static NSString *A2FirstComposedCharacter(NSString *text) {
+    if (text.length == 0) return nil;
+    NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    if (r.location == NSNotFound || r.length == 0) return nil;
+    return [text substringWithRange:r];
+}
+
 #pragma mark -
 
 @interface A2RemoteImageView ()
@@ -185,6 +209,9 @@ static void A2RemoteImageLogFailure(NSString *urlString) {
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    // ★在途下载要掐掉★：回调里虽然用 weakSelf + 令牌做了双保险，
+    // 但视图已经没了还继续占带宽、继续解码写盘，纯浪费。
+    [_task cancel];
 }
 
 #pragma mark - 属性
@@ -202,7 +229,6 @@ static void A2RemoteImageLogFailure(NSString *urlString) {
         self.image = self.placeholderImage;
     }
 }
-
 - (NSString *)fallbackText {
     return _fallbackTextInternal;
 }
@@ -216,9 +242,16 @@ static void A2RemoteImageLogFailure(NSString *urlString) {
     NSString *text = _fallbackTextInternal;
     if (text.length == 0) return nil;
 
-    // 取首字母（对中文同样成立）
-    NSString *first = [text substringToIndex:1];
+    // 取首字符（对中文同样成立）；按组合字符序列取，避免把 emoji / 代理对劈成半个
+    // （substringToIndex:1 会切出孤立代理项，交给 CoreText 画出来是乱码甚至抛异常）。
+    NSString *first = A2FirstComposedCharacter(text);
+    if (first.length == 0) return nil;
     first = first.uppercaseString;
+
+    BOOL isDark = A2ThemeManager.shared.isDark;
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%d", first, isDark ? 1 : 0];
+    UIImage *cached = [A2FallbackImageCache() objectForKey:cacheKey];
+    if (cached != nil) return cached;
 
     CGFloat side = 128;   // 画大一点，缩小后更清晰
     CGSize size = CGSizeMake(side, side);
@@ -239,6 +272,7 @@ static void A2RemoteImageLogFailure(NSString *urlString) {
 
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
+    if (img != nil) [A2FallbackImageCache() setObject:img forKey:cacheKey];
     return img;
 }
 
@@ -368,6 +402,12 @@ static void A2RemoteImageLogFailure(NSString *urlString) {
 #pragma mark - 主题
 
 - (void)handleThemeChanged:(NSNotification *)note {
+    // 主题变了（不只是亮暗）：首字母占位图的颜色也变了，缓存必须作废并重画。
+    [A2FallbackImageCache() removeAllObjects];
+    if (_fallbackTextInternal.length > 0) {
+        self.placeholderImage = [self renderFallbackImage];
+        if (!self.currentURLString.length) self.image = self.placeholderImage;
+    }
     [self applyTheme];
 }
 

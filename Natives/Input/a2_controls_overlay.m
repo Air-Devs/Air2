@@ -14,10 +14,77 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import "A2GameControlsView.h"
 
 static __weak A2GameControlsView *gA2SdlControls = nil;
 static BOOL gA2SdlControlsScheduled = NO;
+
+#pragma mark - ★关键修复★ SDL 视图的 hitTest 被改成了无条件返回 nil
+
+// Amethyst 版 libSDL3 把 -[SDL_uikitview hitTest:withEvent:] 实现成了：
+//     mov x0, #0        ; return nil
+//     ret
+// 老 Air 是故意这么做的：它把 SDL 视图嵌进宿主的 ControlLayout，触摸统一由宿主
+// 收走。但 Air2 的宿主没有 ControlLayout（日志：embed: ControlLayout not found
+// in host window / embedded=0），SDL 自建 UIWindow 后：
+//   · SDL 根视图 hitTest 返回 nil ⇒ 系统直接丢弃触摸
+//   · 我们挂在它下面的控件层也永远不会被 UIKit 遍历到
+// 表现就是「整块屏幕点哪都没反应」，日志里连一次 hitTest/触摸命中都没有。
+//
+// 这里把该方法恢复成标准 UIView 命中测试：空白落到 SDL 视图（走 SDL 原生触摸），
+// 按钮落到控件层。只对 SDL 自建窗口生效，不影响宿主嵌入路径。
+static UIView *a2_sdl_standard_hit_test(UIView *self, SEL _cmd, CGPoint point, UIEvent *event) {
+    if (self.hidden || !self.userInteractionEnabled || self.alpha <= 0.01) return nil;
+    if (![self pointInside:point withEvent:event]) return nil;
+
+    for (UIView *sub in [self.subviews reverseObjectEnumerator]) {
+        CGPoint p = [sub convertPoint:point fromView:self];
+        UIView *hit = [sub hitTest:p withEvent:event];
+        if (hit != nil) return hit;
+    }
+    return self;
+}
+
+static int gA2SdlHitTestProbe = 0;
+static BOOL gA2WindowListLogged = NO;
+
+static void a2_sdl_restore_view_hit_testing(void) {
+    static BOOL done = NO;
+    if (done) return;
+
+    Class cls = NSClassFromString(@"SDL_uikitview");
+    if (cls == nil) return;      // SDL 还没加载，下一次 tick 再试
+
+    SEL sel = @selector(hitTest:withEvent:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m == NULL) return;
+
+    IMP old = method_getImplementation(m);
+    if (old == (IMP)a2_sdl_standard_hit_test) {
+        done = YES;
+        return;
+    }
+    method_setImplementation(m, (IMP)a2_sdl_standard_hit_test);
+    done = YES;
+    NSLog(@"[A2-TOUCH] SDL_uikitview hitTest 已恢复标准命中测试 (class=%@ old=%p new=%p)",
+          NSStringFromClass(cls), (void *)old, (void *)a2_sdl_standard_hit_test);
+}
+
+/// 打一条自检：确认补丁后根视图的 hitTest 不再返回 nil。
+static void a2_sdl_hit_test_probe(UIView *host) {
+    if (host == nil || gA2SdlHitTestProbe >= 3) return;
+    gA2SdlHitTestProbe++;
+
+    CGPoint center = CGPointMake(CGRectGetMidX(host.bounds), CGRectGetMidY(host.bounds));
+    CGPoint corner = CGPointMake(12.0, CGRectGetMaxY(host.bounds) - 12.0);
+    UIView *hitC = [host hitTest:center withEvent:nil];
+    UIView *hitL = [host hitTest:corner withEvent:nil];
+    NSLog(@"[A2-TOUCH] 自检 host=%@ bounds=%@ center=%@ corner=%@",
+          NSStringFromClass(host.class), NSStringFromCGRect(host.bounds),
+          hitC != nil ? NSStringFromClass(hitC.class) : @"nil",
+          hitL != nil ? NSStringFromClass(hitL.class) : @"nil");
+}
 
 /// 在 view 树里找现成的控件层（避免重复创建）
 static A2GameControlsView *a2_find_controls(UIView *root) {
@@ -76,8 +143,20 @@ UIWindow *a2_main_window(void) {
     return a2_top_visible_window();                                   // ④
 }
 
+/// SDL 自己的窗口（rootViewController 类名含 SDL_uikitviewcontroller）。
+/// 为什么优先它：iOS 26 的键盘/跟踪窗口（UITrackingWindowView 等）可能层级更高，
+/// 但它们不是游戏窗口；控件挂上去后空白触摸会被那个窗口丢弃，游戏反而收不到。
+static UIWindow *a2_sdl_window(void) {
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w.isHidden || w.alpha < 0.01 || w.bounds.size.width <= 1) continue;
+        NSString *rc = NSStringFromClass(w.rootViewController.class);
+        if ([rc containsString:@"SDL_uikitviewcontroller"]) return w;
+    }
+    return nil;
+}
+
 static UIWindow *a2_top_window(void) {
-    return a2_top_visible_window();
+    return a2_sdl_window() ?: a2_top_visible_window();
 }
 
 static void a2_sdl_controls_tick(void) {
@@ -85,9 +164,24 @@ static void a2_sdl_controls_tick(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ a2_sdl_controls_tick(); });
         return;
     }
+
+    // ★先修 SDL 根视图的命中测试★，否则下面挂上去的控件层也不会收到触摸。
+    a2_sdl_restore_view_hit_testing();
+
+    if (!gA2WindowListLogged) {
+        gA2WindowListLogged = YES;
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            NSLog(@"[A2-TOUCH] window=%@ level=%.1f hidden=%d alpha=%.2f bounds=%@ rootVC=%@",
+                  NSStringFromClass(w.class), w.windowLevel, w.isHidden ? 1 : 0, w.alpha,
+                  NSStringFromCGRect(w.bounds), NSStringFromClass(w.rootViewController.class));
+        }
+    }
+
     UIWindow *top = a2_top_window();
     UIView *host = top.rootViewController.view ?: top;
     if (host == nil) return;
+
+    a2_sdl_hit_test_probe(host);
 
     A2GameControlsView *cv = gA2SdlControls;
     if (cv == nil) cv = a2_find_controls(host);
@@ -115,7 +209,7 @@ void a2_controls_overlay_start_for_sdl(void) {
     gA2SdlControlsScheduled = YES;
 
     dispatch_async(dispatch_get_main_queue(), ^{ a2_sdl_controls_tick(); });
-    for (NSNumber *delay in @[@1.0, @3.0, @6.0, @10.0]) {
+    for (NSNumber *delay in @[@1.0, @2.0, @3.0, @4.0, @5.0, @6.0, @8.0, @10.0, @12.0, @15.0, @20.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ a2_sdl_controls_tick(); });
     }

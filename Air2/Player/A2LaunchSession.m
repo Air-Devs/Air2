@@ -201,6 +201,60 @@ static NSString *A2LaunchFixedPipelineOwnerForRenderer(NSString *rendererID) {
 /// 名单与判定口径同 ZL2 `detectFpeEmulatorMods`：只看**已启用**（无 `.disabled` 后缀）的模组。
 /// ★只在开关打开时调用★：扫一遍 mods 目录要读每个 jar 的元数据，默认关的实例一分钱不花。
 /// @return 命中的第一个 mod id；nil = 没命中 / 没有 mods 目录 / 扫描失败（失败已记日志，不猜）
+/// ★A2-FIX 2026-12-12★ 1.13–1.15 创建世界时 integrated server 的 UserCache
+/// 读 `<gameDir>/usercache.json`，Gson 期望顶层是数组；该文件被写成对象时
+/// 会抛 "Expected BEGIN_ARRAY but was BEGIN_OBJECT at line 1 column 2 path $"，
+/// 三个版本共用同一个 gameDir ⇒ 一起闪退。这里启动前检查：
+///   顶层第一个非空白字符是 '{' ⇒ 备份为 usercache.json.bad-<时间戳> 并重置为 []。
+/// 同时修 ops/whitelist/banned-* 四个服务器列表（同样必须是数组）。
+/// 只改这些缓存/列表文件，不碰存档。
+static BOOL A2VersionIsModern(NSString *version) {
+    if (version.length == 0) return NO;
+    NSArray<NSString *> *parts = [version componentsSeparatedByString:@"."];
+    const NSInteger major = parts.count > 0 ? parts[0].integerValue : 0;
+    const NSInteger minor = parts.count > 1 ? parts[1].integerValue : 0;
+    if (major >= 26) return YES;
+    return major == 1 && minor >= 13;
+}
+
+static void A2RepairJsonListFiles(NSString *gameDir, BOOL modern) {
+    if (!modern || gameDir.length == 0) return;
+    NSArray<NSString *> *names = @[
+        @"usercache.json", @"ops.json", @"whitelist.json",
+        @"banned-players.json", @"banned-ips.json"
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *name in names) {
+        NSString *path = [gameDir stringByAppendingPathComponent:name];
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length == 0) continue;
+        const uint8_t *bytes = (const uint8_t *)data.bytes;
+        NSUInteger n = data.length, i = 0;
+        if (n >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) i = 3;
+        while (i < n) {
+            const uint8_t c = bytes[i];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { i++; continue; }
+            break;
+        }
+        if (i >= n || bytes[i] == '[') continue;   // 已经是数组：不动；空/对象/字符串才修
+        NSString *bak = [path stringByAppendingFormat:@".bad-%lld",
+                         (long long)[[NSDate date] timeIntervalSince1970]];
+        NSError *err = nil;
+        if (![fm moveItemAtPath:path toPath:bak error:&err]) {
+            [A2Log criterion:@"[A2-FIX] %@ 修复失败：%@", name, err.localizedDescription];
+            continue;
+        }
+        NSError *writeErr = nil;
+        [@"[]\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&writeErr];
+        if (writeErr == nil) {
+            [A2Log criterion:@"[A2-FIX] %@ 顶层不是数组（UserCache/列表期望数组）⇒ 已备份 %@ 并重置为 []",
+             name, bak.lastPathComponent];
+        } else {
+            [A2Log criterion:@"[A2-FIX] %@ 备份后写回失败：%@", name, writeErr.localizedDescription];
+        }
+    }
+}
+
 static NSString *A2LaunchDetectFpeEmulatorMod(NSString *gameDir) {
     if (gameDir.length == 0) return nil;
     NSString *modsDir = [gameDir stringByAppendingPathComponent:@"mods"];
@@ -229,13 +283,93 @@ static NSString *A2LaunchDetectFpeEmulatorMod(NSString *gameDir) {
     return nil;
 }
 
+// ★2026-12-12 JNA 自动选择★
+// 26.3 的 JNA 5.13 原生 API = 6.1.6；26.4 的 JNA 5.17 原生 API = 7.0.4。
+// 包内同时放 Frameworks/jna/6.1.6 与 Frameworks/jna/7.0.4，按实例实际 jar 选择；
+// 找不到匹配目录时回退根 Frameworks（6.1.6），并由 patchjna_agent 做版本串兼容。
+static NSComparisonResult A2CompareJnaVersion(NSString *a, NSString *b) {
+    NSArray<NSString *> *pa = [a componentsSeparatedByString:@"."];
+    NSArray<NSString *> *pb = [b componentsSeparatedByString:@"."];
+    NSUInteger n = MAX(pa.count, pb.count);
+    for (NSUInteger i = 0; i < n; i++) {
+        NSInteger va = i < pa.count ? pa[i].integerValue : 0;
+        NSInteger vb = i < pb.count ? pb[i].integerValue : 0;
+        if (va != vb) return va < vb ? NSOrderedAscending : NSOrderedDescending;
+    }
+    return NSOrderedSame;
+}
+
+static NSString *A2SelectJnaNativeDirectory(NSString *gameDir,
+                                            NSString *gameHome,
+                                            NSString **outJarVersion,
+                                            BOOL *outNeedsLegacyPatch) {
+    NSString *frameworks = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks"];
+    NSString *fallback = frameworks;
+    if (outJarVersion) *outJarVersion = nil;
+    if (outNeedsLegacyPatch) *outNeedsLegacyPatch = NO;
+    if (gameDir.length == 0) return fallback;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *libraryRoots = [NSMutableArray array];
+    if (gameDir.length > 0) {
+        [libraryRoots addObject:[gameDir stringByAppendingPathComponent:@"libraries"]];
+    }
+    if (gameHome.length > 0) {
+        [libraryRoots addObject:[gameHome stringByAppendingPathComponent:@"libraries"]];
+    }
+    // versions/<id> ⇒ minecraft/libraries（全局库）
+    NSString *minecraftRoot = [[gameDir stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
+    if (minecraftRoot.length > 0) {
+        [libraryRoots addObject:[minecraftRoot stringByAppendingPathComponent:@"libraries"]];
+    }
+    NSString *best = nil;
+    for (NSString *libraryRoot in libraryRoots) {
+        NSString *jnaRoot = [libraryRoot stringByAppendingPathComponent:@"net/java/dev/jna/jna"];
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:jnaRoot error:NULL];
+        for (NSString *entry in entries) {
+            if (entry.length == 0 || [entry hasPrefix:@"."]) continue;
+            NSString *jar = [[jnaRoot stringByAppendingPathComponent:entry]
+                             stringByAppendingPathComponent:[NSString stringWithFormat:@"jna-%@.jar", entry]];
+            if (![fm fileExistsAtPath:jar]) continue;
+            if (best == nil || A2CompareJnaVersion(entry, best) == NSOrderedDescending) {
+                best = entry;
+            }
+        }
+        if (best == nil) {
+            // 兼容扁平 jars：libraries/net/java/dev/jna/jna/jna-5.17.0.jar
+            NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:jnaRoot error:NULL];
+            for (NSString *file in files) {
+                if (![file hasPrefix:@"jna-"] || ![file hasSuffix:@".jar"]) continue;
+                NSString *v = [file substringWithRange:NSMakeRange(4, file.length - 4 - 4)];
+                if (best == nil || A2CompareJnaVersion(v, best) == NSOrderedDescending) {
+                    best = v;
+                }
+            }
+        }
+    }
+
+    BOOL needs7 = (best != nil && A2CompareJnaVersion(best, @"5.14.0") != NSOrderedAscending);
+    NSString *nativeVersion = needs7 ? @"7.0.4" : @"6.1.6";
+    NSString *dir = [frameworks stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@"jna/%@", nativeVersion]];
+    NSString *lib = [dir stringByAppendingPathComponent:@"libjnidispatch.jnilib"];
+    if (![fm fileExistsAtPath:lib]) {
+        dir = fallback;
+        lib = [frameworks stringByAppendingPathComponent:@"libjnidispatch.jnilib"];
+        if (needs7 && outNeedsLegacyPatch) *outNeedsLegacyPatch = YES;
+    }
+    if (outJarVersion) *outJarVersion = best;
+    return dir;
+}
+
 /// ★默认渲染器按版本推导★（用户/实例显式选择永远优先）
 ///   26.2 / 26.3 → metallum（当前唯一验证过的 Metal 面）
 ///   26.1 及其它 26.x → MobileGlues（GL3.2+ 需要它）
 ///   ★1.17 – 1.21.x → 系统 GLES 3.0（EAGL，`libeagl.dylib`）★ —— 2026-10-31 决定：
 ///     临时改成宿主自带后端（EGL = 本二进制的假 EGL → CAEAGLLayer 上屏，GL 层 = MobileGlues）；
 ///     MobileGlues 仍作为可选项保留（设置 → 运行环境 → 渲染器）。
-///   1.13 – 1.16 → MobileGlues（该段还没在 EAGL 链路上验过）
+///   1.13 – 1.16 → NG-GL4ES / KW（`libnggl4es.dylib`；GL 2.1 兼容档，
+///     2026-12-12 真机 1.16.5 已到 Initializing game/字体探针；MG+SFPEW 在该档崩溃）
 ///   1.12 及更早 → NG-GL4ES / KW（GL1.x/2.x 固定管线；不可用时由调用点回退 gl4es）
 ///
 /// ★[A2-SFPEW] 完全隔离的档位（★默认关★）★
@@ -254,11 +388,21 @@ static NSString *A2DefaultRendererForVersion(NSInteger major, NSInteger minor,
         return A2RendererSFPEWDylibName;
     }
     if (major >= 26) {
-        if (major == 26 && (minor == 2 || minor == 3)) return @"libmetallum.dylib";
+        // ★2026-12-12 26.4★ metallum_agent v16 是 mc26.4-family：
+        //   26.4 时 agent 会走 classes263 类集并启用 Vulkan→Metal swap
+        //   （metallum.mc264.vulkanSwap 默认开），绕过 26.3 的
+        //   SPIRV-Cross/Vulkan pipeline 编译失败。26.4 也用 metallum。
+        if (major == 26 && minor >= 2 && minor <= 4) return @"libmetallum.dylib";
         return @"libmobileglues.dylib";
     }
     // ★EAGL 已移除（2026-11-08）★：1.17+ 的默认渲染器改为 MobileGlues（GL 3.2+ 翻译到宿主 GLES）。
     if (major == 1 && minor >= 17) return @"libmobileglues.dylib";
+    // ★2026-12-12 lastlog-213/202/203/205★ 1.13–1.16 是 GL 2.1 兼容档（仍有固定管线）：
+    //   MG+SFPEW 在 1.16.5 真机崩在 SFPEW→ANGLE 客户端数组（memmove），
+    //   而同一批真机里 NG-GL4ES/KW（libnggl4es.dylib）能到 Initializing game/字体探针，
+    //   报 “GL version 3.1 Krypton Wrapper / Using VBOs: Yes”。
+    //   ⇒ 1.13–1.16 默认用 KW；1.17+ 才回到 MG（GL 3.2 core）。
+    // mode32：MG+SFPEW 已修通，恢复 1.13–1.16 默认 MG；KW 只保留 ≤1.12.2/手动选择。
     if (major == 1 && minor >= 13) return @"libmobileglues.dylib";
     if (major == 1 && minor <= 12) {
         // ★[A2-GL2] 自研固定管线档位（★默认关★）★
@@ -313,7 +457,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     //   1.12.2 不能再用 lwjgl-2 + a2_gl2_shim：shim 把世界帧拆成几十万次
     //   4 顶点 draw，整帧画不完（lastlog-134 只 swap 1 次）。
     //   老 Air 的已验证路径是 LWJGL 3.3.3 + lwjgl-lwjglx.jar + KW gl4es；
-    //   1.7.10 / 1.8.9 同档。这里不再把 1.12 及以下过滤成 LWJGL 2.x。
+    //   1.7.10 / 1.8.9 同档。
     // ★2026-12-06 回滚：1.0–1.5.2 仍用 333★
     //   lastlog-209：lwjgl-2 fat jar 的 GL11.glLoadIdentity 直接进
     //   ANGLE `gl::GLES1State::loadMatrix` ⇒ SIGBUS。lwjgl-2 不再用于游戏。
@@ -340,7 +484,11 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         //   在 MemoryUtil.<clinit> 调 `ngetPageSize()`，3.4.1 native 没有这个 JNI，
         //   26.3 会在 NativeLibrariesBootstrap 直接 UnsatisfiedLinkError 闪退。
         //   26.2 / 26.3 都走 341；26.4+ 才保留 343 入口（等 3.4.3 iOS native 落地）。
-        wantedVer = (mcMinor >= 4) ? 343 : 341;
+        // ?2026-12-12 26.4? ???? 3.4.1 ? liblwjgl.dylib?301K??
+        //   3.4.3 core ? MemoryUtil.<clinit> ? ngetPageSize?3.4.1 native ???
+        //   ? UnsatisfiedLinkError?26.4 ?? 341??? jar ?? 512 ? SDL ???
+        //   ? 3.4.3 iOS native ???? 343?
+        wantedVer = 341;
     } else if (mcMajor == 1 && mcMinor >= 21) {
         wantedVer = 341;
     } else if (mcMajor == 1 && mcMinor <= 12) {
@@ -555,6 +703,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     NSString *bundle = NSBundle.mainBundle.bundlePath;
     NSString *gameHome = A2VersionManager.shared.gameHome ?: @"";
     NSString *gameDir = version.gameDirectory ?: gameHome;
+    A2RepairJsonListFiles(gameDir, A2VersionIsModern(version.name));
     // ★实例路径的唯一计算处（[A2-INSTANCE]）★
     //   libraries/ 与 assets/ 也由 A2GamePath 给出 —— 安装侧的落点（同一对象的
     //   librariesHome/assetsHome）就是这么算的；此前这里手拼了同一对字符串，
@@ -593,7 +742,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     }
     NSString *a2GL2Source = !a2GL2Eligible
         ? @"1.16 专用 FBO 上屏（GL2 关闭）"
-        : @"1.12 及以下走老 Air LWJGL333+KW（GL2 强制关）";
+        : @"1.12 及以下 KW 自带固定管线（GL2 不叠加）";
     if (a2WantGL2) {
         setenv("A2_GL2_SHIM", "1", 1);
         [A2Log criterion:@"[A2-GL2] 固定管线层=开（MC %ld.%ld，来源=%@）",
@@ -639,26 +788,12 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     // ========================================================================
     // ★实例级覆盖优先★：实例设置 → 启动配置 → 渲染器（写点 = A2VersionSettingsViewController）。
     //   实例没选（空）⇒ 落回全局设置 → 缺省值；source 字段区分三种来源。
-    NSString *instanceRenderer = version.isolation.renderer;
-    NSString *selRenderer = instanceRenderer.length
-        ? instanceRenderer
-        : [NSUserDefaults.standardUserDefaults stringForKey:A2SelectedRendererPrefKey];
-    // ★[A2-SFPEW] 越界即忽略（★唯一拦截点★）★
-    //   SFPEW 只接 MC ≤1.16（固定管线）。选它但版本越界（1.17+/26.x）⇒ 这次启动**完全当没选过**：
-    //   两个来源都清空，落到下面既有映射；★不改任何别的后端的选择语义★。
-    //   这样「用户之前选过 SFPEW、又去启动 1.20.1」不会因为一次历史选择而改变 1.20.1 的链路。
-    if ([selRenderer isEqualToString:A2RendererSFPEWDylibName] &&
-        !(a2McMajor == 1 && a2McMinor <= 16)) {
-        [A2Log criterion:@"[A2-SFPEW] ⛔ 档位不适用：MC %ld.%ld 超出 ≤1.16 范围 ⇒ 忽略该选择，"
-         @"按默认映射继续（SFPEW 只接固定管线老版本，1.17+ 路径不受影响）",
-         (long)a2McMajor, (long)a2McMinor];
-        instanceRenderer = nil;
-        selRenderer = nil;
-    }
-    BOOL rendererFromUser = (selRenderer.length > 0);
-    NSString *autoRendererID = A2DefaultRendererForVersion(a2McMajor, a2McMinor, instanceRenderer);
-    A2Renderer *renderer = [A2RendererCatalog candidateForIdentifier:selRenderer ?: @""]
-        ?: [A2RendererCatalog candidateForIdentifier:autoRendererID]
+    // ★按版本自动选择渲染器★：≤1.12 KW；1.13–1.16 MG(+SFPEW)；1.17–26.1 MG；26.2+ metallum。
+    NSString *instanceRenderer = nil;
+    NSString *selRenderer = [A2RendererCatalog defaultIdentifierForMajor:a2McMajor minor:a2McMinor];
+    BOOL rendererFromUser = NO;
+    NSString *autoRendererID = selRenderer;
+    A2Renderer *renderer = [A2RendererCatalog candidateForIdentifier:selRenderer]
         ?: [A2RendererCatalog defaultCandidate];
 
     // ★[A2-SFPEW] ★隔离档位启用★（唯一的启用判据行）★
@@ -684,12 +819,8 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         }
     }
 
-    NSString *rendererSource = instanceRenderer.length
-        ? @"instance" : (rendererFromUser ? @"user" : @"default");
-    NSString *rendererSourceWord = instanceRenderer.length
-        ? @"实例设置"
-        : [A2RuntimeStrings stringForKey:(rendererFromUser ? @"runtime.source.user"
-                                                           : @"runtime.source.default")];
+    NSString *rendererSource = @"version";
+    NSString *rendererSourceWord = @"版本";
     if (!rendererFromUser) {
         [A2Log criterion:@"[A2-RENDERER] 默认按版本推导：MC %ld.%ld ⇒ %@",
          (long)a2McMajor, (long)a2McMinor, renderer.identifier];
@@ -725,7 +856,11 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     // ★关（默认）⇒ 一行「与之前一致」+ 一个纯 BOOL，启动参数与 GL 解析全部原样★。
     // ========================================================================
     BOOL sfpewCompat = NO;
-    if (!version.isolation.sfpewCompatLayer) {
+    BOOL a2IntegratedSfpew = (a2McMajor == 1 && a2McMinor >= 13 && a2McMinor <= 16);
+    if (a2IntegratedSfpew) {
+        sfpewCompat = YES;
+        [A2Log criterion:@"[A2-SFPEW] 1.13–1.16 集成 SFPEW+MG ⇒ 兼容层强制开"];
+    } else if (!version.isolation.sfpewCompatLayer) {
         // ★默认路径★：开关关着 ⇒ 只留一行证词，下面所有启动参数与 GL 解析原样。
         [A2Log criterion:@"[A2-SFPEW] 兼容层开关=关 ⇒ 与之前一致"];
     } else if ([renderer.identifier isEqualToString:A2RendererSFPEWDylibName]) {
@@ -763,23 +898,12 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     NSString *runtimesDir = [bundle stringByAppendingPathComponent:
                              [A2JavaRuntimeCatalog javaRuntimesDirectoryName]];
     // ★实例级覆盖优先★：实例设置 → 启动配置 → Java 运行时；空 ⇒ 全局 → 主推档。
-    NSString *instanceJRE = version.isolation.javaRuntime;
-    BOOL jreFromInstance = (instanceJRE.length > 0 &&
-                            [[A2JavaRuntimeCatalog allDirectoryNames] containsObject:instanceJRE]);
-    NSString *selJRE = jreFromInstance
-        ? instanceJRE
-        : [NSUserDefaults.standardUserDefaults stringForKey:A2SelectedJavaRuntimePrefKey];
-    BOOL jreFromUser = (selJRE.length > 0 &&
-                        [[A2JavaRuntimeCatalog allDirectoryNames] containsObject:selJRE]);
-    NSString *jreDir = jreFromUser ? selJRE : [A2JavaRuntimeCatalog defaultDirectoryName];
+    // ★按版本自动选择 JRE★：26.x→25；1.17–1.21→21；1.13–1.16→17；≤1.12→8。
+    NSString *jreDir = [A2JavaRuntimeCatalog defaultDirectoryNameForMajor:a2McMajor minor:a2McMinor];
     NSString *javaHome = [runtimesDir stringByAppendingPathComponent:jreDir];
-    NSString *jreSource = jreFromInstance ? @"instance" : (jreFromUser ? @"user" : @"default");
-    NSString *jreSourceWord = jreFromInstance
-        ? @"实例设置"
-        : [A2RuntimeStrings stringForKey:(jreFromUser ? @"runtime.source.user"
-                                                      : @"runtime.source.default")];
-    [A2Log log:@"[A2-JRE] chosen=%@(源: %@; source=%@)",
-                 jreDir, jreSourceWord, jreSource];
+    NSString *jreSource = @"version";
+    NSString *jreSourceWord = @"版本";
+    [A2Log log:@"[A2-JRE] chosen=%@(源: %@; source=%@)", jreDir, jreSourceWord, jreSource];
 
     // ========================================================================
     // ★[FRAME-PERF] 渲染分辨率倍率：用户选择 → 启动链的表面尺寸★
@@ -978,8 +1102,13 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         //   明明有 com.apple.developer.kernel.increased-memory-limit=1，日志却是 NO。
         // ★2026-11-13 对齐老 Air（tree510/LauncherPreferences.m:70-90）★
         //   它认两条抬升路径：越狱的 private.memorystatus + profile 签名的 increased-memory-limit。
-        BOOL entitled = a2_process_has_entitlement("com.apple.private.memorystatus")
-                     || a2_process_has_entitlement("com.apple.developer.kernel.increased-memory-limit");
+        BOOL incMem = a2_process_has_entitlement("com.apple.developer.kernel.increased-memory-limit");
+        BOOL extVA  = a2_process_has_entitlement("com.apple.developer.kernel.extended-virtual-addressing");
+        BOOL dynCS  = a2_process_has_entitlement("dynamic-codesigning");
+        BOOL gTask  = a2_process_has_entitlement("get-task-allow");
+        [A2Log criterion:@"[MEM] entitlements: increased=%d extendedVA=%d get-task-allow=%d dynamic=%d",
+         (int)incMem, (int)extVA, (int)gTask, (int)dynCS];
+        BOOL entitled = a2_process_has_entitlement("com.apple.private.memorystatus") || incMem;
         // ★2026-11-13 真机兜底★ csops blob 里读不到（SideStore 重签常见），
         //   但内嵌描述文件里确实带着该能力时，按「已授权」处理 —— 否则大内存手机永远只有 2161MB。
         if (!entitled) {
@@ -1025,6 +1154,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     NSInteger xmxMB = [A2LaunchMemory xmxMBWithCeilingMB:ceilingMB
                                                     mode:memMode
                                              requestedMB:A2Settings.shared.ramAllocationMB];
+
     // ★[MEM] 判据行（默认可见）★：真机一眼判「堆上限从哪来、走了哪个档、GC 是谁」。
     [A2Log criterion:@"[MEM] ceiling=%ldMB -> -Xmx%ldMB (source=%@) mode=%@ jre=%ld gc=%@",
      (long)ceilingMB, (long)xmxMB, memProbe.source,
@@ -1083,7 +1213,10 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     // ========================================================================
     {
         A2RendererGLClass glClass = [A2RendererCatalog glClassForIdentifier:renderer.identifier];
-        BOOL wantsModernGL = (a2McMajor >= 26) || (a2McMajor == 1 && a2McMinor >= 13);
+        // ★2026-12-12 lastlog-213/202/203/205★ 只有 1.17+ 才要求 GL 3.2 core；
+        //   1.13–1.16 是 GL 2.1 兼容档（GL2 手交文档也写明仍有固定管线），
+        //   gl4es/KW 家族（GL 2.1/3.1）在这里是合法后端，不能在 1.13 就拦掉。
+        BOOL wantsModernGL = (a2McMajor >= 26) || (a2McMajor == 1 && a2McMinor >= 17);
 
         // ① 非 GL 后端：本链只会把它写成 `-Dorg.lwjgl.opengl.libname`，
         //    而它的真实身份是 Vulkan ICD（`-Dorg.lwjgl.vulkan.libname` 已由计划无条件下发）。
@@ -1121,7 +1254,16 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         }
 
         // ⑥ 版本 × GL 能力下限（gl4es 家族：GL 1.x/2.x 固定管线 ⇒ 只接 1.12.2 及更早）
-        if (glClass == A2RendererGLClassFixedOnly && wantsModernGL) {
+        // ★[A2-1165] 老 Air 的渲染器表把 NG-GL4ES 标成 minMC=1.16.5★：
+        //   1.16.5 本身仍是固定管线 + 旧 GLSL 为主，NG-GL4ES（含 KW 变体）自带 FPE，
+        //   是这条版本线上比 MobileGlues 更直接的兼容层。Air2 后来把 1.13+ 一律当
+        //   "wantsModernGL" 拦掉，反而把老 Air 验证过的组合挡在门外。
+        //   这里只对 1.16.5 放行 gl4es 家族，1.17+ 仍严格按现代 GL 闸门处理。
+        const BOOL a2Nggl4esFor1165 =
+            (a2McMajor == 1 && a2McMinor == 16) &&
+            ([renderer.identifier isEqualToString:@"libnggl4es.dylib"] ||
+             [renderer.identifier isEqualToString:A2RendererNGGL4ESKWDylibName]);
+        if (glClass == A2RendererGLClassFixedOnly && wantsModernGL && !a2Nggl4esFor1165) {
             [A2Log criterion:@"[A2-COMPAT] ❌ %@ 的 GL 上限是 2.1（固定管线翻译层），"
              @"而 MC %@ 要求 GL 3.2+ core ⇒ 阻断（否则 GL.createCapabilities 抛 Unsupported GL version）",
              renderer.identifier, version.name];
@@ -1177,18 +1319,16 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
     NSMutableArray<NSString *> *jvmOptions = [[plan jvmOptionsWithMemoryMB:xmxMB
                                                            javaMajorVersion:jreMajor] mutableCopy];
 
-    // ★2026-12-11 lastlog-175/180/183/184★ 1.12 及以下 + Java 8 的 CodeCache 预算：
-    //   真机日志里 malloc 失败块的大小恰好等于 ReservedCodeCacheSize（32m→32MB+48、
-    //   64m→64MB+48、128m→128MB+48）⇒ JVM 在 iOS 上要一次性拿到这块连续原生内存；
-    //   1.12.2 的 LWJGL3/KW 类加载期 64MB 拿不到，直接 Chunk::new OOM。
-    //   ⇒ 只对 1.12 及以下钳到 16m/2m；1.13–1.16.5 的 Java 8（Forge/OSMesa 等）
-    //     仍保留计划里的 64m，避免 CodeCache 满导致 SIGILL。
-    //   位置在计划选项之后、实例自定义 JVM 参数之前 ⇒ 用户仍可用实例参数覆盖。
+    // ★2026-12-12 用户指定★ 1.12 及以下 + Java 8 固定 64m/16m，不再按
+    //   entitlement/available 自动降级。64m 已由自建 libjvm 的 mprotect 修复兜底，
+    //   真机 lastlog-177（increased=1、available=8142MB、Requesting 64MB、无
+    //   Chunk::new）验证可进。失败面由实例自定义 JVM 参数覆盖（本块之后追加）。
     if (jreMajor == 8 && a2McMajor == 1 && a2McMinor <= 12) {
-        [jvmOptions addObject:@"-XX:ReservedCodeCacheSize=16m"];
-        [jvmOptions addObject:@"-XX:InitialCodeCacheSize=2m"];
-        [A2Log criterion:@"[A2-JIT] 1.%ld 及以下 + Java 8：CodeCache 16m/2m（64MB Chunk::new OOM 修复）",
-         (long)a2McMinor];
+        BOOL a2IncMem = a2_process_has_entitlement("com.apple.developer.kernel.increased-memory-limit");
+        [jvmOptions addObject:@"-XX:ReservedCodeCacheSize=64m"];
+        [jvmOptions addObject:@"-XX:InitialCodeCacheSize=16m"];
+        [A2Log criterion:@"[A2-JIT] 1.%ld 及以下 + Java 8：CodeCache 固定 64m/16m（increased=%d available=%ldMB）",
+         (long)a2McMinor, (int)a2IncMem, (long)memProbe.availableMB];
     }
     // ★[A2-CACIO] 1.0–1.6.4 的 AWT/Applet 启动链★
     //   1.5.2 的 Minecraft.main 会 new java.awt.Frame + MinecraftApplet；iOS 的
@@ -1245,6 +1385,10 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
         //   不再走 viewport 拉伸：拉伸会导致画面比例异常、鼠标仍按 854x480 命中。
         //   现在 d/e 直接是 2622x1206，viewport/GUI/鼠标共用同一坐标系。
         if (a2McMajor == 1 && a2McMinor == 6) {
+            // ★2026-12-12 lastlog-230★ 164 Display 补丁只改了 Display.getWidth/Height，
+            //   但 1.6.4 的实际 glViewport 仍是 854x480（A2-GL-FBO 日志），
+            //   于是画面只占 drawable 左下 1/3。重新启用桥里已有的点→像素
+            //   viewport/scissor 修正（a2_gl_vp_fix 的 1.6.4 整屏拉伸分支）。
             unsetenv("A2_GL_VP_BIND");
             unsetenv("A2_GL_VP_STRETCH");
             // ★Display 补丁独立 jar★：只给 1.6.x，避免改到 1.12.2/1.20.1 的全局 patch jar。
@@ -1347,10 +1491,19 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             //     UnsatisfiedLinkError: jnaNNN.tmp ... incompatible platform (have 'macOS', need 'iOS')
             //   老 Air 的做法是：包内自带 iOS 的 libjnidispatch.jnilib（我们包里已有），
             //   并把 JNA 的三条回退全部关掉，强制它只从包内加载。
-            NSString *jnaFW = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks"];
+            NSString *jnaJarVersion = nil;
+            BOOL jnaNeedsLegacyPatch = NO;
+            NSString *jnaFW = A2SelectJnaNativeDirectory(gameDir, gameHome, &jnaJarVersion, &jnaNeedsLegacyPatch);
             NSString *jnaLib = [jnaFW stringByAppendingPathComponent:@"libjnidispatch.jnilib"];
             BOOL jnaInBundle = [[NSFileManager defaultManager] fileExistsAtPath:jnaLib];
             [jvmOptions addObject:[NSString stringWithFormat:@"-Djna.boot.library.path=%@", jnaFW]];
+            if (jnaNeedsLegacyPatch) {
+                // 5.14+ 的 jar 期望 native API 7.x，但包内只有 6.1.6 ⇒ 让 patchjna_agent
+                // 把期望串改成 6.1.6（仅此回退路径启用；正常的 7.0.4 目录不 patch）。
+                [jvmOptions addObject:@"-Da2.jna.expected=6.1.6"];
+            }
+            [A2Log criterion:@"[JNA-SELECT] jnaJar=%@ nativeDir=%@ legacy616=%@",
+             jnaJarVersion ?: @"(none)", jnaFW, jnaNeedsLegacyPatch ? @"1" : @"0"];
 
             // ★2026-11-01 LWJGL 3.3.x 原生库★ 选了 lwjgl-331 时，必须把 org.lwjgl.librarypath
             //   指到包内 Frameworks/lwjgl-331：我们的 Frameworks 根目录放的是 3.4.x 的
@@ -1521,7 +1674,16 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
             NSString *bare = rendererID;
             if ([bare hasPrefix:@"lib"]) bare = [bare substringFromIndex:3];
             if ([bare hasSuffix:@".dylib"]) bare = [bare substringToIndex:bare.length - 6];
-            if (bare.length > 0) {
+            // ★[A2-SFPEW] MG+SFPEW 互补★：Java/LWJGL 的 GL 前端必须是 SFPEW，
+            //   它把固定管线翻译成 GLES 后再交给 MG；MG 仍是 EGL 生命周期 + GL→GLES 后端。
+            //   只改 libname，不改 rendererID/渲染器环境（MG 的 MOBILEGL_* 仍按下面的 bare 下发）。
+            NSString *glFrontBare = bare;
+            if (sfpewCompat) {
+                glFrontBare = @"SimpleFPEWrapper";
+                [A2Log criterion:@"[A2-SFPEW] 兼容层叠加：LWJGL GL 前端=%s，后端仍=%s（MG 负责 GL→GLES）",
+                 glFrontBare.UTF8String, rendererID.UTF8String];
+            }
+            if (glFrontBare.length > 0) {
                 // ★2026-11-08 真机证据（lastlog-279）★ 传裸名 "mobileglues" 时 LWJGL 的 dlopen 失败，
                 //   回退到 flat namespace ⇒ glTexImage2D 归【系统 OpenGLES】⇒ MC 的绘制全打进一个
                 //   不会上屏的实现（fb=0/中心像素恒黑），MG 根本收不到调用。
@@ -1529,7 +1691,8 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 // ★必须用原始 rendererID 拼路径★（bare 已把 "lib" 前缀剥掉，
                 //   用它拼出来是 mobileglues.dylib ⇒ 文件不存在 ⇒ 又回退裸名 ⇒ gl* 落系统 GLES）。
                 NSString *libFile = [NSString stringWithFormat:@"%@/Frameworks/%@",
-                                     NSBundle.mainBundle.bundlePath, rendererID];
+                                     NSBundle.mainBundle.bundlePath,
+                                     sfpewCompat ? @"libSimpleFPEWrapper.dylib" : rendererID];
                 // ★2026-11-08 版本 diff 结论★
                 //   1.20.1（在本启动器上跑通、出画面）下发的就是裸名：
                 //     -Dorg.lwjgl.opengl.libname=mobileglues
@@ -1538,7 +1701,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 //   ⇒ 默认回到裸名（与跑通的 1.20.1 完全一致）；
                 //     要在两者之间对照：偏好键 A2GLUseAbsoluteLibPath=YES 恢复绝对路径。
                 BOOL a2useAbs = [NSUserDefaults.standardUserDefaults boolForKey:@"A2GLUseAbsoluteLibPath"];
-                NSString *libName = bare;
+                NSString *libName = glFrontBare;
                 if (a2useAbs && [[NSFileManager defaultManager] fileExistsAtPath:libFile]) {
                     libName = libFile;
                     [A2Log criterion:@"[A2-AGENT] GL 后端用绝对路径（A2GLUseAbsoluteLibPath=YES）：%@", libFile];
@@ -1548,7 +1711,8 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                 //   经 lwjglx 落到 LWJGL 的 **GLES** 绑定，而 GLES 绑定读的是 opengles.libname，
                 //   默认值就是 libGLESv2 → 打到 ANGLE 的 GLES1 状态机 ⇒ SIGBUS）。
                 [jvmOptions addObject:[NSString stringWithFormat:@"-Dorg.lwjgl.opengles.libname=%@", libName]];
-                [A2Log criterion:@"[A2-AGENT] GL 后端：opengl.libname=%@ opengles.libname=%@（bare=%@）", libName, libName, bare];
+                [A2Log criterion:@"[A2-AGENT] GL 后端：opengl.libname=%@ opengles.libname=%@（bare=%@ front=%@）",
+                 libName, libName, bare, glFrontBare];
 
                 // ★2026-10-31 对齐老 Air（tree510 egl_bridge.m:317-324）★
                 //   MobileGlues 是「GL on host GLES」那一类 ⇒ 后端类型必须是 DirectGLES；
@@ -1898,6 +2062,7 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                             rendererDylib:renderer.identifier
                                               renderScale:renderScale
                                              sfpewCompat:sfpewCompat
+                                                useOwnGlfw:(a2McMajor == 1 && a2McMinor <= 12)
                                    extraClassPathEntries:pluginClassPathEntries];
                 [A2Log log:@"[A2-LAUNCH] ③ 建 VM 返回 rc=%d", vmRC];
                 // ★区域验收快照（建 VM 之后）★：此刻 libjvm 已经发过它自己那发 brk #0x69，

@@ -555,13 +555,17 @@ public class GLFW {
         WINDOW_HINTS.put(Integer.valueOf(hint), Integer.valueOf(value));
     }
 
-    /**
-     * ★2026-12-06★ 启动计划下发的真实表面尺寸（物理像素），格式 "WxH"。
-     * 老 Air 的 GLFW 路径从第一帧起就用这个尺寸；MC 默认会用 854x480 建窗，
-     * 导致启动画面按 854x480 布局，在 2622x1206 的 drawable 上只占左下 1/3。
-     * 返回 null 表示没拿到真值（不猜默认值）。
-     */
-    private static int[] a2DesiredWindowSize() {
+    public static long glfwCreateWindow(int width, int height, CharSequence title, long monitor, long share) {
+        if (!initialized) {
+            lastError = GLFW_NOT_INITIALIZED;
+            return 0L;
+        }
+        String t = title == null ? "" : title.toString();
+        // ★2026-12-06★ 老 Air 的 GLFW 路径从第一帧起就把 glfw.windowSize（物理像素）
+        //   作为窗口尺寸；MC 默认会用 854x480 建窗，导致启动画面按 854x480 布局，
+        //   在 2622x1206 的 drawable 上只占左下 1/3，直到 WINDOW_SIZE 事件才被拉回。
+        //   这里优先用启动计划下发的物理像素尺寸。
+        int cw = width, ch = height;
         String ws = System.getProperty("glfw.windowSize");
         if (ws != null) {
             String[] p = ws.split("x");
@@ -569,23 +573,11 @@ public class GLFW {
                 try {
                     int ww = Integer.parseInt(p[0].trim());
                     int hh = Integer.parseInt(p[1].trim());
-                    if (ww > 0 && hh > 0) return new int[] { ww, hh };
+                    if (ww > 0 && hh > 0) { cw = ww; ch = hh; }
                 } catch (NumberFormatException ignored) {
                 }
             }
         }
-        return null;
-    }
-
-    public static long glfwCreateWindow(int width, int height, CharSequence title, long monitor, long share) {
-        if (!initialized) {
-            lastError = GLFW_NOT_INITIALIZED;
-            return 0L;
-        }
-        String t = title == null ? "" : title.toString();
-        int cw = width, ch = height;
-        int[] desired = a2DesiredWindowSize();
-        if (desired != null) { cw = desired[0]; ch = desired[1]; }
         long handle = nextWindowId++;
         if (!nCreateWindow(handle, cw, ch, t)) {
             lastError = GLFW_PLATFORM_ERROR;
@@ -741,6 +733,36 @@ public class GLFW {
         Window w = state(window);
         if (w != null) {
             w.inputModes.put(Integer.valueOf(mode), Integer.valueOf(value));
+        }
+        // 2026-12-06 A2: MC 1.12.2 的 LWJGLX Mouse.grabMouse 只经过这里。
+        // 必须把抓取态同步给原生触摸层，否则触摸层永远按“绝对光标”投递：
+        // 手指落下会把触点当一次巨大位移 => 点哪视角往哪跳。
+        // 反射是为了让自研 GLFW 的独立编译/自证不依赖 air2-lwjgl-patch.jar；
+        // 运行期 Air2 的 classpath 一定包含 org.lwjgl.glfw.CallbackBridge。
+        if (mode == GLFW_CURSOR) {
+            a2NotifyNativeGrabbing(value == GLFW_CURSOR_DISABLED);
+        }
+    }
+
+    private static java.lang.reflect.Method sA2NativeSetGrabbing;
+    private static boolean sA2NativeSetGrabbingProbed;
+
+    private static void a2NotifyNativeGrabbing(boolean grab) {
+        if (!sA2NativeSetGrabbingProbed) {
+            sA2NativeSetGrabbingProbed = true;
+            try {
+                sA2NativeSetGrabbing = Class.forName("org.lwjgl.glfw.CallbackBridge")
+                        .getMethod("nativeSetGrabbing", boolean.class);
+            } catch (Throwable ignored) {
+                sA2NativeSetGrabbing = null;
+            }
+        }
+        if (sA2NativeSetGrabbing != null) {
+            try {
+                sA2NativeSetGrabbing.invoke(null, Boolean.valueOf(grab));
+            } catch (Throwable ignored) {
+                // 原生桥不存在时保持旧行为；不影响 GLFW 自身语义。
+            }
         }
     }
 
@@ -1040,15 +1062,8 @@ public class GLFW {
             w = candidate;
             break;
         }
-        // ★2026-12-06★ Display.<clinit> 在窗口存在之前就会查视频模式：
-        //   以前这里回 1920x1080，MC 随后把窗口/画面按桌面尺寸初始化；
-        //   有启动计划下发的真实表面尺寸时优先用它（见 a2DesiredWindowSize）。
         int width = w != null ? w.width : 1920;
         int height = w != null ? w.height : 1080;
-        if (w == null) {
-            int[] desired = a2DesiredWindowSize();
-            if (desired != null) { width = desired[0]; height = desired[1]; }
-        }
         long mem = MemoryUtil.nmemAlloc(GLFWVidMode.SIZEOF);
         MemoryUtil.memPutInt(mem + GLFWVidMode.WIDTH, width);
         MemoryUtil.memPutInt(mem + GLFWVidMode.HEIGHT, height);

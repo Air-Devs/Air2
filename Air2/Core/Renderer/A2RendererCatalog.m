@@ -83,6 +83,20 @@ NSString *const A2RendererSFPEWDylibName = @"libSimpleFPEWrapper.dylib";
     return [self allCandidates].firstObject;
 }
 
++ (NSString *)defaultIdentifierForMajor:(NSInteger)major minor:(NSInteger)minor {
+    if (major >= 26) {
+        if (major == 26 && minor >= 2) return @"libmetallum.dylib";
+        return A2RendererMobileGluesDylibName;
+    }
+    if (major == 1 && minor >= 13) return A2RendererMobileGluesDylibName;
+    return A2RendererNGGL4ESKWDylibName;
+}
+
++ (NSArray<A2Renderer *> *)candidatesForMajor:(NSInteger)major minor:(NSInteger)minor {
+    A2Renderer *r = [self candidateForIdentifier:[self defaultIdentifierForMajor:major minor:minor]];
+    return r ? @[ r ] : @[];
+}
+
 + (nullable A2Renderer *)candidateForIdentifier:(NSString *)identifier {
     if (identifier.length == 0) return nil;
     for (A2Renderer *r in [self allCandidates]) {

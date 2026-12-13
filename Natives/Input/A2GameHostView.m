@@ -75,6 +75,13 @@ static void a2_host_router_cursor(double x, double y) {
 
 /// 命中链上有没有 UIControl（是 ⇒ 本类不接管这根手指）。
 - (BOOL)a2_touchLandsOnControl:(UITouch *)touch;
+
+/// 宿主被摘出窗口后重挂（最多 6 次）。
+- (void)a2_scheduleWindowRemount;
+
+/// 重挂次数/是否已排队（主线程访问）。
+@property (nonatomic, assign) NSUInteger a2RemountAttempt;
+@property (nonatomic, assign) BOOL a2RemountScheduled;
 @end
 
 @implementation A2GameHostView {
@@ -145,11 +152,65 @@ static void a2_host_router_cursor(double x, double y) {
           self.superview ? NSStringFromClass(self.superview.class) : @"(nil)");
     [self a2_syncRouterSink];
 
-    // ★2026-11-13 真机铁证（lastlog-305）★
-    //   :895 didMoveToWindow window=UIWindow key=1   ← 刚挂上
-    //   :900 didMoveToWindow window=(nil)            ← 紧接着被摘出窗口
-    //   之后 GL 照画（swap 走 MG）、声音照出，但图层 inWindow=0 ⇒ 黑屏 + 触摸全丢。
+    // ★2026-11-13 真机铁证（lastlog-305 / 1.20.1 lastlog-196）★
+    //   :674 didMoveToWindow window=UIWindow key=1   ← 刚挂上
+    //   :678 didMoveToWindow window=(nil)            ← 被 presentViewController 移出窗口
+    //   :770 仍是 nil ⇒ 之后 GL 照画（声音照出），但图层 inWindow=0 ⇒ 黑屏 + 控件不可见。
     //   ⇒ 脱离窗口就自动重挂（找当前 key window 的根视图），最多试 6 次。
+    // ?? present ????????? keyWindow?????? UITransitionView ???
+    // present ?????? view ?? gameRoot ????? a2_glfw_window.m??
+}
+
+- (void)a2_scheduleWindowRemount {
+    if (self.window != nil || self.a2RemountScheduled || self.a2RemountAttempt >= 6) {
+        return;
+    }
+    self.a2RemountScheduled = YES;
+    NSUInteger attempt = self.a2RemountAttempt++;
+    NSTimeInterval delay = 0.05 * (double)(1u << (attempt > 5 ? 5 : attempt));
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (self2 == nil) return;
+        self2.a2RemountScheduled = NO;
+        if (self2.window != nil) return;
+
+        UIWindow *kw = nil;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                if (w.isKeyWindow) { kw = w; break; }
+            }
+            if (kw != nil) break;
+        }
+        if (kw == nil) kw = UIApplication.sharedApplication.windows.firstObject;
+        UIView *root = kw.rootViewController.view;
+        if (root != nil) {
+            // addSubview 会自动从旧父视图摘除；重挂后控件仍是 self 的子视图。
+            self2.frame = root.bounds;
+            [root addSubview:self2];
+            [root bringSubviewToFront:self2];
+            UIView *controls = nil;
+            for (UIView *v in self2.subviews) {
+                if ([NSStringFromClass(v.class) isEqualToString:@"A2GameControlsView"]) {
+                    controls = v;
+                    break;
+                }
+            }
+            if (controls != nil) {
+                [self2 bringSubviewToFront:controls];
+            }
+            // 让渲染层按新窗口/新尺寸重新绑定一次（surface 不重建，只校口径）。
+            extern void a2_glfw_window_handle_host_resize(long handle);
+            a2_glfw_window_handle_host_resize(self2.glfwWindow);
+            a2_log_criterion(@"[A2-HOST] 窗口脱离 ⇒ 第 %lu 次重挂 keyWindow=%p root=%p controls=%d",
+                             (unsigned long)(attempt + 1), kw, root, controls != nil);
+        }
+        if (self2.window == nil) {
+            [self2 a2_scheduleWindowRemount];
+        }
+    });
 }
 
 

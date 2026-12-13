@@ -309,6 +309,26 @@ static A2PFN_eglCreateContext     gEglCreateContext = NULL;
 static A2PFN_eglCreateWindowSurface gEglCreateWindowSurface = NULL;
 static A2PFN_eglMakeCurrent       gEglMakeCurrent = NULL;
 static A2PFN_eglSwapBuffers       gEglSwapBuffers = NULL;
+/// ★[A2-SFPEW] 宿主 EGL 分发★：SFPEW 的 dylib 延迟到建 VM 之后才加载（避免 rc=-12），
+///   所以不能在 attach 时把 gEglMakeCurrent/gEglSwapBuffers 直接钉成 SFPEW 的入口
+///   （attach 的预览帧还要用原后端）。这里保存原后端入口；SFPEW handle 出现后自动切换。
+static A2PFN_eglMakeCurrent       gEglMakeCurrentBackend = NULL;
+static A2PFN_eglSwapBuffers       gEglSwapBuffersBackend = NULL;
+
+static A2EGLBoolean a2_gl_bridge_sfpew_make_current_dispatch(A2EGLDisplay dpy, A2EGLSurface draw,
+                                                              A2EGLSurface read, A2EGLContext ctx) {
+    if (a2_sfpew_host_handle() != NULL) {
+        return (A2EGLBoolean)a2_sfpew_host_egl_make_current(dpy, draw, read, ctx);
+    }
+    return (gEglMakeCurrentBackend != NULL) ? gEglMakeCurrentBackend(dpy, draw, read, ctx) : 0;
+}
+
+static A2EGLBoolean a2_gl_bridge_sfpew_swap_buffers_dispatch(A2EGLDisplay dpy, A2EGLSurface surf) {
+    if (a2_sfpew_host_handle() != NULL) {
+        return (A2EGLBoolean)a2_sfpew_host_egl_swap_buffers(dpy, surf);
+    }
+    return (gEglSwapBuffersBackend != NULL) ? gEglSwapBuffersBackend(dpy, surf) : 0;
+}
 /// ★MG 自己的 eglSwapBuffers★（翻译层的队列在这里刷；只调 ANGLE 的 swap 时 MG 缓冲不会出队）
 static A2PFN_eglSwapBuffers       gMgEglSwapBuffers = NULL;
 static A2PFN_eglGetError          gEglGetError = NULL;
@@ -404,6 +424,7 @@ static void a2_gl_bridge_teardown(void) {
     gEglGetDisplay = NULL; gEglInitialize = NULL; gEglBindAPI = NULL;
     gEglChooseConfig = NULL; gEglCreateContext = NULL; gEglCreateWindowSurface = NULL;
     gEglMakeCurrent = NULL; gEglSwapBuffers = NULL; gEglGetError = NULL;
+    gEglMakeCurrentBackend = NULL; gEglSwapBuffersBackend = NULL;   // ★[A2-SFPEW] 分发器状态随本轮清空
     gEglGetProcAddress = NULL; gEglDestroySurface = NULL; gEglDestroyContext = NULL;
     gEglTerminate = NULL; gEglQuerySurface = NULL;
     gEglGetConfigAttrib = NULL;
@@ -565,6 +586,62 @@ static const char *a2_gl_bridge_egl_entry_missing(void) {
 ///   直接拿宿主 ANGLE 的 `gl*` 会让「MC 的调用」与「MG 的状态」分离 —— 真机 SYMBOL THEFT
 ///   （`the application is calling someone else`）与随后 SIGBUS 就是这件事。
 /// ★不另写判定★：门面是谁完全由 `a2_gl_bridge_egl_entry_handle()` 决定，这里不判后端名。
+/// ★[A2-SFPEW] 全量 EGL 表：所有入口都从 SFPEW 的 `eglGetProcAddress` 解析★。
+///   老 Air `AMETHYST_SFPEW_EGL_ROUTE=1` 的模型：lifecycle（create/destroy/
+///   makeCurrent/swap）拿到的是 SFPEW 包装版；display/initialize/config/window
+///   surface 等 SFPEW 不导出的名字，由 SFPEW 的 lookup 转发给 SFPEW_EGL（MG）。
+///   这样 context 从创建到换页都在同一条 SFPEW→MG 链上，不会出现「infra 在 MG、
+///   lifecycle 在 SFPEW」的劈裂。
+static int a2_gl_bridge_apply_sfpew_egl_table(void) {
+    int missing = 0;
+    // hybrid 的 infra 入口仍从宿主 EGL 句柄解析（display/config/surface）。
+    void *eglEntryHandle = a2_gl_bridge_egl_entry_handle();
+#define A2_SFPEW_EGL_REQ(field, name)                                                  \
+    do {                                                                               \
+        void *p = a2_sfpew_host_getprocaddress(name);                                  \
+        field = (__typeof__(field))p;                                                   \
+        if (p == NULL) {                                                                \
+            missing++;                                                                  \
+            a2_log_criterion(@"[A2-SFPEW] 全量路由缺 egl 入口：%s", name);               \
+        }                                                                               \
+    } while (0)
+#define A2_SFPEW_EGL_OPT(field, name)                                                  \
+    do {                                                                               \
+        void *p = a2_sfpew_host_getprocaddress(name);                                  \
+        field = (__typeof__(field))p;                                                   \
+    } while (0)
+    // ★2026-12-12 lastlog-215★ SFPEW 的 eglGetDisplay 在 iOS+MG 上会返 NO_DISPLAY
+    //   （SFPEW_EGL=libmobileglues，MG 的 EGL 是透传门面，不能独立建 display）。
+    //   ⇒ 改成 hybrid：infra（display/initialize/config/window surface/query/error）
+    //     仍从宿主 EGL（ANGLE/MG 门面）解析；只有 lifecycle（create/destroy context、
+    //     makeCurrent、swap）从 SFPEW 取，保证它的 registry/pending batch 仍被驱动。
+    //   这样 display 不是 SFPEW 的职责，但 context 创建/换页仍经 SFPEW→SFPEW_EGL(MG)。
+    gEglGetDisplay          = (A2PFN_eglGetDisplay)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetDisplay", &missing);
+    gEglInitialize          = (A2PFN_eglInitialize)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglInitialize", &missing);
+    gEglChooseConfig        = (A2PFN_eglChooseConfig)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglChooseConfig", &missing);
+    gEglCreateWindowSurface = (A2PFN_eglCreateWindowSurface)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglCreateWindowSurface", &missing);
+    gEglGetError            = (A2PFN_eglGetError)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetError", &missing);
+    gEglGetConfigAttrib     = (A2PFN_eglGetConfigAttrib)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetConfigAttrib", NULL);
+    gEglBindAPI             = (A2PFN_eglBindAPI)dlsym(eglEntryHandle, "eglBindAPI");
+    gEglGetProcAddress      = (A2PFN_eglGetProcAddress)dlsym(eglEntryHandle, "eglGetProcAddress");
+    gEglDestroySurface      = (A2PFN_eglDestroySurface)dlsym(eglEntryHandle, "eglDestroySurface");
+    gEglTerminate           = (A2PFN_eglTerminate)dlsym(eglEntryHandle, "eglTerminate");
+    gEglQuerySurface        = (A2PFN_eglQuerySurface)dlsym(eglEntryHandle, "eglQuerySurface");
+    gEglSwapInterval        = (A2PFN_eglSwapInterval)dlsym(eglEntryHandle, "eglSwapInterval");
+    // ★2026-12-12 lastlog-217★ SFPEW 的 eglMakeCurrent 在 MG 后端上返回 false
+    //   （eglError=0x3000=EGL_SUCCESS，包装层自己放弃）。⇒ makeCurrent 也留给 MG 前端，
+    //   SFPEW 只接 swapBuffers：pending batch 在 present 前仍有机会 drain。
+    //   display/config/surface/context/makeCurrent 全部保持 MG/ANGLE 宿主的原生口径。
+    //   ★不要在这里覆盖 gEglCreateContext/gEglDestroyContext/gEglMakeCurrent★。
+    A2_SFPEW_EGL_REQ(gEglSwapBuffers,         "eglSwapBuffers");
+#undef A2_SFPEW_EGL_REQ
+#undef A2_SFPEW_EGL_OPT
+    if (gMgEglSwapBuffers == NULL && gRendererHandle != NULL) {
+        gMgEglSwapBuffers = (A2PFN_eglSwapBuffers)dlsym(gRendererHandle, "eglSwapBuffers");
+    }
+    return missing;
+}
+
 static void *a2_gl_bridge_gl_symbol(const char *name) {
     if (name == NULL) return NULL;
     // ★[A2-SFPEW] 契约③★：本档位下 GL 入口一律先问 SFPEW 的 `eglGetProcAddress`
@@ -1906,9 +1983,60 @@ static void a2_trace_glTexSubImage2D(unsigned target, int level, int xoffset, in
 static A2PFN_glViewport gRealGLViewport = NULL;
 static A2PFN_glScissor  gRealGLScissor  = NULL;
 static volatile int32_t gA2VPScaleLog = 0;
-static void a2_gl_vp_fix(int *x, int *y, int *w, int *h, const char *fn) {
+static volatile int32_t gA2VPStretchLog = 0;
+static volatile int32_t gA2VPScaleScissorLog = 0;
+static int gA2VPStretch = -1;
+static int gA2VPReqW = 0, gA2VPReqH = 0;
+static int a2_vp_stretch_enabled(void) {
+    if (gA2VPStretch < 0) {
+        const char *v = getenv("A2_GL_VP_STRETCH");
+        gA2VPStretch = (v != NULL && v[0] != '\0' && strcmp(v, "0") != 0) ? 1 : 0;
+    }
+    return gA2VPStretch;
+}
+static void a2_gl_vp_fix(int *x, int *y, int *w, int *h, const char *fn, int isScissor) {
     if (*w <= 0 || *h <= 0) return;
     if (gWidthPixels <= 0 || gHeightPixels <= 0 || gWidthPoints <= 0 || gHeightPoints <= 0) return;
+
+    // 记录游戏最后一次整屏 viewport 的坐标系（1.6.4 是 854x480）。
+    if (!isScissor && a2_vp_stretch_enabled()) {
+        gA2VPReqW = *w;
+        gA2VPReqH = *h;
+    }
+
+    // ★1.6.4★ 它按 DisplayMode(854x480) 设 viewport/scissor，而 drawable 是 2622x1206。
+    //   854/2622 与 480/1206 不是同一比例，原“整数倍”分支不会命中。
+    if (a2_vp_stretch_enabled() && *x == 0 && *y == 0 &&
+        *w <= gWidthPixels && *h <= gHeightPixels &&
+        (*w < gWidthPixels || *h < gHeightPixels)) {
+        if (!isScissor) {
+            int n = __sync_fetch_and_add(&gA2VPStretchLog, 1);
+            if (n < 8) {
+                a2_log_f(@"[A2-GL-VP] %s %d,%d %dx%d ⇒ 0,0 %dx%d（1.6.4 整屏拉伸）",
+                         fn, *x, *y, *w, *h, gWidthPixels, gHeightPixels);
+            }
+            *x = 0; *y = 0; *w = gWidthPixels; *h = gHeightPixels;
+            return;
+        }
+        // scissor：按最后一次 viewport 请求的比例缩放；只处理“旧坐标系内”的矩形，
+        // 已经是像素坐标的大矩形不碰。
+        if (gA2VPReqW > 0 && gA2VPReqH > 0 &&
+            *x <= gA2VPReqW && *y <= gA2VPReqH &&
+            *w <= gA2VPReqW && *h <= gA2VPReqH) {
+            double sx = (double) gWidthPixels / (double) gA2VPReqW;
+            double sy = (double) gHeightPixels / (double) gA2VPReqH;
+            int nx = (int) (*x * sx + 0.5), ny = (int) (*y * sy + 0.5);
+            int nw = (int) (*w * sx + 0.5), nh = (int) (*h * sy + 0.5);
+            int n = __sync_fetch_and_add(&gA2VPScaleScissorLog, 1);
+            if (n < 8) {
+                a2_log_f(@"[A2-GL-VP] %s %d,%d %dx%d ⇒ %d,%d %dx%d（scissor 随 viewport 缩放 %.2fx%.2f）",
+                         fn, *x, *y, *w, *h, nx, ny, nw, nh, sx, sy);
+            }
+            *x = nx; *y = ny; *w = nw; *h = nh;
+            return;
+        }
+    }
+
     if (*w != gWidthPoints || *h != gHeightPoints) return;
     const int sx = gWidthPixels / gWidthPoints;
     const int sy = gHeightPixels / gHeightPoints;
@@ -1922,11 +2050,23 @@ static void a2_gl_vp_fix(int *x, int *y, int *w, int *h, const char *fn) {
     *x = nx; *y = ny; *w = nw; *h = nh;
 }
 static void a2_trace_glViewport(int x, int y, int w, int h) {
-    a2_gl_vp_fix(&x, &y, &w, &h, "glViewport");
+    a2_gl_vp_fix(&x, &y, &w, &h, "glViewport", 0);
     if (gRealGLViewport != NULL) gRealGLViewport(x, y, w, h);
 }
 static void a2_trace_glScissor(int x, int y, int w, int h) {
-    a2_gl_vp_fix(&x, &y, &w, &h, "glScissor");
+    a2_gl_vp_fix(&x, &y, &w, &h, "glScissor", 1);
+    if (gRealGLScissor != NULL) gRealGLScissor(x, y, w, h);
+}
+
+// ★1.6.4 viewport-only（JNI 入口）★
+//   只被 a2_gl2_jni_bind.m 的 A2_GL_VP_BIND 调用；用桥已解析好的 gRealGL* 指针，
+//   避免首帧前重新解析到系统 GLES（无当前上下文）⇒ 全黑。
+void a2_gl_bridge_apply_viewport(int x, int y, int w, int h) {
+    a2_gl_vp_fix(&x, &y, &w, &h, "glViewport(JNI)", 0);
+    if (gRealGLViewport != NULL) gRealGLViewport(x, y, w, h);
+}
+void a2_gl_bridge_apply_scissor(int x, int y, int w, int h) {
+    a2_gl_vp_fix(&x, &y, &w, &h, "glScissor(JNI)", 1);
     if (gRealGLScissor != NULL) gRealGLScissor(x, y, w, h);
 }
 
@@ -2956,6 +3096,8 @@ static A2GlBridgeRect a2_gl_bridge_view_bounds(void *view) {
 static void a2_gl_bridge_raise_host_window(void *view) {
     if (view == NULL) return;
     // ★2026-12-06 lastlog-212★ UIKit 的 windowLevel 只能在主线程改。
+    //   真机 1.20.1：渲染线程 glfwMakeContextCurrent → 这里直接 setWindowLevel:
+    //   ⇒ FrontBoard/UIKit 抛异常 → _Unwind_Resume SIGSEGV。
     if (![NSThread isMainThread]) {
         void *keep = (void *)CFBridgingRetain((__bridge id)view);
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -3303,6 +3445,12 @@ int a2_gl_bridge_make_current(void) {
     a2_gl_bridge_ensure_game_view_surface();
     A2EGLBoolean ok = gEglMakeCurrent(gDpy, gSurf, gSurf, gCtx);
     a2_log_f(@"[A2-GLBRIDGE] makeCurrent -> %s", ok ? "OK" : "FAILED");
+    // ★2026-12-12 lastlog-218★ SFPEW 的 eglMakeCurrent 返回 false，但 MG 的 makeCurrent
+    //   成功后必须把同一个 context 登记给 SFPEW；否则它的 registry 恒空，
+    //   LWJGL 的 GL.createCapabilities 仍报 No context。
+    if (ok && gSfpewTier && !gSfpewStandalone) {
+        a2_sfpew_host_note_context((void *)gCtx);
+    }
     // ★2026-12-06 lastlog-166★ 老 Air 的 init 时点：最终游戏表面 makeCurrent 成功之后。
     //   这里才注册解析器并 initialize_gl4es；attach 阶段的临时表面不初始化。
     if (ok && a2_gl_bridge_is_gl4es_family()) {
@@ -4256,42 +4404,81 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     //   句柄只从 `a2_gl_bridge_egl_entry_handle()` 取一份，下面所有 `egl*` 都从它解析，不各写判断。
     void *eglEntryHandle = a2_gl_bridge_egl_entry_handle();
     int missing = 0;
-    gEglGetDisplay          = (A2PFN_eglGetDisplay)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetDisplay", &missing);
-    gEglInitialize          = (A2PFN_eglInitialize)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglInitialize", &missing);
-    gEglChooseConfig        = (A2PFN_eglChooseConfig)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglChooseConfig", &missing);
-    gEglCreateContext       = (A2PFN_eglCreateContext)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglCreateContext", &missing);
-    gEglCreateWindowSurface = (A2PFN_eglCreateWindowSurface)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglCreateWindowSurface", &missing);
-    gEglMakeCurrent         = (A2PFN_eglMakeCurrent)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglMakeCurrent", &missing);
-    gEglGetError            = (A2PFN_eglGetError)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetError", &missing);
-    // ★eglSwapBuffers 也进必需集★：它就是「上屏/换页」本身，缺了这份表就不完整
-    //   （`a2_gl_bridge_egl_entry_missing()` 的判据集与这里必须逐字一致）。
-    gEglSwapBuffers         = (A2PFN_eglSwapBuffers)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglSwapBuffers", &missing);
-    // ★MG 自己的 eglSwapBuffers★：翻译层的命令队列在这里出队；没有就保持 NULL。
-    if (gMgEglSwapBuffers == NULL && gRendererHandle != NULL) {
-        gMgEglSwapBuffers = (A2PFN_eglSwapBuffers)dlsym(gRendererHandle, "eglSwapBuffers");
+    BOOL sfpewEglRoute = NO;
+
+    // ★[A2-SFPEW] 老 Air `AMETHYST_SFPEW_EGL_ROUTE=1` 模型（默认）：全量 EGL 经 SFPEW。
+    //   attach 阶段先加载 SFPEW（SFPEW_EGL 已在 load 时指向 MG/ANGLE），再用它的
+    //   `eglGetProcAddress` 解析整张 EGL 表；这样 context/surface/swap 不分叉。
+    // ★顺序修正（lastlog-200）★：SFPEW 的 `eglGetProcAddress` 会向 MG 查
+    //   `eglGetCurrentContext`/`eglGetDisplay`；MG 2.0.16 在前端 EGL 未 bootstrap
+    //   （mg_init_gles 未跑）时这些入口不可用，真机会卡在 attach。老 Air 的 MG
+    //   没有这个时序依赖，但本版有 ⇒ 必须先完成 MG bootstrap，再走 SFPEW 全量路由。
+    // ★2026-12-12 老 Air Task179 默认模型（full EGL route）★
+    //   (b) split（EGL 全从真后端 dlsym）：SFPEW 的 lifecycle 一次都不被调用，
+    //       sfpewRegisterContextDispatch / NoteDispatchCurrentContext 从不登记 ⇒
+    //       registry 恒空 ⇒ "No context is current"（lastlog-214 实锤）。
+    //   (c) full route：EGL 全部从 SFPEW 的 eglGetProcAddress 解析，lifecycle 经
+    //       SFPEW → SFPEW_EGL（MG）转发；这是 Android/FCL 实测模型，老 Air 默认 YES。
+    //   本包另把 SFPEW 兼容层的上下文改成 ES3（它的 shader 是 #version 300 es）。
+    //   opt-out：A2_SFPEW_EGL_ROUTE=0 回到 split（只用于 A/B 对照）。
+    const char *sfpewRouteEnv = getenv("A2_SFPEW_EGL_ROUTE");
+    BOOL sfpewEglRouteWanted = YES;
+    if (sfpewRouteEnv != NULL && sfpewRouteEnv[0] == '0') sfpewEglRouteWanted = NO;
+    if (sfpewEglRouteWanted && gSfpewTier && a2_gl_bridge_is_mobileglues()) {
+        a2_log_criterion(@"[A2-SFPEW] EGL 全量路由 A/B 开启：先完成 MG bootstrap（mg_init_gles）");
+        a2_gl_bridge_mg_egl_bootstrap();
     }
-    a2_log_criterion(@"[A2-GLBRIDGE] swap 符号：MG=%p ANGLE=%p",
-                     (void *)gMgEglSwapBuffers, (void *)gEglSwapBuffers);
+    if (sfpewEglRouteWanted && gSfpewTier) {
+        int sfpewRC = a2_sfpew_host_load_for_egl();
+        if (sfpewRC == 0) {
+            missing = a2_gl_bridge_apply_sfpew_egl_table();
+            if (missing == 0) {
+                sfpewEglRoute = YES;
+                a2_log_criterion(@"[A2-SFPEW] EGL 全量路由生效（A/B）：display/config/context/surface/"
+                                 @"makeCurrent/swap 全部经 SFPEW（后端=%s）",
+                                 gSfpewStandalone ? "包内 ANGLE" : "libmobileglues.dylib");
+            } else {
+                a2_log_criterion(@"[A2-SFPEW] EGL 全量路由缺入口=%d ⇒ 回退原 EGL 表（不阻断）", missing);
+            }
+        } else {
+            a2_log_criterion(@"[A2-SFPEW] EGL 全量路由前置加载失败 rc=%d ⇒ 回退原 EGL 表", sfpewRC);
+        }
+    }
+
+    if (!sfpewEglRoute) {
+        // ★2026-12-12★ SFPEW 全量表缺入口只代表“回退到原 EGL 表”，不能把 missing
+        //   带进原表判定：原表全齐时末尾 `if (missing)` 仍会把这次 attach 误判成 -4
+        //   （真机现象：直接提示“没建出上下文”）。回退前必须清零。
+        missing = 0;
+        gEglGetDisplay          = (A2PFN_eglGetDisplay)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetDisplay", &missing);
+        gEglInitialize          = (A2PFN_eglInitialize)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglInitialize", &missing);
+        gEglChooseConfig        = (A2PFN_eglChooseConfig)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglChooseConfig", &missing);
+        gEglCreateContext       = (A2PFN_eglCreateContext)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglCreateContext", &missing);
+        gEglCreateWindowSurface = (A2PFN_eglCreateWindowSurface)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglCreateWindowSurface", &missing);
+        gEglMakeCurrent         = (A2PFN_eglMakeCurrent)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglMakeCurrent", &missing);
+        gEglGetError            = (A2PFN_eglGetError)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetError", &missing);
+        gEglSwapBuffers         = (A2PFN_eglSwapBuffers)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglSwapBuffers", &missing);
+        // ★MG 自己的 eglSwapBuffers★：翻译层的命令队列在这里出队；没有就保持 NULL。
+        if (gMgEglSwapBuffers == NULL && gRendererHandle != NULL) {
+            gMgEglSwapBuffers = (A2PFN_eglSwapBuffers)dlsym(gRendererHandle, "eglSwapBuffers");
+        }
+        gEglGetConfigAttrib   = (A2PFN_eglGetConfigAttrib)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetConfigAttrib", NULL);
+        gEglBindAPI           = (A2PFN_eglBindAPI)dlsym(eglEntryHandle, "eglBindAPI");
+        gEglGetProcAddress    = (A2PFN_eglGetProcAddress)dlsym(eglEntryHandle, "eglGetProcAddress");
+        gEglDestroySurface    = (A2PFN_eglDestroySurface)dlsym(eglEntryHandle, "eglDestroySurface");
+        gEglDestroyContext    = (A2PFN_eglDestroyContext)dlsym(eglEntryHandle, "eglDestroyContext");
+        gEglTerminate         = (A2PFN_eglTerminate)dlsym(eglEntryHandle, "eglTerminate");
+        gEglQuerySurface      = (A2PFN_eglQuerySurface)dlsym(eglEntryHandle, "eglQuerySurface");
+    }
+    a2_log_criterion(@"[A2-GLBRIDGE] swap 符号：MG=%p EGL=%p（sfpewRoute=%d）",
+                     (void *)gMgEglSwapBuffers, (void *)gEglSwapBuffers, sfpewEglRoute ? 1 : 0);
     if (missing) {
-        // ★attach 中止（保命）★：必需入口缺一 ⇒ 不打空指针、不再往下建面。
-        //   点名用 `a2_gl_bridge_egl_entry_missing()`（唯一判据），与上面逐符号的阻断行互补：
-        //   逐符号那行说「缺谁」，这行说「因此中止」，便于真机 grep 一条即定位。
         const char *lostEntry = a2_gl_bridge_egl_entry_missing();
         a2_log_f(@"[A2-GLBRIDGE] ★attach 中止★ 缺 egl 入口：%s（函数指针表不全 ⇒ 不继续解引用）",
                  (lostEntry != NULL) ? lostEntry : "未知");
         a2_gl_bridge_teardown();
         return A2GlBridgeErrLoadFailed;
     }
-    // 可选符号（缺了只影响能力，不影响建面主路径）：各自失败即静默留空，不打"阻断"。
-    // `eglGetConfigAttrib` 只用来把「选定配置的位深」打进判据行（⑥ 之后），缺了不影响建面 ⇒ 同样宽容。
-    gEglGetConfigAttrib   = (A2PFN_eglGetConfigAttrib)a2_gl_bridge_egl_symbol(eglEntryHandle, "eglGetConfigAttrib", NULL);
-    gEglBindAPI           = (A2PFN_eglBindAPI)dlsym(eglEntryHandle, "eglBindAPI");
-    // ★eglSwapBuffers 不在这里★：它已进必需集（见上），重复解析只会把同一份结论写第二遍。
-    gEglGetProcAddress    = (A2PFN_eglGetProcAddress)dlsym(eglEntryHandle, "eglGetProcAddress");
-    gEglDestroySurface    = (A2PFN_eglDestroySurface)dlsym(eglEntryHandle, "eglDestroySurface");
-    gEglDestroyContext    = (A2PFN_eglDestroyContext)dlsym(eglEntryHandle, "eglDestroyContext");
-    gEglTerminate         = (A2PFN_eglTerminate)dlsym(eglEntryHandle, "eglTerminate");
-    gEglQuerySurface      = (A2PFN_eglQuerySurface)dlsym(eglEntryHandle, "eglQuerySurface");
 
     // ---- ⑤b ★[A2-SFPEW] 契约④：makeCurrent / swapBuffers 交给 SFPEW★ ----
     //   为什么在建面表取完之后换：display/config/context/surface 仍由**宿主 / 已选后端**用自己的 EGL 建
@@ -4306,10 +4493,15 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     //   因此：**只有独立档位**（整条链都由 SFPEW 当 EGL 提供者）才换这两个入口；
     //   兼容层只接管 GL 符号解析（⑦），EGL 生命周期仍归宿主，行为与未开兼容层时逐位一致。
     if (gSfpewStandalone) {
-        gEglMakeCurrent = (A2PFN_eglMakeCurrent)a2_sfpew_host_egl_make_current;
-        gEglSwapBuffers = (A2PFN_eglSwapBuffers)a2_sfpew_host_egl_swap_buffers;
-        a2_log_criterion(@"[A2-SFPEW] 契约④：eglMakeCurrent/eglSwapBuffers 已交给 SFPEW"
-                         @"（display/config/context/surface 仍由原后端建；档位=%d 兼容层=%d）",
+        // ★延迟加载配套★：SFPEW 在 attach 时还只是「已登记待载」，handle=NULL；
+        //   先把原后端入口存起来，装一个分发器。预览帧走原后端；建 VM 后
+        //   `a2_sfpew_host_arm_load` 真正 dlopen，handle 出现，后续 makeCurrent/swap 自动走 SFPEW。
+        gEglMakeCurrentBackend = gEglMakeCurrent;
+        gEglSwapBuffersBackend = gEglSwapBuffers;
+        gEglMakeCurrent = a2_gl_bridge_sfpew_make_current_dispatch;
+        gEglSwapBuffers = a2_gl_bridge_sfpew_swap_buffers_dispatch;
+        a2_log_criterion(@"[A2-SFPEW] 契约④：eglMakeCurrent/eglSwapBuffers 已装分发器"
+                         @"（SFPEW 延迟到建 VM 后加载；handle 未出现前回退原后端；档位=%d 兼容层=%d）",
                          gSfpewStandalone, (gSfpewTier && !gSfpewStandalone) ? 1 : 0);
     }
 
@@ -4320,6 +4512,32 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
     //   命中面只有 MG：非 MG 后端在第一行就返回，函数指针与调用顺序一个字节不动。
     //   失败 ⇔ 保持原来源（本单之前的行为），不做任何降级以外的动作。
     a2_gl_bridge_mg_egl_bootstrap();
+
+    // ★[A2-SFPEW] bootstrap 只负责 mg_init_gles；它末尾会把 gEgl* 切到 MG 前端。
+    //   全量路由模式下必须把整张 EGL 表重新盖回 SFPEW，否则又变成「infra MG、
+    //   lifecycle MG、SFPEW 被摘出 EGL 链」的模型 (b)。
+    if (sfpewEglRoute) {
+        int remissing = a2_gl_bridge_apply_sfpew_egl_table();
+        a2_log_criterion(@"[A2-SFPEW] MG bootstrap 后恢复全量 EGL 路由：缺入口=%d"
+                         @"（context/surface/makeCurrent/swap 仍经 SFPEW→MG）", remissing);
+    }
+
+    // ---- ⑤d ★[A2-SFPEW] 兼容层：EGL 生命周期保持 MG，SFPEW 只做 GL 转发★ ----
+    //   ★对齐老 Air 的 [fix/sfpew-split-egl] 模型★：
+    //     · SFPEW 叠加在 MobileGlues 上时，CreateContext/DestroyContext/MakeCurrent/
+    //       SwapBuffers 全部留在 MG 前端；SFPEW 的 EGL 导出一次都不调用；
+    //     · Java 侧 LWJGL 仍加载 SFPEW（GL 前端），SFPEW 内部通过 SFPEW_EGL 把 GL
+    //       转发给 MG；MG 的 per-context 状态由 MG 自己的 EGL 生命周期建立。
+    //   ★为什么不能把 makeCurrent/swap 包给 SFPEW★：那会把 EGL 劈成两半（infra 来自
+    //   MG、lifecycle 先进 SFPEW 再转发 MG），老 Air 实测这正是 SFPEW+MG 在
+    //   1.7.10/1.12.2 崩溃的成因；本机 lastlog-198 的 updateClientAttribs 崩溃也吻合。
+    //   独立 SFPEW 档位（gSfpewStandalone）仍按 ⑤b 让 SFPEW 接 EGL —— 那一档后端就是
+    //   ANGLE，SFPEW 是唯一的 EGL 提供者，不存在拆分。
+    if (gSfpewTier && !gSfpewStandalone) {
+        a2_log_criterion(@"[A2-SFPEW] 兼容层 EGL 路由=%s（老 Air full-egl 默认；MG 前端=%d）",
+                         sfpewEglRoute ? "全量经 SFPEW→MG" : "split（A2_SFPEW_EGL_ROUTE=0）",
+                         gMgLifecycleActive ? 1 : 0);
+    }
 
     // ---- ⑥ 建 EGL display / config / context / surface ----
     gDpy = gEglGetDisplay(A2_EGL_DEFAULT_DISPLAY);
@@ -4505,7 +4723,7 @@ int a2_gl_bridge_attach(const A2GlHostSurface *host, NSString *frameworksPath) {
         // ★宿主 EGL 后端只认 ES3★：假 EGL 的 `eglCreateContext` 明确拒绝 version≠3
         //   （不做 ES2 降级，见 a2_eagl_egl.m）；它的 EAGLContext 也只按 ES3 建。
         const A2EGLint wantVersion = isKrypton ? (kwMode == 1 ? 1 : (kwMode == 2 ? 2 : 3))
-                                               : (hostEglBackend ? 3 : (gSfpewStandalone ? 3 : 2));
+                                               : (hostEglBackend ? 3 : ((gSfpewStandalone || gSfpewTier) ? 3 : 2));
         A2EGLint gotVersion = wantVersion;   // ★实际拿到的版本★（回退时为 fbVersion，日志按它记，不假装）
         A2EGLint gotMinor = 0;               // ★ES3.1 的 minor★：KW/gl4es 的 program resource / memoryBarrierBuffer 需要
         A2EGLint gotClientArrays = 0;        // 1 = 本次成功建上下文时带了客户端数组属性

@@ -84,6 +84,10 @@ static const NSTimeInterval kToastVisibleDuration = 1.4;
     }];
     [enterAnimator startAnimation];
 
+    // ★无障碍★ Toast 是 1.4s 后就消失的瞬时提示，VoiceOver 用户根本来不及划到它。
+    // 按 iOS 惯例用 announcement 播报一次。
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
+
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kToastVisibleDuration * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         UIViewPropertyAnimator *exitAnimator = A2SpringAnimator(A2AnimDurationFast);

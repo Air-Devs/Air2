@@ -40,12 +40,23 @@ NS_ASSUME_NONNULL_BEGIN
 /// 与 A2Settings 传递「平台 / 隔离档位」的做法一致：枚举以 NSInteger 过界，调用方转换。
 extern const NSInteger A2DownloadResourceClassUnknown;
 
+/// 任务类型：普通资源下载 / 版本安装（游戏、整合包）。
+/// 安装任务复用同一套任务中心/任务页/悬浮抽屉，只是进度来源与可暂停性不同。
+typedef NS_ENUM(NSInteger, A2DownloadTaskKind) {
+    A2DownloadTaskKindDownload = 0,
+    A2DownloadTaskKindInstall,
+};
+
 @interface A2DownloadTask : NSObject
 
 @property (nonatomic, copy, readonly) NSString *taskID;
 @property (nonatomic, copy, readonly) NSString *title;
 @property (nonatomic, copy, readonly, nullable) NSString *subtitle;
 @property (nonatomic, assign, readonly) A2DownloadState state;
+/// 任务类型（默认下载）。
+@property (nonatomic, assign, readonly) A2DownloadTaskKind kind;
+/// 安装任务的阶段说明（如「下载依赖库 45%」）；普通下载为 nil。
+@property (nonatomic, copy, readonly, nullable) NSString *detailText;
 
 /// 资源图标 URL（搜索页/详情页同一张图）；无图时为 nil，任务行显示首字母占位。
 @property (nonatomic, copy, readonly, nullable) NSString *iconURL;
@@ -86,6 +97,9 @@ extern const NSInteger A2DownloadResourceClassUnknown;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy, nullable) NSString *subtitle;
 @property (nonatomic, assign) A2DownloadState state;
+@property (nonatomic, assign) A2DownloadTaskKind kind;
+@property (nonatomic, assign) double installProgress;
+@property (nonatomic, copy, nullable) NSString *detailText;
 @property (nonatomic, copy, nullable) NSString *iconURL;
 @property (nonatomic, assign) NSInteger resourceClass;
 @property (nonatomic, copy, nullable) NSString *resourceVersion;
@@ -118,6 +132,9 @@ extern const NSInteger A2DownloadResourceClassUnknown;
 
 /// 累加进度增量（引擎上报的负 delta 直接累加即回退），并更新总大小。
 - (void)applyProgressDelta:(int64_t)deltaBytes totalBytes:(int64_t)totalBytes;
+
+/// 安装任务推进总进度（0~1）与阶段说明。
+- (void)applyInstallProgress:(double)progress message:(nullable NSString *)message;
 
 @end
 

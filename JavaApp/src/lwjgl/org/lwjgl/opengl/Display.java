@@ -45,6 +45,10 @@ public class Display {
     private static int displayY = -1;
 
     private static boolean displayResized = false;
+    // 2026-12-12 1.6.4: createWindow ???? wasResized() ???? true?
+    // ????? processMessages?1.6.4 ??????????????
+    // ?? Minecraft ? d/e ???? 854x480?viewport ???? 1/3?
+    private static boolean a2ForcedResize = false;
     private static int displayWidth = 0;
     private static int displayHeight = 0;
     private static int displayFramebufferWidth = 0;
@@ -181,6 +185,16 @@ public class Display {
 
         displayWidth = mode.getWidth();
         displayHeight = mode.getHeight();
+        a2ForcedResize = true;
+
+        // ?2026-12-12 1.6.4? ??????? 2622x1206 ???? Minecraft ?
+        //   d/e ???? 854x480???????? ? wasResized() ?? false?
+        //   atv ??? d/e ??? Display.getWidth()?viewport ?? 854x480?
+        //   ???????? resize ?????? processMessages ??
+        //   displayResized=true?atv ??? 2622x1206 ?? GUI/viewport?
+        latestResized = true;
+        latestWidth = displayWidth;
+        latestHeight = displayHeight;
 
         // setTitle(title);
         initControls();
@@ -906,6 +920,11 @@ public class Display {
     }
 
     public static boolean wasResized() {
+        if (a2ForcedResize) {
+            a2ForcedResize = false;
+            displayResized = true;
+            return true;
+        }
         return displayResized;
     }
 

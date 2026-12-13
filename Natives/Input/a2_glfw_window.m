@@ -692,9 +692,31 @@ int a2_glfw_window_create(long window, int width, int height, const char *title)
         gameVC.modalPresentationStyle = UIModalPresentationFullScreen;
         UIViewController *presenter = rootVC;
         while (presenter.presentedViewController) presenter = presenter.presentedViewController;
-        [presenter presentViewController:gameVC animated:NO completion:nil];
+        // ★2026-12-06★ 不能把 view 直接挂 keyWindow：present 完成后系统会把
+        //   UITransitionView 插到 keyWindow 顶层，A2GameHostView 会被整块盖住
+        //   （lastlog-197：UITransitionView/UIView 在 A2GameHostView 之上 ⇒ 无画面、控件也看不到）。
+        //   正确做法：始终让 view 留在 gameVC.view(gameRoot) 内，present 完成后再置顶。
+        [presenter presentViewController:gameVC animated:NO completion:^{
+            if (view.superview != gameRoot) {
+                [gameRoot addSubview:view];
+            }
+            view.frame = gameRoot.bounds;
+            [gameRoot bringSubviewToFront:view];
+            for (UIView *v in view.subviews) {
+                if ([NSStringFromClass(v.class) isEqualToString:@"A2GameControlsView"]) {
+                    [view bringSubviewToFront:v];
+                    break;
+                }
+            }
+            a2_log_criterion(@"[A2-GLFW] present 完成 ⇒ 游戏视图归位 gameRoot 并置顶（控件随宿主）");
+            // 转场视图可能在本回调之后才完成插入；再补一次置顶。
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [gameRoot bringSubviewToFront:view];
+                a2_log_criterion(@"[A2-GLFW] 0.25s 复查 ⇒ gameRoot 游戏视图再次置顶");
+            });
+        }];
         a2_log_criterion(@"[A2-GLFW] 建窗 4c/6 游戏页已整屏呈现 gameVC=%p", gameVC);
-        [container bringSubviewToFront:view];
         [view becomeFirstResponder];
         a2_log_criterion(@"[A2-GLFW] 建窗 5/6 becomeFirstResponder 完成");
 

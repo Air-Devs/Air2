@@ -26,6 +26,15 @@
 #import "A2SkinHeadView.h"
 #import "A2ThemeManager.h"
 
+/// 取「首字符」——按组合字符序列取，不会把 emoji / 代理对劈成半个。
+/// substringToIndex:1 是按 UTF-16 码元切的，标题以 emoji 开头时会切出孤立代理项。
+static NSString *A2FirstComposedCharacter(NSString *text) {
+    if (text.length == 0) return nil;
+    NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    if (r.location == NSNotFound || r.length == 0) return nil;
+    return [text substringWithRange:r];
+}
+
 // 皮肤材质里「头」的坐标，以 64x64 为基准（实际按材质宽度等比缩放）：
 //   正面 (8,8,8,8)，第二层（帽子/头发）(40,8,8,8)，后者叠在脸之上。
 static const CGFloat kSkinBaseWidth = 64.0;
@@ -117,9 +126,11 @@ static const CGFloat kFallbackFontRatio = 0.41;
     _headView.image = head;
     _headView.hidden = (head == nil);
     _fallbackLabel.hidden = (head != nil);
-    _fallbackLabel.text = head ? nil
-        : (_fallbackText.length
-           ? [[_fallbackText substringToIndex:1] uppercaseString] : @"?");
+    NSString *initial = nil;
+    if (!head && _fallbackText.length > 0) {
+        initial = A2FirstComposedCharacter(_fallbackText).uppercaseString;
+    }
+    _fallbackLabel.text = head ? nil : (initial.length > 0 ? initial : @"?");
 
     [self applyTheme];
 }

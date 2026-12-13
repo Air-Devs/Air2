@@ -39,7 +39,7 @@ static CGFloat const A2HomeCardIconBoxSize = 28.0;    // M3 图标容器（圆�
 static CGFloat const A2HomeStateLayerPressed = 0.12;
 static CGFloat const A2HomeStateLayerDragged = 0.16;
 
-@interface A2HomeCardView ()
+@interface A2HomeCardView () <UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong, readwrite) A2HomeCard *card;
 @property (nonatomic, strong) A2GlassCard *background;
@@ -170,6 +170,11 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
     [self addSubview:_contentContainer];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)];
+    // ★手势冲突★ 卡片里装着版本行（UIControl + UIControlEventTouchUpInside）。
+    //   不加 delegate 的话，点版本行会同时触发「行的 action」和「卡片 tap」两件事：
+    //   行走 didActivateVersion:（启动那个版本），卡片 tap 走 didActivate → 再解析一次
+    //   引用、要么重复启动、要么直接跳去版本列表。子控件自己处理触摸时不把触摸交给卡片。
+    tap.delegate = self;
     [self addGestureRecognizer:tap];
 
     [self rebuildContent];
@@ -730,6 +735,20 @@ static CGFloat const A2HomeStateLayerDragged = 0.16;
 }
 
 #pragma mark - 交互
+
+#pragma mark UIGestureRecognizerDelegate
+
+/// 触摸落在卡片内的控件（版本行 / ⋯ 菜单按钮 / resize 手柄）上时不接管 ——
+/// 让控件自己处理，否则一次点击会同时走「控件 action」与「卡片 tap」两条路。
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    UIView *hit = touch.view;
+    while (hit != nil && hit != self) {
+        if ([hit isKindOfClass:UIControl.class]) return NO;
+        hit = hit.superview;
+    }
+    return YES;
+}
 
 - (void)handleTap:(UITapGestureRecognizer *)recognizer {
     if (self.editing || recognizer.state != UIGestureRecognizerStateEnded) return;

@@ -168,6 +168,10 @@ extern NSString *const A2RendererSFPEWDylibName;
 /// 把全部候选登记进既有注册表（幂等：已登记的返回 NO 不影响结果）。
 + (void)registerAllCandidatesIntoRegistry:(A2Renderers *)registry;
 
+/// 按 MC 版本自动选择渲染器（≤1.12 KW；1.13–26.1 MG；26.2+ metallum）。
++ (NSString *)defaultIdentifierForMajor:(NSInteger)major minor:(NSInteger)minor;
++ (NSArray<A2Renderer *> *)candidatesForMajor:(NSInteger)major minor:(NSInteger)minor;
+
 @end
 
 NS_ASSUME_NONNULL_END

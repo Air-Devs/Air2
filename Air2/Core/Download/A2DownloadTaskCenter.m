@@ -30,12 +30,50 @@
 
 #import "A2DownloadTaskCenter.h"
 #import "A2DownloadManifest.h"
+#import "A2ModPackInstaller.h"
+#import "A2VersionManager.h"
 #import "A2Log.h"
 
 NSNotificationName const A2DownloadTasksDidChangeNotification = @"A2DownloadTasksDidChangeNotification";
+NSNotificationName const A2DownloadTaskDidFinishNotification = @"A2DownloadTaskDidFinishNotification";
+NSString *const A2DownloadTaskDidFinishTaskKey = @"task";
 
 /// 进度/速度通知节流间隔：引擎进度回调很密，逐包广播会拖垮 UI。
 static const NSTimeInterval kTaskNotifyThrottle = 0.1;
+
+/// 安装任务种类。
+typedef NS_ENUM(NSInteger, A2InstallSpecKind) {
+    A2InstallSpecKindGame = 0,
+    A2InstallSpecKindModPack,
+};
+
+/// 安装任务的原始参数：重试时据此重新创建安装器。
+@interface A2InstallSpec : NSObject
+@property (nonatomic, assign) A2InstallSpecKind kind;
+@property (nonatomic, strong, nullable) A2InstallRequest *request;
+@property (nonatomic, copy, nullable) NSString *gameHome;
+@property (nonatomic, copy, nullable) NSString *zipPath;
+@property (nonatomic, copy, nullable) NSString *versionName;
+@property (nonatomic, copy, nullable) void (^gameProgress)(A2InstallStage, double, NSString *);
+@property (nonatomic, copy, nullable) void (^packProgress)(double, NSString *);
+@property (nonatomic, copy, nullable) void (^completion)(BOOL, NSError *);
+@end
+
+@implementation A2InstallSpec
+@end
+
+static NSString *A2InstallStageName(A2InstallStage stage) {
+    switch (stage) {
+        case A2InstallStageFetchManifest:     return @"获取版本清单";
+        case A2InstallStageDownloadJSON:      return @"下载版本信息";
+        case A2InstallStageDownloadJar:       return @"下载客户端";
+        case A2InstallStageDownloadLibraries: return @"下载依赖库";
+        case A2InstallStageDownloadAssets:    return @"下载资源文件";
+        case A2InstallStageInstallLoader:     return @"安装模组加载器";
+        case A2InstallStageFinalize:          return @"完成安装";
+        default:                              return @"安装";
+    }
+}
 
 @interface A2DownloadTaskCenter ()
 
@@ -45,6 +83,10 @@ static const NSTimeInterval kTaskNotifyThrottle = 0.1;
 @property (nonatomic, assign) NSUInteger sequence;
 /// 上次广播时间，仅在 queue 上读写
 @property (nonatomic, assign) NSTimeInterval lastNotifyTime;
+/// taskID → 当前安装器（A2GameInstaller / A2ModPackInstaller），仅在 queue 上读写。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *installers;
+/// taskID → 安装参数，重试时复用；仅在 queue 上读写。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, A2InstallSpec *> *installSpecs;
 
 @end
 
@@ -65,6 +107,8 @@ static const NSTimeInterval kTaskNotifyThrottle = 0.1;
     self = [super init];
     if (!self) return nil;
     _tasks = [NSMutableArray array];
+    _installers = [NSMutableDictionary dictionary];
+    _installSpecs = [NSMutableDictionary dictionary];
     _queue = dispatch_queue_create("dev.airdevs.air2.download-task-center", DISPATCH_QUEUE_SERIAL);
     return self;
 }
@@ -213,6 +257,9 @@ static const NSTimeInterval kTaskNotifyThrottle = 0.1;
         dispatch_async(dispatch_get_main_queue(), ^{
             [NSNotificationCenter.defaultCenter postNotificationName:A2DownloadTasksDidChangeNotification
                                                               object:self];
+            [NSNotificationCenter.defaultCenter postNotificationName:A2DownloadTaskDidFinishNotification
+                                                              object:self
+                                                            userInfo:@{ A2DownloadTaskDidFinishTaskKey: task }];
             if (done) done(success, finalError);
         });
     });
@@ -229,13 +276,196 @@ static const NSTimeInterval kTaskNotifyThrottle = 0.1;
                                                      subdir:task.subdir];
 }
 
+#pragma mark - 安装任务
+
+- (NSString *)enqueueGameInstallWithTitle:(NSString *)title
+                                 subtitle:(NSString *)subtitle
+                                  request:(A2InstallRequest *)request
+                          resourceVersion:(NSString *)resourceVersion
+                                 progress:(void (^)(A2InstallStage, double, NSString *))progress
+                               completion:(void (^)(BOOL, NSError *))completion {
+    A2InstallSpec *spec = [[A2InstallSpec alloc] init];
+    spec.kind = A2InstallSpecKindGame;
+    spec.request = request;
+    spec.gameHome = request.gameHome;
+    spec.gameProgress = progress;
+    spec.completion = completion;
+    return [self enqueueInstallTaskWithTitle:title
+                                    subtitle:subtitle
+                             resourceVersion:resourceVersion
+                                        spec:spec];
+}
+
+- (NSString *)enqueueModPackInstallWithTitle:(NSString *)title
+                                    subtitle:(NSString *)subtitle
+                                     zipPath:(NSString *)zipPath
+                                 versionName:(NSString *)versionName
+                             resourceVersion:(NSString *)resourceVersion
+                                    progress:(void (^)(double, NSString *))progress
+                                  completion:(void (^)(BOOL, NSError *))completion {
+    A2InstallSpec *spec = [[A2InstallSpec alloc] init];
+    spec.kind = A2InstallSpecKindModPack;
+    spec.zipPath = zipPath;
+    spec.versionName = versionName;
+    spec.gameHome = A2VersionManager.shared.gameHome;
+    spec.packProgress = progress;
+    spec.completion = completion;
+    return [self enqueueInstallTaskWithTitle:title
+                                    subtitle:subtitle
+                             resourceVersion:resourceVersion
+                                        spec:spec];
+}
+
+- (NSString *)enqueueInstallTaskWithTitle:(NSString *)title
+                                 subtitle:(NSString *)subtitle
+                          resourceVersion:(NSString *)resourceVersion
+                                     spec:(A2InstallSpec *)spec {
+    A2DownloadTask *task = [A2DownloadTask taskWithTitle:title subtitle:subtitle createdAt:[NSDate date]];
+    task.kind = A2DownloadTaskKindInstall;
+    task.state = A2DownloadStateRunning;
+    [task applyResourceMetadataIconURL:nil
+                         resourceClass:A2DownloadResourceClassUnknown
+                       resourceVersion:resourceVersion];
+
+    dispatch_sync(self.queue, ^{
+        self.sequence += 1;
+        task.taskID = [NSString stringWithFormat:@"%.0f-%lu",
+                       [NSDate date].timeIntervalSince1970 * 1000, (unsigned long)self.sequence];
+        [self.tasks addObject:task];
+        self.installSpecs[task.taskID] = spec;
+    });
+
+    NSString *taskID = task.taskID;
+    [A2Log log:@"download-task: 安装入队 %@ \"%@\"", taskID, title];
+    [self startInstallTaskWithID:taskID];
+    [self notifyChange];
+    return taskID;
+}
+
+/// 创建安装器并启动；重试也走这里（会重新建一个安装器）。
+- (void)startInstallTaskWithID:(NSString *)taskID {
+    dispatch_async(self.queue, ^{
+        A2DownloadTask *task = [self taskForID:taskID];
+        A2InstallSpec *spec = self.installSpecs[taskID];
+        if (!task || !spec || task.state != A2DownloadStateRunning) return;
+
+        __weak typeof(self) weakSelf = self;
+        if (spec.kind == A2InstallSpecKindGame) {
+            A2GameInstaller *installer = [[A2GameInstaller alloc] init];
+            self.installers[taskID] = installer;
+            // 安装页可能还开着：把同一份进度也转给它（页面已销毁时 block 内部 weakSelf 自然为空）。
+            void (^pageProgress)(A2InstallStage, double, NSString *) = spec.gameProgress;
+            [installer install:spec.request
+                      progress:^(A2InstallStage stage, double progress, NSString *message) {
+                if (pageProgress) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        pageProgress(stage, progress, message);
+                    });
+                }
+                [weakSelf handleGameInstallProgressWithTaskID:taskID
+                                                        stage:stage
+                                                     progress:progress
+                                                      message:message];
+            } completion:^(BOOL success, NSError *error) {
+                [weakSelf handleInstallCompletionWithTaskID:taskID success:success error:error];
+            }];
+        } else {
+            A2ModPackInstaller *installer = [[A2ModPackInstaller alloc] init];
+            self.installers[taskID] = installer;
+            void (^pageProgress)(double, NSString *) = spec.packProgress;
+            [installer installPackAtPath:spec.zipPath
+                             versionName:spec.versionName
+                                gameHome:spec.gameHome ?: @""
+                                progress:^(double progress, NSString *message) {
+                if (pageProgress) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        pageProgress(progress, message);
+                    });
+                }
+                [weakSelf handlePackInstallProgressWithTaskID:taskID
+                                                     progress:progress
+                                                      message:message];
+            } completion:^(BOOL success, NSError *error) {
+                [weakSelf handleInstallCompletionWithTaskID:taskID success:success error:error];
+            }];
+        }
+    });
+}
+
+- (void)handleGameInstallProgressWithTaskID:(NSString *)taskID
+                                      stage:(A2InstallStage)stage
+                                   progress:(double)progress
+                                    message:(NSString *)message {
+    double stageProgress = MAX(0.0, MIN(1.0, progress));
+    double overall = ((double)stage + stageProgress) / (double)A2InstallStageCount;
+    NSString *detail = message.length
+        ? message
+        : [NSString stringWithFormat:@"%@ %.0f%%", A2InstallStageName(stage), stageProgress * 100];
+    dispatch_async(self.queue, ^{
+        A2DownloadTask *task = [self taskForID:taskID];
+        if (!task || !task.isActive || task.kind != A2DownloadTaskKindInstall) return;
+        [task applyInstallProgress:overall message:detail];
+        [self notifyChangeThrottled];
+    });
+}
+
+- (void)handlePackInstallProgressWithTaskID:(NSString *)taskID
+                                   progress:(double)progress
+                                    message:(NSString *)message {
+    double overall = MAX(0.0, MIN(1.0, progress));
+    dispatch_async(self.queue, ^{
+        A2DownloadTask *task = [self taskForID:taskID];
+        if (!task || !task.isActive || task.kind != A2DownloadTaskKindInstall) return;
+        [task applyInstallProgress:overall message:message];
+        [self notifyChangeThrottled];
+    });
+}
+
+- (void)handleInstallCompletionWithTaskID:(NSString *)taskID
+                                  success:(BOOL)success
+                                    error:(NSError *)error {
+    dispatch_async(self.queue, ^{
+        A2DownloadTask *task = [self taskForID:taskID];
+        if (!task) return;
+
+        A2InstallSpec *spec = self.installSpecs[taskID];
+        self.installers[taskID] = nil;
+
+        // 主动取消后安装器仍可能回调一次完成；保留 Cancelled，不覆盖。
+        if (task.state == A2DownloadStateCancelled) return;
+
+        task.speed = 0;
+        if (success) {
+            task.state = A2DownloadStateCompleted;
+            [task applyInstallProgress:1.0 message:@"安装完成"];
+            [A2Log log:@"download-task: 安装完成 %@ \"%@\"", taskID, task.title];
+        } else {
+            task.state = A2DownloadStateFailed;
+            task.errorMessage = error.localizedDescription ?: @"安装失败";
+            [A2Log log:@"download-task: 安装失败 %@ \"%@\" - %@",
+                  taskID, task.title, task.errorMessage ?: @"未知错误"];
+        }
+
+        void (^done)(BOOL, NSError *) = spec.completion;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSNotificationCenter.defaultCenter postNotificationName:A2DownloadTasksDidChangeNotification
+                                                              object:self];
+            [NSNotificationCenter.defaultCenter postNotificationName:A2DownloadTaskDidFinishNotification
+                                                              object:self
+                                                            userInfo:@{ A2DownloadTaskDidFinishTaskKey: task }];
+            if (done) done(success, error);
+        });
+    });
+}
+
 #pragma mark - 暂停 / 重试 / 取消
 
 - (void)togglePauseTaskWithID:(NSString *)taskID {
     dispatch_async(self.queue, ^{
         A2DownloadTask *task = [self taskForID:taskID];
+        if (!task || task.kind == A2DownloadTaskKindInstall) return;
         A2DownloadOperation *operation = task.operation;
-        if (!task || !operation) return;
+        if (!operation) return;
 
         A2DownloadEngine *engine = [A2DownloadEngine sharedClient];
         if (task.state == A2DownloadStateRunning) {
@@ -257,9 +487,21 @@ static const NSTimeInterval kTaskNotifyThrottle = 0.1;
 - (void)retryTaskWithID:(NSString *)taskID {
     dispatch_async(self.queue, ^{
         A2DownloadTask *task = [self taskForID:taskID];
-        if (!task || !task.request) return;
+        if (!task) return;
         if (task.state != A2DownloadStateFailed && task.state != A2DownloadStateCancelled) return;
 
+        if (task.kind == A2DownloadTaskKindInstall) {
+            task.errorMessage = nil;
+            task.speed = 0;
+            task.state = A2DownloadStateRunning;
+            [task applyInstallProgress:0 message:@"准备重试"];
+            [A2Log log:@"download-task: 重试安装 %@ \"%@\"", taskID, task.title];
+            [self startInstallTaskWithID:taskID];
+            [self notifyChange];
+            return;
+        }
+
+        if (!task.request) return;
         task.errorMessage = nil;
         task.speed = 0;
         task.state = A2DownloadStateRunning;
@@ -275,6 +517,19 @@ static const NSTimeInterval kTaskNotifyThrottle = 0.1;
         A2DownloadTask *task = [self taskForID:taskID];
         if (!task) return;
         if (task.state != A2DownloadStateRunning && task.state != A2DownloadStatePaused) return;
+
+        if (task.kind == A2DownloadTaskKindInstall) {
+            id installer = self.installers[taskID];
+            self.installers[taskID] = nil;
+            task.state = A2DownloadStateCancelled;
+            task.speed = 0;
+            if ([installer respondsToSelector:@selector(cancel)]) {
+                [installer cancel];
+            }
+            [A2Log log:@"download-task: 取消安装 %@ \"%@\"", taskID, task.title];
+            [self notifyChange];
+            return;
+        }
 
         A2DownloadOperation *operation = task.operation;
         // 先落 Cancelled 再通知引擎：引擎取消会回调 completion，

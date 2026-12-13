@@ -840,8 +840,8 @@ static A2GL2ES2 *a2gl2_es2(void) {
     for (int i = 0; i < (int)(sizeof(A2GL2ES2) / sizeof(void *)); i++) {
         if (((void **)&gA2GL2ES2)[i] != NULL) got++;
     }
-    // ★视口兜底（1.0–1.6.4）★ 第一次调用可能早于 EGL/桥 attach ⇒ 符号全 NULL；
-    // 不缓存这个失败，下一帧上下文就绪后重试。
+    // ★视口兜底（1.0–1.6.4）★ 第一次调用可能早于 EGL/桥 attach ⇒ 一个符号都取不到。
+    // 这种情况下不能把“全 NULL”缓存成永久结论：复位 tried，等下一帧上下文就绪后重试。
     if (gA2GL2ES2.viewport == NULL && gA2GL2ES2.scissor == NULL) {
         gA2GL2ES2Tried = 0;
         return &gA2GL2ES2;
@@ -1431,6 +1431,16 @@ static void a2gl2_install_stubs(JNIEnv *env, jclass gl11, jclass gl11c, A2GL2Stu
     }
 }
 
+// ★1.6.4 viewport-only 的 JNI 入口★：走桥自身 glViewport/glScissor 指针。
+static void JNICALL a2gl2_vp_glViewport(JNIEnv *env, jclass cls, jint x, jint y, jint w, jint h) {
+    (void)env; (void)cls;
+    a2_gl_bridge_apply_viewport(x, y, w, h);
+}
+static void JNICALL a2gl2_vp_glScissor(JNIEnv *env, jclass cls, jint x, jint y, jint w, jint h) {
+    (void)env; (void)cls;
+    a2_gl_bridge_apply_scissor(x, y, w, h);
+}
+
 // ============================================================================
 //  ⑫ 安装（唯一入口；调用点见 .h）
 // ============================================================================
@@ -1447,24 +1457,28 @@ int a2_gl2_jni_install(JNIEnv *env, jclass gl11, jclass gl11c) {
     const char *probeEnv = getenv("A2_GL2_PROBE");
     const int probeOn = (probeEnv != NULL && probeEnv[0] != '\0' && strcmp(probeEnv, "0") != 0);
     const int shimOn  = a2_gl2_shim_enabled();
-    // ★classic viewport-only★ 只接 glViewport/glScissor，不装固定管线/空实现。
+    // ★2026-12-06 classic viewport-only★ 只接管 glViewport/glScissor 两个入口，
+    //   不装任何固定管线/空实现 ⇒ 1.0–1.6.4 的点→像素修正不影响 KW 的其它语义。
     const char *vpEnv = getenv("A2_GL_VP_BIND");
     const int vpOn = (vpEnv != NULL && vpEnv[0] != '\0' && strcmp(vpEnv, "0") != 0);
     if (vpOn && !shimOn && !probeOn) {
         jclass cls = (gl11c != NULL) ? gl11c : gl11;
         int n = 0;
         const char *why = NULL;
-        if (cls == NULL) return 0;
+        if (cls == NULL) {
+            a2_log_criterion(@"[A2-GL-VP] ★跳过★ GL11/GL11C 均为 NULL ⇒ 无法注册 viewport 修正");
+            return 0;
+        }
         if (a2gl2_register_raw(env, cls, "glViewport", "(IIII)V",
-                               (void *)a2gl2_es2_glViewport, &why)) n++;
+                               (void *)a2gl2_vp_glViewport, &why)) n++;
         else a2_log_criterion(@"[A2-GL-VP] glViewport 注册失败：%s", why ? why : "未知原因");
         why = NULL;
         if (a2gl2_register_raw(env, cls, "glScissor", "(IIII)V",
-                               (void *)a2gl2_es2_glScissor, &why)) n++;
+                               (void *)a2gl2_vp_glScissor, &why)) n++;
         else a2_log_criterion(@"[A2-GL-VP] glScissor 注册失败：%s", why ? why : "未知原因");
         gInstalled = n;
         gRealCount = n;
-        a2_log_criterion(@"[A2-GL-VP] classic viewport-only 已注册 %d/2 条", n);
+        a2_log_criterion(@"[A2-GL-VP] classic viewport-only 已注册 %d/2 条（点→像素修正；不接管其它 GL 入口）", n);
         return n;
     }
     if (!shimOn && !probeOn) {

@@ -12,14 +12,12 @@
 
 @implementation A2SlidePresentationAnimator
 
-+ (instancetype)shared {
-    static A2SlidePresentationAnimator *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [[A2SlidePresentationAnimator alloc] init]; });
-    return s;
-}
+// 转场动画器每次转场新建一个实例（见 A2SlideTransitionDelegate），不再有 +shared 单例：
+// presenting / zoomSource 是可变状态，并发转场时共享实例会互相覆盖。
 
 - (NSTimeInterval)transitionDuration:(id<UIViewControllerContextTransitioning>)ctx {
+    // ★「减弱动态效果」★ 与 A2NavigationController 的转场同一口径。
+    if (A2ReduceMotionEnabled()) return 0.01;
     return self.presenting ? 0.35 : 0.30;
 }
 
@@ -34,6 +32,9 @@
 
     if (self.presenting) {
         // ★有来源 ⇒ 从来源的位置/大小长出来（iOS 桌面观感）★
+        // 时长统一走 transitionDuration:（含「减弱动态效果」与动画速度偏好），
+        // 原来这里是写死的 0.36，与 transitionDuration: 返回的 0.35 对不上。
+        const NSTimeInterval dur = [self transitionDuration:ctx];
         UIView *src = self.zoomSource;
         if (src != nil && src.window != nil) {
             // ★起点 = 被按控件的中心，固定 34pt 圆★
@@ -63,17 +64,18 @@
                 ar.toValue   = @(0);
                 CAAnimationGroup *grp = [CAAnimationGroup animation];
                 grp.animations = @[ab, ap, ar];
-                grp.duration = 0.36;
+                // ★必须在 addAnimation 之前设好★：CAAnimation 加入图层时会被拷贝，之后再改无效。
+                grp.duration = dur;
                 grp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :0.9f :0.22f :1.0f];
                 mask.bounds = endInView;
                 mask.position = CGPointMake(CGRectGetMidX(endInView), CGRectGetMidY(endInView));
                 mask.cornerRadius = 0;
                 [mask addAnimation:grp forKey:@"a2zoom"];
-                [UIView animateWithDuration:0.36 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                [UIView animateWithDuration:dur delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                     fromView.transform = CGAffineTransformMakeScale(1.04, 1.04);
                     fromView.alpha = 0.6;
                 } completion:nil];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.36 * NSEC_PER_SEC)),
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dur * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     toView.layer.mask = nil;
                     fromView.transform = CGAffineTransformIdentity;
@@ -89,7 +91,7 @@
         UISpringTimingParameters *params =
             [[UISpringTimingParameters alloc] initWithDampingRatio:0.90 initialVelocity:CGVectorMake(0, 0)];
         UIViewPropertyAnimator *a =
-            [[UIViewPropertyAnimator alloc] initWithDuration:0.35 timingParameters:params];
+            [[UIViewPropertyAnimator alloc] initWithDuration:dur timingParameters:params];
         [a addAnimations:^{
             toView.frame = container.bounds;
             fromView.transform = CGAffineTransformMakeTranslation(-w * 0.30, 0);
@@ -102,6 +104,7 @@
         }];
         [a startAnimation];
     } else {
+        const NSTimeInterval dur = [self transitionDuration:ctx];
         [container insertSubview:toView belowSubview:fromView];
         toView.frame = CGRectMake(-w * 0.30, 0, w, h);
         toView.alpha = 0.88;
@@ -109,7 +112,7 @@
         UISpringTimingParameters *params =
             [[UISpringTimingParameters alloc] initWithDampingRatio:0.92 initialVelocity:CGVectorMake(0, 0)];
         UIViewPropertyAnimator *a =
-            [[UIViewPropertyAnimator alloc] initWithDuration:0.30 timingParameters:params];
+            [[UIViewPropertyAnimator alloc] initWithDuration:dur timingParameters:params];
         [a addAnimations:^{
             toView.frame = container.bounds;
             toView.alpha = 1;
@@ -136,13 +139,16 @@
 - (id<UIViewControllerAnimatedTransitioning>)animationControllerForPresentedController:(UIViewController *)presented
                                                                    presentingController:(UIViewController *)presenting
                                                                        sourceController:(UIViewController *)source {
-    A2SlidePresentationAnimator *a = [A2SlidePresentationAnimator shared];
+    // ★每次转场都新建一个动画器★：原来用 +shared 单例，presenting / zoomSource 是可变状态，
+    //   两段转场重叠（present 还没走完又 present 下一个）时后一段会把前一段的状态改掉，
+    //   表现为「转场动画串了 / 从错误的来源放大」。
+    A2SlidePresentationAnimator *a = [[A2SlidePresentationAnimator alloc] init];
     a.presenting = YES;
     a.zoomSource = self.zoomSource;
     return a;
 }
 - (id<UIViewControllerAnimatedTransitioning>)animationControllerForDismissedController:(UIViewController *)dismissed {
-    A2SlidePresentationAnimator *a = [A2SlidePresentationAnimator shared];
+    A2SlidePresentationAnimator *a = [[A2SlidePresentationAnimator alloc] init];
     a.presenting = NO;
     // ★2026-11-07 修★ 共享实例会把上一次的 zoomSource 留着，
     //   导致「侧滑呈现」的全屏页关闭时也被缩小。这里按当前 delegate 重新同步。

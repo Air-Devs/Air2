@@ -28,6 +28,13 @@
     return [self allDirectoryNames].firstObject;
 }
 
++ (NSString *)defaultDirectoryNameForMajor:(NSInteger)major minor:(NSInteger)minor {
+    if (major >= 26) return @"java-25-openjdk";
+    if (major == 1 && minor >= 17) return @"java-21-openjdk";
+    if (major == 1 && minor >= 13) return @"java-17-openjdk";
+    return @"java-8-openjdk";
+}
+
 + (NSInteger)majorVersionForDirectoryName:(NSString *)directoryName {
     // 只认 `java-<n>-openjdk` 这一种形态（老线同款目录名）；别的形态返回 0，不猜。
     if (directoryName.length == 0) return 0;

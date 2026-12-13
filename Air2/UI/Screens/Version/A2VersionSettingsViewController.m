@@ -94,6 +94,7 @@
 @property (nonatomic, strong) A2SettingsRow *rendererRow;
 /// ★[A2-SFPEW] 兼容层开关行★（默认关；按实例保存）
 @property (nonatomic, strong) A2SettingsRow *sfpewCompatRow;
+@property (nonatomic, strong) A2SettingsRow *gl2Row;
 @property (nonatomic, strong) A2SettingsRow *jvmRow;
 @property (nonatomic, strong) A2SettingsRow *gameArgsRow;
 @property (nonatomic, strong) A2SettingsRow *integrityRow;
@@ -104,6 +105,7 @@
 
 /// ★插件插入点 ④★ 标题卡里的插件徽标（`version.detail.header`）。没有条目时返回空数组。
 - (NSArray<UIView *> *)pluginHeaderBadges;
+- (void)a2_applyVersionManagedDefaults;
 @end
 
 
@@ -146,6 +148,7 @@
     [self setupIsolationSection];
     [self setupFolderSection];
     [self setupLaunchSection];
+    [self a2_applyVersionManagedDefaults];
     [self setupDangerSection];
     [self setupSaveButton];
 
@@ -437,6 +440,31 @@
 
 #pragma mark - 版本隔离（本实例覆盖）
 
+- (void)a2_applyVersionManagedDefaults {
+    NSArray<NSString *> *parts = [self.version.name componentsSeparatedByString:@"."];
+    NSInteger major = parts.count > 0 ? parts[0].integerValue : 0;
+    NSInteger minor = parts.count > 1 ? parts[1].integerValue : 0;
+
+    NSString *jre = [A2JavaRuntimeCatalog defaultDirectoryNameForMajor:major minor:minor];
+    self.javaRuntimeRow.valueText = jre;
+    self.javaRuntimeRow.subtitle = @"按版本自动选择";
+    self.javaRuntimeRow.accessory = A2SettingsRowAccessoryNone;
+    self.javaRuntimeRow.onTap = nil;
+
+    NSString *rid = [A2RendererCatalog defaultIdentifierForMajor:major minor:minor];
+    NSString *name = [self rendererDisplayNameForIdentifier:rid] ?: rid;
+    if (major == 1 && minor >= 13 && minor <= 16) {
+        name = [name stringByAppendingString:@"（含 SFPEW）"];
+    }
+    self.rendererRow.valueText = name;
+    self.rendererRow.subtitle = @"按版本自动选择";
+    self.rendererRow.accessory = A2SettingsRowAccessoryNone;
+    self.rendererRow.onTap = nil;
+
+    self.sfpewCompatRow.hidden = YES;
+    self.gl2Row.hidden = YES;
+}
+
 - (void)setupIsolationSection {
     A2SettingsSection *section = [[A2SettingsSection alloc] initWithTitle:@"版本隔离（本实例）"];
     _isolationSection = section;
@@ -578,6 +606,23 @@
     };
     [matrixSection addRow:extraRow];
 
+    A2SettingsRow *advancedRow = [[A2SettingsRow alloc] init];
+    advancedRow.symbolName = @"slider.horizontal.3";
+    advancedRow.title = @"显示逐项隔离";
+    advancedRow.subtitle = @"默认折叠；需要时再展开 13 类覆盖";
+    advancedRow.accessory = A2SettingsRowAccessorySwitch;
+    advancedRow.on = NO;
+    __weak typeof(self) weakSelf2 = self;
+    advancedRow.onToggle = ^(BOOL isOn) {
+        for (A2SettingsRow *row in weakSelf2.categoryRows) {
+            row.hidden = !isOn;
+        }
+    };
+    [matrixSection addRow:advancedRow];
+    for (A2SettingsRow *row in _categoryRows) {
+        row.hidden = YES;
+    }
+
     [self addSection:matrixSection];
 }
 
@@ -621,7 +666,8 @@
         @"当前：%@（%@）。开隔离的类别在 versions/%@/ 下，其余共享游戏文件夹顶层。",
         [plan summaryText], fromInstance ? @"本实例" : @"跟随全局", _version.name];
     _matrixSection.footerText = @"逐项开关优先于档位：这里改过的项会盖掉全局默认，只对本实例生效。";
-}
+
+    [self a2_applyVersionManagedDefaults];}
 
 /// 路径太长，只显示最后两段
 - (NSString *)shortenPath:(NSString *)path {
@@ -784,6 +830,7 @@
         BOOL autoOn = (vMajor == 1 && vMinor > 0 && vMinor <= 12);
 
         A2SettingsRow *gl2Row = [[A2SettingsRow alloc] init];
+        self.gl2Row = gl2Row;
         gl2Row.symbolName = @"square.3.layers.3d";
         gl2Row.title = @"自研 GL2 固定管线层（实验）";
         gl2Row.subtitle = @"接管 glBegin/矩阵栈/立即模式；不依赖 SFPEW，也不改 libname";

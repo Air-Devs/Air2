@@ -79,6 +79,12 @@
 
     _impact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
 
+    // ★无障碍★ A2PrimaryButton 是 UIControl（不是 UIButton），isAccessibilityElement 默认 NO，
+    //   VoiceOver 完全看不到「启动游戏」这个核心操作。补上按钮语义与标签。
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitButton;
+    self.accessibilityLabel = _title;
+
     [NSLayoutConstraint activateConstraints:@[
         [self.heightAnchor constraintGreaterThanOrEqualToConstant:_minHeight],
 
@@ -113,6 +119,7 @@
 - (void)setTitle:(NSString *)title {
     _title = [title copy];
     _titleLabel.text = title;
+    self.accessibilityLabel = title;
     [self setNeedsLayout];
 }
 
@@ -143,6 +150,16 @@
 - (void)setLoading:(BOOL)loading {
     _loading = loading;
     self.userInteractionEnabled = !loading;
+    // 加载态对 VoiceOver 说清楚：按钮还在，但暂时点不了。
+    self.accessibilityValue = loading ? @"正在加载" : nil;
+    self.accessibilityTraits = loading
+        ? (UIAccessibilityTraitButton | UIAccessibilityTraitNotEnabled)
+        : UIAccessibilityTraitButton;
+    // ★先复位按压态★：按下（touchesBegan 已把 transform 缩到 0.96 / alpha 0.9）之后
+    //   立刻进入加载态时，touchesEnded 会因 isLoading 直接 return，按压变换就再也
+    //   回不去 —— 按钮会一直停在「被按扁 + 变暗」的样子。
+    self.transform = CGAffineTransformIdentity;
+    self.alpha = 1.0;
     if (loading) {
         [_spinner startAnimating];
         [UIView animateWithDuration:A2AnimDurationFast animations:^{

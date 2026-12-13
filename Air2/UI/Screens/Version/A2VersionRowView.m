@@ -26,6 +26,14 @@
 #import "A2Typography.h"
 #import "A2Metrics.h"
 
+/// 取「首字符」——按组合字符序列取，不会把 emoji / 代理对劈成半个。
+static NSString *A2FirstComposedCharacter(NSString *text) {
+    if (text.length == 0) return nil;
+    NSRange r = [text rangeOfComposedCharacterSequenceAtIndex:0];
+    if (r.location == NSNotFound || r.length == 0) return nil;
+    return [text substringWithRange:r];
+}
+
 @interface A2VersionRowView ()
 @property (nonatomic, strong) UIView *fillView;
 @property (nonatomic, strong) UIView *radioOuter;
@@ -97,7 +105,7 @@
     _initialLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _initialLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     _initialLabel.textAlignment = NSTextAlignmentCenter;
-    _initialLabel.text = _versionName.length ? [[_versionName substringToIndex:1] uppercaseString] : @"?";
+    _initialLabel.text = A2FirstComposedCharacter(_versionName).uppercaseString ?: @"?";
     [_iconBox addSubview:_initialLabel];
 
     // ---- 文字 ----

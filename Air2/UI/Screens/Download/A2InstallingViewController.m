@@ -34,6 +34,7 @@
 #import "A2Metrics.h"
 #import "A2GameInstaller.h"
 #import "A2ModPackInstaller.h"
+#import "A2DownloadTaskCenter.h"
 #import "A2TaskLogOutput.h"
 #import "A2TaskLogCard.h"
 #import "A2VersionManager.h"
@@ -160,12 +161,12 @@ typedef NS_ENUM(NSInteger, A2InstallStepState) {
 @property (nonatomic, strong, nullable) NSNumber *loaderType;
 @property (nonatomic, copy, nullable) NSString *loaderVersion;
 
-@property (nonatomic, strong) A2GameInstaller *installer;
+/// 任务中心里的安装任务 ID；页面只是这个任务的观察者，离开页面任务继续跑。
+@property (nonatomic, copy, nullable) NSString *installTaskID;
 /// 整合包模式：zip 路径（nil 表示普通安装）
 @property (nonatomic, strong, nullable) NSNumber *apiType;
 @property (nonatomic, copy, nullable) NSString *apiVersion;
 @property (nonatomic, copy, nullable) NSString *modPackPath;
-@property (nonatomic, strong, nullable) A2ModPackInstaller *packInstaller;
 @property (nonatomic, assign) BOOL finished;
 
 @property (nonatomic, strong) A2RingProgress *ring;
@@ -222,7 +223,6 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     _apiType = apiType;
     _apiVersion = [apiVersion copy];
     _stepRows = [NSMutableArray array];
-    _installer = [[A2GameInstaller alloc] init];
     _currentStage = A2InstallStageFetchManifest;
     return self;
 }
@@ -235,7 +235,6 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     _versionName = [versionName copy];
     _modPackPath = [zipPath copy];
     _stepRows = [NSMutableArray array];
-    _packInstaller = [[A2ModPackInstaller alloc] init];
     _currentStage = A2InstallStageFetchManifest;
     return self;
 }
@@ -251,7 +250,8 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
         if (self.finished) {
             [self backToDownloadCenter];
         } else {
-            [self confirmCancelWithReason:@"page_back"];
+            // 返回不再等于取消：安装任务留在后台继续，可在「任务」里看进度。
+            [self backgroundTapped];
         }
     };
 
@@ -270,7 +270,7 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
 }
 
 - (void)dealloc {
-    [_installer cancel];
+    // ★不取消安装★：安装器归 A2DownloadTaskCenter 持有，离开页面 = 后台继续。
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
@@ -386,11 +386,24 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
 }
 
 - (void)setupCancelButton {
+    A2PrimaryButton *background =
+        [[A2PrimaryButton alloc] initWithTitle:@"后台下载" style:A2ButtonStyleSecondary];
+    background.icon = [UIImage systemImageNamed:@"arrow.down.circle"];
+    [background addTarget:self action:@selector(backgroundTapped)
+         forControlEvents:UIControlEventTouchUpInside];
+
     _cancelButton = [[A2PrimaryButton alloc] initWithTitle:@"取消安装" style:A2ButtonStyleSecondary];
     _cancelButton.icon = [UIImage systemImageNamed:@"xmark"];
     [_cancelButton addTarget:self action:@selector(confirmCancel)
             forControlEvents:UIControlEventTouchUpInside];
-    [self addSection:_cancelButton];
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[background, _cancelButton]];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = A2SpaceM;
+    row.distribution = UIStackViewDistributionFillEqually;
+    [row.heightAnchor constraintEqualToConstant:A2ButtonHeight].active = YES;
+    [self addSection:row];
 }
 
 - (void)setupFailureCard {
@@ -477,9 +490,31 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
 #pragma mark - 安装
 
 - (void)startInstall {
-    // 整合包模式走另一条流程 —— 它的阶段划分与「装原版+加载器」不同。
+    A2DownloadTaskCenter *center = [A2DownloadTaskCenter shared];
+    __weak typeof(self) weakSelf = self;
+
+    // 整合包模式走另一条入口 —— 阶段映射到「下载资源」那一步。
     if (_modPackPath.length) {
-        [self startModPackInstall];
+        NSString *title = [NSString stringWithFormat:@"安装 %@",
+                           _versionName.length ? _versionName : @"整合包"];
+        NSString *taskID =
+            [center enqueueModPackInstallWithTitle:title
+                                         subtitle:@"整合包"
+                                          zipPath:_modPackPath
+                                      versionName:_versionName
+                                  resourceVersion:_versionName
+                                         progress:^(double progress, NSString *message) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            [self applyStage:A2InstallStageDownloadAssets progress:progress message:message];
+        }
+                                       completion:^(BOOL success, NSError *error) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            [self applyCompletion:success error:error];
+        }];
+        self.installTaskID = taskID;
+        [A2Log log:@"download: 整合包安装已入队 task=%@", taskID];
         return;
     }
 
@@ -492,39 +527,34 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     req.apiModVersion = _apiVersion;
     req.gameHome = A2VersionManager.shared.gameHome;
 
-    __weak typeof(self) weakSelf = self;
-    [_installer install:req
-        progress:^(A2InstallStage stage, double progress, NSString *message) {
-        [weakSelf applyStage:stage progress:progress message:message];
-    }
-        completion:^(BOOL success, NSError *error) {
-        [weakSelf applyCompletion:success error:error];
-    }];
-}
+    NSString *loaderName = _loaderType
+        ? [A2ModLoaderAPI displayNameForType:(A2ModLoaderType)_loaderType.integerValue]
+        : @"原版";
+    NSString *meta = _loaderVersion.length
+        ? [NSString stringWithFormat:@"%@ %@", loaderName, _loaderVersion]
+        : loaderName;
+    NSString *title = [NSString stringWithFormat:@"安装 %@",
+                       _versionName.length ? _versionName : _mcVersion];
 
-/// 整合包安装。
-///
-/// 阶段与普通安装不同（解析清单 / 装加载器 / 下载文件 / 解压覆盖），
-/// 但复用同一套进度 UI —— 把安装器的回调映射到 A2InstallStage 的语义位置。
-- (void)startModPackInstall {
-    __weak typeof(self) weakSelf = self;
-    [_packInstaller installPackAtPath:_modPackPath
-                          versionName:_versionName
-                             gameHome:A2VersionManager.shared.gameHome
-                             progress:^(double progress, NSString *message) {
+    NSString *taskID =
+        [center enqueueGameInstallWithTitle:title
+                                  subtitle:[NSString stringWithFormat:@"Minecraft %@", _mcVersion]
+                                   request:req
+                           resourceVersion:meta
+                                  progress:^(A2InstallStage stage, double progress, NSString *message) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
-        // 整合包进度总体映射到「下载资源」阶段 —— 它是耗时最长的一段
-        [self applyStage:A2InstallStageDownloadAssets progress:progress message:message];
+        [self applyStage:stage progress:progress message:message];
     }
-                           completion:^(BOOL success, NSError *error) {
+                                completion:^(BOOL success, NSError *error) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) return;
         [self applyCompletion:success error:error];
     }];
+    self.installTaskID = taskID;
+    [A2Log log:@"download: 游戏安装已入队 task=%@ mc=%@", taskID, _mcVersion];
 }
 
-/// progress 回调来自安装器；保险起见统一切主线程再动 UI。
 - (void)applyStage:(A2InstallStage)stage progress:(double)progress message:(NSString *)message {
     if (![NSThread isMainThread]) {
         __weak typeof(self) weakSelf = self;
@@ -670,7 +700,11 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     [_progressBar setProgress:0 animated:NO];
     _progressBar.detailText = @"总进度 0%";
 
-    [self startInstall];
+    if (_installTaskID.length > 0) {
+        [[A2DownloadTaskCenter shared] retryTaskWithID:_installTaskID];
+    } else {
+        [self startInstall];
+    }
 }
 
 - (void)confirmCancel {
@@ -699,7 +733,9 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     if (title.length == 0 && message.length == 0) {
         [A2Log log:@"[A2-INSTALL] 取消确认窗不弹（标题与正文都为空，不留空壳）reason=%@ version=%@",
                     reason ?: @"?", _versionName ?: @"?"];
-        [self.installer cancel];
+        if (_installTaskID.length > 0) {
+            [[A2DownloadTaskCenter shared] cancelTaskWithID:_installTaskID];
+        }
         [self.navigationController popViewControllerAnimated:YES];
         return;
     }
@@ -727,11 +763,23 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction *a) {
         __weak typeof(self) weakSelf = self;
-        [A2Log log:@"download: 取消安装 %@", weakSelf.versionName];
-        [weakSelf.installer cancel];
+        [A2Log log:@"download: 取消安装 %@ task=%@",
+                    weakSelf.versionName, weakSelf.installTaskID ?: @"-"];
+        if (weakSelf.installTaskID.length > 0) {
+            [[A2DownloadTaskCenter shared] cancelTaskWithID:weakSelf.installTaskID];
+        }
         [weakSelf.navigationController popViewControllerAnimated:YES];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+/// 转入后台：安装器由任务中心持有，本页销毁不会取消任务。
+- (void)backgroundTapped {
+    [A2Log log:@"download: 安装转入后台 %@ task=%@",
+                _versionName ?: @"?", _installTaskID ?: @"-"];
+    UIView *host = self.navigationController.view ?: self.view;
+    [A2Toast show:@"已转入后台下载，可在「任务」中查看" inView:host];
+    [self backToDownloadCenter];
 }
 
 - (void)doneTapped {

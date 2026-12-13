@@ -341,6 +341,7 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
             rendererDylib:(nullable NSString *)rendererDylib
               renderScale:(double)renderScale
              sfpewCompat:(BOOL)sfpewCompat
+                useOwnGlfw:(BOOL)useOwnGlfw
    extraClassPathEntries:(nullable NSArray<NSString *> *)extraClassPathEntries {
     if (planPath.length == 0 || javaHome.length == 0) {
         [A2Log log:@"[A2-LAUNCH] 组命令行失败：planPath/javaHome 为空"];
@@ -452,13 +453,16 @@ static void A2RunnerRebindSurfaceIfTopWindowChanged(UIWindow *attachedWindow,
         //   1.12 及更早用的是 libs/lwjgl-2 里的 Pojav fat jar，它自带完整 GLFW，
         //   再叠自研的最小集会把 GLFW 顶掉（真机现象：NoSuchMethodError glfwSetWindowPos）。
         //   判据用目录名：lwjgl-2 ⇔ MC ≤1.12（A2LaunchPickLWJGLDir 的口径）。
-        // ★2026-11-01★ 自研 GLFW 已补齐 1.12 链路实际调用的 8 个方法（含 glfwSetWindowPos），
-        //   verify 判据「链路引用 50 个成员 / 缺 0」全绿 ⇒ 恢复对所有版本加载。
-        const BOOL ownGlfwApplies = YES;
+        // ★2026-12-06★ 自研 GLFW 只服务 MC ≤1.12.2 的 LWJGLX 链。
+        //   1.13+ 若被它顶掉，会缺官方成员：
+        //     · 1.20.1：glfwGetMonitorPos(long,int[],int[]) NoSuchMethodError
+        //     · 26.2：GLFW.getLibrary() NoSuchMethodError
+        //   这两条都已在真机日志复现；1.13+ 交回补丁 jar / 官方 LWJGL GLFW。
+        const BOOL ownGlfwApplies = useOwnGlfw;
         if (ownGlfwApplies && [NSFileManager.defaultManager fileExistsAtPath:ownGlfwJar]) {
             [frontItems addObject:ownGlfwJar];
         } else if (!ownGlfwApplies) {
-            [A2Log log:@"[A2-LAUNCH] 1.12 及更早不加载自研 GLFW（改用 lwjgl-2 内 self 的完整 GLFW）"];
+            [A2Log log:@"[A2-LAUNCH] MC ≥1.13：不加载自研 GLFW（改用补丁/官方 org.lwjgl.glfw.*）"];
         } else {
             [A2Log log:@"[A2-LAUNCH] 自研 GLFW jar 不在包内：%@（回退官方 org.lwjgl.glfw.*）", ownGlfwJar];
         }

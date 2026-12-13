@@ -139,7 +139,9 @@
 
 - (void)applyTheme {
     A2ColorScheme *t = A2ThemeManager.shared.scheme;
-    _trackLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    // ★轨道不能写死「白色 12%」★：亮色主题下压在浅底上完全看不见
+    //   （A2ProgressBar 已经为同一个问题改过，这里补齐，两处同一口径）。
+    _trackLayer.strokeColor = t.cSurfaceContainerHighest.CGColor;
     _progressLayer.strokeColor = t.cPrimary.CGColor;
     _centerLabel.textColor = t.cOnSurface;
     _captionLabel.textColor = t.cOnSurfaceVariant;

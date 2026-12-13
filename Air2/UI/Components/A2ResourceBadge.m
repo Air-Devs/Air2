@@ -236,12 +236,13 @@
     [self addSubview:_starView];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.widthAnchor constraintEqualToConstant:A2MinTouchTarget],
-        [self.heightAnchor constraintEqualToConstant:A2MinTouchTarget],
+        // 视觉 28pt（卡片紧凑排版），点击热区在 pointInside: 里扩到 44pt。
+        [self.widthAnchor constraintEqualToConstant:28],
+        [self.heightAnchor constraintEqualToConstant:28],
         [_starView.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
         [_starView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [_starView.widthAnchor constraintEqualToConstant:18],
-        [_starView.heightAnchor constraintEqualToConstant:18],
+        [_starView.widthAnchor constraintEqualToConstant:16],
+        [_starView.heightAnchor constraintEqualToConstant:16],
     ]];
 
     [self addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
@@ -272,6 +273,14 @@
         [b startAnimation];
     }];
     [a startAnimation];
+}
+
+/// 视觉尺寸缩小后，把点击热区补回 44pt，避免收藏按钮变得难点。
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGRect hit = CGRectInset(self.bounds,
+                             -MAX(0, (A2MinTouchTarget - self.bounds.size.width) / 2),
+                             -MAX(0, (A2MinTouchTarget - self.bounds.size.height) / 2));
+    return CGRectContainsPoint(hit, point);
 }
 
 - (void)handleTap {

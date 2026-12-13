@@ -206,7 +206,8 @@ static NSString *A2AggregateSourceLabel(A2ContentPlatform platform) {
 
     _searchField = [[A2TextField alloc] initWithLabel:@"搜索名称"];
     _searchField.translatesAutoresizingMaskIntoConstraints = NO;
-    _searchField.compactHeight = 44;
+    _searchField.compactHeight = 36;
+    [_searchField.heightAnchor constraintEqualToConstant:36].active = YES;
     _searchField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     _searchField.textField.returnKeyType = UIReturnKeySearch;
     _searchField.onReturn = ^{
@@ -217,19 +218,20 @@ static NSString *A2AggregateSourceLabel(A2ContentPlatform platform) {
 
     _searchButton = [[A2PrimaryButton alloc] initWithTitle:@"搜索" style:A2ButtonStyleSecondary];
     _searchButton.translatesAutoresizingMaskIntoConstraints = NO;
-    _searchButton.minHeight = 44;
+    _searchButton.minHeight = 36;
     [_searchButton addTarget:self action:@selector(handleSearchTapped)
             forControlEvents:UIControlEventTouchUpInside];
     [searchRow addArrangedSubview:_searchButton];
     [_searchButton.widthAnchor constraintEqualToConstant:96].active = YES;
-    [_searchButton.heightAnchor constraintEqualToConstant:44].active = YES;
+    [_searchButton.heightAnchor constraintEqualToConstant:36].active = YES;
 
     [header addArrangedSubview:searchRow];
 
     // ③ 游戏版本（可选）
     _gameVersionField = [[A2TextField alloc] initWithLabel:@"游戏版本（如 1.21.5，留空不限）"];
     _gameVersionField.translatesAutoresizingMaskIntoConstraints = NO;
-    _gameVersionField.compactHeight = 44;
+    _gameVersionField.compactHeight = 36;
+    [_gameVersionField.heightAnchor constraintEqualToConstant:36].active = YES;
     _gameVersionField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     _gameVersionField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
     _gameVersionField.onReturn = ^{
@@ -308,7 +310,7 @@ static NSString *A2AggregateSourceLabel(A2ContentPlatform platform) {
     _tableView.translatesAutoresizingMaskIntoConstraints = NO;
     _tableView.backgroundColor = UIColor.clearColor;
     _tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    _tableView.rowHeight = 120;
+    _tableView.rowHeight = 80;
     _tableView.dataSource = self;
     _tableView.delegate = self;
     _tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;

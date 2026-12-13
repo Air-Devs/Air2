@@ -74,6 +74,9 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
 // 左右分栏
 @property (nonatomic, strong) UIView *resultContainer;
 @property (nonatomic, strong) UIView *sidePanel;
+/// 侧栏内容可能比面板高（搜索框 + 平台 + 排序 + 加载器 + 分类 + 重置），
+/// 必须能滚动：否则 Auto Layout 会把顶部的文本框压成一条线（用户截图里的细条）。
+@property (nonatomic, strong) UIScrollView *sideScroll;
 
 // 筛选栏内容（对照 ZL2 的 SearchFilter）
 @property (nonatomic, strong) A2TextField *searchField;
@@ -206,10 +209,18 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
     _resultContainer.translatesAutoresizingMaskIntoConstraints = NO;
     [self.plainContentView addSubview:_resultContainer];
 
-    // 右侧：筛选栏（不滚动 —— 内容本身放得下，ZL2 也是固定高度）
+    // 右侧：筛选栏（内容可能超出，放进滚动视图）
     _sidePanel = [[UIView alloc] initWithFrame:CGRectZero];
     _sidePanel.translatesAutoresizingMaskIntoConstraints = NO;
     [self.plainContentView addSubview:_sidePanel];
+
+    _sideScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    _sideScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    _sideScroll.showsVerticalScrollIndicator = YES;
+    _sideScroll.alwaysBounceVertical = YES;
+    _sideScroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    _sideScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [_sidePanel addSubview:_sideScroll];
 
     [NSLayoutConstraint activateConstraints:@[
         // 左 70%
@@ -224,6 +235,11 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
         [_sidePanel.bottomAnchor constraintEqualToAnchor:self.plainContentView.bottomAnchor],
         [_sidePanel.leadingAnchor constraintEqualToAnchor:_resultContainer.trailingAnchor],
         [_sidePanel.trailingAnchor constraintEqualToAnchor:self.plainContentView.trailingAnchor],
+
+        [_sideScroll.topAnchor constraintEqualToAnchor:_sidePanel.topAnchor],
+        [_sideScroll.bottomAnchor constraintEqualToAnchor:_sidePanel.bottomAnchor],
+        [_sideScroll.leadingAnchor constraintEqualToAnchor:_sidePanel.leadingAnchor],
+        [_sideScroll.trailingAnchor constraintEqualToAnchor:_sidePanel.trailingAnchor],
     ]];
 }
 
@@ -237,30 +253,50 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = A2SpaceL;
-    [_sidePanel addSubview:stack];
+    [_sideScroll addSubview:stack];
+
+    UILayoutGuide *content = _sideScroll.contentLayoutGuide;
+    UILayoutGuide *frame = _sideScroll.frameLayoutGuide;
 
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:_sidePanel.topAnchor constant:A2SpaceM],
-        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:_sidePanel.bottomAnchor
-                                                      constant:-A2SpaceM],
-        [stack.leadingAnchor constraintEqualToAnchor:_sidePanel.leadingAnchor constant:A2SpaceM],
-        [stack.trailingAnchor constraintEqualToAnchor:_sidePanel.trailingAnchor
+        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:A2SpaceM],
+        [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-A2SpaceM],
+        [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:A2SpaceM],
+        [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor
                                              constant:-A2PageMargin],
+        // 只纵向滚动：内容宽度锁死为面板可视宽度减去左右内边距。
+        [stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor
+                                         constant:-(A2SpaceM + A2PageMargin)],
     ]];
 
     // ---- 搜索名称 ----
     _searchField = [[A2TextField alloc] initWithLabel:@"搜索资源"];
     _searchField.translatesAutoresizingMaskIntoConstraints = NO;
+    // 与游戏下载页「搜索版本号」完全同款：A2TextField + compactHeight 36，
+    // 再显式钉死 36 高度（游戏页也是 heightAnchor = 胶囊高度 36），避免外层
+    // 被组件默认 56pt 的内部约束撑回去。
+    _searchField.compactHeight = 36;
+    [_searchField.heightAnchor constraintEqualToConstant:36].active = YES;
     _searchField.onTextChange = ^(NSString *text) {
         (void)text;
     };
-    [stack addArrangedSubview:[self labeledBlock:@"名称" content:_searchField]];
-    // 回车即搜
+    // 不再套 labeledBlock：紧凑形态下标签本身就是占位符，外置标题会把高度又撑回去。
+    [stack addArrangedSubview:_searchField];
+    // 回车即搜（与游戏页一致）
     _searchField.textField.returnKeyType = UIReturnKeySearch;
+    __weak typeof(self) weakSearchSelf = self;
+    _searchField.onReturn = ^{
+        __strong typeof(weakSearchSelf) self = weakSearchSelf;
+        if (!self) return;
+        [A2Log log:@"download: 资源搜索回车 query=%@", self.searchField.text ?: @""];
+        [self reload];
+    };
 
     // ---- 游戏版本 ----
-    _gameVersionField = [[A2TextField alloc] initWithLabel:@"游戏版本"];
+    _gameVersionField = [[A2TextField alloc] initWithLabel:@"游戏版本（可留空）"];
     _gameVersionField.translatesAutoresizingMaskIntoConstraints = NO;
+    _gameVersionField.compactHeight = 36;
+    [_gameVersionField.heightAnchor constraintEqualToConstant:36].active = YES;
     _gameVersionField.text = _selectedGameVersion ?: @"";
     __weak typeof(self) weakSelf = self;
     _gameVersionField.onTextChange = ^(NSString *text) {
@@ -268,7 +304,13 @@ typedef NS_ENUM(NSInteger, A2ResourceSearchState) {
         self.selectedGameVersion = text.length ? text : nil;
     };
     _gameVersionField.textField.returnKeyType = UIReturnKeySearch;
-    [stack addArrangedSubview:[self labeledBlock:@"游戏版本" content:_gameVersionField]];
+    _gameVersionField.onReturn = ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [A2Log log:@"download: 资源搜索游戏版本=%@", self.selectedGameVersion ?: @"(不限)"];
+        [self reload];
+    };
+    [stack addArrangedSubview:_gameVersionField];
 
     // ---- 平台切换 ----
     _platformControl = [self makePlatformControl];
@@ -675,7 +717,7 @@ static NSString *A2PlatformDisplayName(A2ContentPlatform platform) {
     _tableView.delegate = self;
     _tableView.backgroundColor = UIColor.clearColor;
     _tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    _tableView.rowHeight = 120;
+    _tableView.rowHeight = 80;
     _tableView.contentInset = UIEdgeInsetsMake(0, 0, A2SpaceXXL, 0);
     _tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [_tableView registerClass:A2ResourceResultCell.class forCellReuseIdentifier:kResultCellID];

@@ -123,7 +123,7 @@ static NSString *const kFavoriteCellID = @"A2FavoriteCell";
     _tableView.delegate = self;
     _tableView.backgroundColor = UIColor.clearColor;
     _tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
-    _tableView.rowHeight = 92;
+    _tableView.rowHeight = 80;
     _tableView.contentInset = UIEdgeInsetsMake(A2SpaceS, 0, A2SpaceXXL, 0);
     [_tableView registerClass:A2FavoriteCell.class forCellReuseIdentifier:kFavoriteCellID];
     [self.plainContentView addSubview:_tableView];

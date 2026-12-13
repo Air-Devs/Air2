@@ -128,11 +128,23 @@
     [_card addSubview:content];
 
     // ---- 约束 ----
-    // MD3 Dialog 宽度：最小 280，最大 560；这里按屏幕比例给
+    // MD3 Dialog 宽度：最小 280，最大 560；这里按屏幕比例给。
+    //
+    // ★iPhone 竖屏/窄屏冲突★ 原来两条都是 required：
+    //     width >= 320            （required）
+    //     width <= self.width*0.7 （required）
+    //   iPhone 竖屏 390pt 时 0.7×390 = 273 < 320 ⇒ 两条互斥，每次弹窗都刷
+    //   "Unable to simultaneously satisfy constraints"。把「最小宽」降到 750
+    //   让它可让步，再补一条 560 的上限（与 MD3 规范一致），约束集在任何屏宽下都可解。
+    NSLayoutConstraint *minWidth = [_card.widthAnchor constraintGreaterThanOrEqualToConstant:320];
+    minWidth.priority = UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *maxWidth = [_card.widthAnchor constraintLessThanOrEqualToConstant:560];
+
     [NSLayoutConstraint activateConstraints:@[
         [_card.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
         [_card.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [_card.widthAnchor constraintGreaterThanOrEqualToConstant:320],
+        minWidth,
+        maxWidth,
         [_card.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.7],
 
         // 内边距 24
@@ -200,7 +212,9 @@
 #pragma mark - 动画
 
 - (void)animateIn {
-    _card.transform = CGAffineTransformMakeScale(0.85, 0.85);
+    // 「减弱动态效果」：只淡入，不做缩放（与 A2GlassCard / A2PrimaryButton / A2Toast 同一口径）。
+    const BOOL reduceMotion = A2ReduceMotionEnabled();
+    if (!reduceMotion) _card.transform = CGAffineTransformMakeScale(0.85, 0.85);
     self.alpha = 0;
 
     // ★2026-11-07 用户拍板★ 出现：0.32s / damping 0.86 / 初速 0
@@ -217,6 +231,7 @@
 
 - (void)dismiss {
     // ★2026-11-07★ 消失：0.22s / damping 0.95（不回弹、快速收）
+    const BOOL reduceMotion = A2ReduceMotionEnabled();
     [UIView animateWithDuration:0.22
                           delay:0
          usingSpringWithDamping:0.95
@@ -224,7 +239,7 @@
                         options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self.alpha = 0;
-        self.card.transform = CGAffineTransformMakeScale(0.92, 0.92);
+        if (!reduceMotion) self.card.transform = CGAffineTransformMakeScale(0.92, 0.92);
     } completion:^(BOOL finished) {
         [self removeFromSuperview];
     }];

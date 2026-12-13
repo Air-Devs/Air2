@@ -13,7 +13,7 @@
 #import "A2Metrics.h"
 
 /// 图标尺寸 —— ZL2 用 72dp
-static const CGFloat kIconSize = 72;
+static const CGFloat kIconSize = 52;
 
 @interface A2ResourceCard ()
 @property (nonatomic, strong) A2GlassCard *card;
@@ -73,10 +73,13 @@ static const CGFloat kIconSize = 72;
     [self buildIcon];
     [self buildTitleRow];
     [self buildSummaryRow];
-    [self buildTagRow];
     [self setupConstraints];
 
     _tapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap)];
+    // ★默认关闭★：搜索页/收藏页的卡片放在 UITableViewCell 里，靠 didSelectRow 进详情。
+    // 手势一旦识别就会取消 cell 的触摸链，导致只有卡片外那 3pt 缝隙能点进去
+    // （用户反馈：点击范围太小）。只有显式设置 onTap 的宿主（详情页相关推荐）才打开。
+    _tapGesture.enabled = NO;
     [self addGestureRecognizer:_tapGesture];
 
     [self applyTheme];
@@ -125,8 +128,17 @@ static const CGFloat kIconSize = 72;
     [_platformBadge setContentHuggingPriority:UILayoutPriorityRequired
                                       forAxis:UILayoutConstraintAxisHorizontal];
 
+    // 收藏按钮放进标题行最右，省掉原来单独的底部标签行。
+    _favoriteButton = [[A2FavoriteButton alloc] initWithFrame:CGRectZero];
+    __weak typeof(self) weakSelf = self;
+    _favoriteButton.onToggle = ^(BOOL fav) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self.onFavoriteToggle) self.onFavoriteToggle(fav);
+    };
+
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[_titleLabel, _authorDivider, _authorLabel, _platformBadge]];
+                          @[_titleLabel, _authorDivider, _authorLabel, _platformBadge,
+                            _favoriteButton]];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisHorizontal;
     stack.spacing = A2SpaceS;
@@ -143,7 +155,7 @@ static const CGFloat kIconSize = 72;
 - (void)buildSummaryRow {
     _summaryLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _summaryLabel.font = [A2Typography subtitleCard];
-    _summaryLabel.numberOfLines = 2;   // ZL2 最多 2 行
+    _summaryLabel.numberOfLines = 1;   // ZL2 最多 2 行
     _summaryLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [_summaryLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
                                                    forAxis:UILayoutConstraintAxisHorizontal];
@@ -164,31 +176,7 @@ static const CGFloat kIconSize = 72;
     [_downloadLabel setContentHuggingPriority:UILayoutPriorityRequired
                                       forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *downloadStack = [[UIStackView alloc] initWithArrangedSubviews:
-                                  @[_downloadIcon, _downloadLabel]];
-    downloadStack.axis = UILayoutConstraintAxisHorizontal;
-    downloadStack.spacing = 3;
-    downloadStack.alignment = UIStackViewAlignmentCenter;
-    [downloadStack setContentHuggingPriority:UILayoutPriorityRequired
-                                     forAxis:UILayoutConstraintAxisHorizontal];
-
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:
-                        @[_summaryLabel, downloadStack]];
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.spacing = A2SpaceS;
-    row.alignment = UIStackViewAlignmentTop;
-    row.tag = 202;
-    [_card.contentView addSubview:row];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [_downloadIcon.widthAnchor constraintEqualToConstant:13],
-        [_downloadIcon.heightAnchor constraintEqualToConstant:13],
-    ]];
-}
-
-- (void)buildTagRow {
-    // 加载器标签（Fabric/Forge…）—— ZL2 单独列出，不混在分类里
+    // 紧凑模式下，加载器 / 分类 / 已安装徽标并进描述行，不再单独占一行。
     _loaderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _loaderLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightMedium];
     _loaderLabel.numberOfLines = 1;
@@ -199,30 +187,37 @@ static const CGFloat kIconSize = 72;
     _installedBadge = [[A2InstalledBadge alloc] initWithFrame:CGRectZero];
     _installedBadge.installed = NO;
 
-    _favoriteButton = [[A2FavoriteButton alloc] initWithFrame:CGRectZero];
-    __weak typeof(self) weakSelf = self;
-    _favoriteButton.onToggle = ^(BOOL fav) {
-        __strong typeof(weakSelf) self = weakSelf;
-        if (self.onFavoriteToggle) self.onFavoriteToggle(fav);
-    };
+    UIStackView *downloadStack = [[UIStackView alloc] initWithArrangedSubviews:
+                                  @[_downloadIcon, _downloadLabel]];
+    downloadStack.axis = UILayoutConstraintAxisHorizontal;
+    downloadStack.spacing = 3;
+    downloadStack.alignment = UIStackViewAlignmentCenter;
+    [downloadStack setContentHuggingPriority:UILayoutPriorityRequired
+                                     forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *spacer = [[UIStackView alloc] initWithFrame:CGRectZero];
+    UIView *spacer = [[UIView alloc] initWithFrame:CGRectZero];
     [spacer setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];
+    [spacer setContentCompressionResistancePriority:1 forAxis:UILayoutConstraintAxisHorizontal];
 
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:
-                        @[_loaderLabel, _classBadge, spacer, _installedBadge, _favoriteButton]];
+                        @[_summaryLabel, spacer, _loaderLabel, _classBadge,
+                          _installedBadge, downloadStack]];
     row.translatesAutoresizingMaskIntoConstraints = NO;
     row.axis = UILayoutConstraintAxisHorizontal;
     row.spacing = A2SpaceS;
     row.alignment = UIStackViewAlignmentCenter;
-    row.tag = 203;
+    row.tag = 202;
     [_card.contentView addSubview:row];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_downloadIcon.widthAnchor constraintEqualToConstant:13],
+        [_downloadIcon.heightAnchor constraintEqualToConstant:13],
+    ]];
 }
 
 - (void)setupConstraints {
     UIView *titleRow = [_card.contentView viewWithTag:201];
     UIView *summaryRow = [_card.contentView viewWithTag:202];
-    UIView *tagRow = [_card.contentView viewWithTag:203];
 
     [NSLayoutConstraint activateConstraints:@[
         [_card.topAnchor constraintEqualToAnchor:self.topAnchor],
@@ -249,12 +244,8 @@ static const CGFloat kIconSize = 72;
         [summaryRow.leadingAnchor constraintEqualToAnchor:titleRow.leadingAnchor],
         [summaryRow.trailingAnchor constraintEqualToAnchor:titleRow.trailingAnchor],
 
-        // 标签行
-        [tagRow.topAnchor constraintEqualToAnchor:summaryRow.bottomAnchor constant:4],
-        [tagRow.leadingAnchor constraintEqualToAnchor:titleRow.leadingAnchor],
-        [tagRow.trailingAnchor constraintEqualToAnchor:titleRow.trailingAnchor],
-        [tagRow.bottomAnchor constraintLessThanOrEqualToAnchor:_card.contentView.bottomAnchor
-                                                      constant:-2],
+        [summaryRow.bottomAnchor constraintLessThanOrEqualToAnchor:_card.contentView.bottomAnchor
+                                                          constant:-2],
     ]];
 }
 
@@ -327,6 +318,11 @@ static const CGFloat kIconSize = 72;
 }
 
 #pragma mark - 交互
+
+- (void)setOnTap:(void (^)(void))onTap {
+    _onTap = [onTap copy];
+    _tapGesture.enabled = (_onTap != nil);
+}
 
 - (void)handleTap {
     [_impact impactOccurred];

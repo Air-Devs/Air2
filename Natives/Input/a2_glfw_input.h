@@ -46,6 +46,9 @@ void a2_glfw_input_post_char(long window, int codepoint, int mods);
 /// 调用点：A2GlfwView 的 -postCursor:、A2GameHostView 的 sink、A2InputRouter 的退化路径。
 void a2_glfw_input_post_cursor(long window, double x, double y);
 
+/// 按增量投递：从上次投递坐标续接，避免 lastPhysical 跳变。
+void a2_glfw_input_post_cursor_delta(long window, double dx, double dy);
+
 #ifdef __cplusplus
 }
 #endif

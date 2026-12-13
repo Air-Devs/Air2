@@ -44,6 +44,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// 当前是否展开
 @property (nonatomic, assign, readonly, getter=isExpanded) BOOL expanded;
 
+/// 用户是否把抽屉藏到底部（只留 14pt 抓手）
+@property (nonatomic, assign, readonly, getter=isUserHidden) BOOL userHidden;
+
+/// 收起 / 藏到底部；隐藏后仍保留一条抓手，点一下就能拉回来。
+- (void)setUserHidden:(BOOL)userHidden animated:(BOOL)animated;
+
+/// 用户隐藏状态变化（宿主据此显示/隐藏灵动岛）。
+@property (nonatomic, copy, nullable) void (^onUserHiddenChanged)(BOOL userHidden);
+
 /// 由宿主设置的高度约束（供外部拖拽调整）
 @property (nonatomic, strong, nullable) NSLayoutConstraint *heightConstraint;
 

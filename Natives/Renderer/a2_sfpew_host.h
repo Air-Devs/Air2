@@ -63,8 +63,29 @@ int a2_sfpew_host_is_identifier(const char *rendererName);
 /// ★副作用只在「本档位真的要加载」时发生★：写 `SFPEW_EGL` + dlopen。
 int a2_sfpew_host_load(NSString *frameworksPath);
 
+/// ★[A2-SFPEW] 延迟加载闸门★：建 VM 之前一律不 dlopen。
+///   2026-11-01 真机证据：1.16.5 + SFPEW 在建 VM 前加载 6.5MB 的 dylib（含 libc++），
+///   挤掉 libjvm 的映射 ⇒ JNI_CreateJavaVM rc=-12（ENOMEM）。
+///   由 `a2_launch_jvm_with_argv` 在 `a2_vm_create` 成功后调用；此前
+///   `a2_sfpew_host_getprocaddress` 返回 NULL、EGL 入口回退到原后端（预览帧不触发加载）。
+void a2_sfpew_host_arm_load(void);
+
+/// ★[A2-SFPEW] EGL 全量路由前置加载★：老 Air 的 `AMETHYST_SFPEW_EGL_ROUTE=1` 模型
+///   要求 display/config/context/surface/makeCurrent/swap 全部从 SFPEW 的
+///   `eglGetProcAddress` 解析，因此 attach 阶段（建 EGL 前）就必须把 SFPEW 载入。
+///   @return 0 = 已加载；-4 = 没有登记待载；-5 = 加载失败（调用方回退原 EGL）
+int a2_sfpew_host_load_for_egl(void);
+
 /// 已加载的句柄（未加载 ⇒ NULL）。调用点见文件头的「调用点」表（④ 用它注册后端本体）。
 void *a2_sfpew_host_handle(void);
+
+/// ★2026-12-12 lastlog-218★ 手动登记“当前 context”★
+///   SFPEW 的 eglMakeCurrent 在 MG 后端上返回 false（0x3000），不能靠它登记；
+///   但 MG 的 makeCurrent 成功后，必须把同一个 context 告诉 SFPEW，否则它的
+///   dispatch registry 恒空 → LWJGL `GL.createCapabilities` 报 No context。
+///   这里直接调 SFPEW 自己的 sfpewNoteCurrentContext / NoteDispatchCurrentContext /
+///   RegisterContextDispatch(context, Wrapped)。context 必须是 EGLContext 句柄。
+void a2_sfpew_host_note_context(void *context);
 
 // ---------------------------------------------------------------------------
 //  ★[A2-SFPEW] 兼容层（叠加在已选渲染器之上，★默认关★）★

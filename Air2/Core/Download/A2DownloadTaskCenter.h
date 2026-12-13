@@ -32,11 +32,17 @@
 #import <Foundation/Foundation.h>
 #import "A2DownloadTask.h"
 #import "A2DownloadEngine.h"
+#import "A2GameInstaller.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 /// 任务集合发生变化（新增/进度/状态）时广播。UI 收到后重新取 allTasks 刷新。
 extern NSNotificationName const A2DownloadTasksDidChangeNotification;
+
+/// 某个任务结束（完成/失败）时广播一次，供全局 Toast 提示。
+/// userInfo 里的任务对象见 A2DownloadTaskDidFinishTaskKey。
+extern NSNotificationName const A2DownloadTaskDidFinishNotification;
+extern NSString *const A2DownloadTaskDidFinishTaskKey;
 
 @interface A2DownloadTaskCenter : NSObject
 
@@ -64,7 +70,30 @@ extern NSNotificationName const A2DownloadTasksDidChangeNotification;
                resourceVersion:(nullable NSString *)resourceVersion
                     completion:(nullable void (^)(BOOL success, NSError * _Nullable error))completion;
 
-/// 运行中 → 暂停；暂停 → 继续
+/// 游戏版本安装任务（A2InstallRequest 由调用方填好 mcVersion / loader / gameHome）。
+/// 安装器由任务中心持有，离开安装页也会继续跑；进度同时写入任务记录。
+- (NSString *)enqueueGameInstallWithTitle:(NSString *)title
+                                 subtitle:(nullable NSString *)subtitle
+                                  request:(A2InstallRequest *)request
+                          resourceVersion:(nullable NSString *)resourceVersion
+                                 progress:(nullable void (^)(A2InstallStage stage,
+                                                             double progress,
+                                                             NSString *message))progress
+                               completion:(nullable void (^)(BOOL success,
+                                                             NSError * _Nullable error))completion;
+
+/// 整合包安装任务（zip 已在本地）。
+- (NSString *)enqueueModPackInstallWithTitle:(NSString *)title
+                                    subtitle:(nullable NSString *)subtitle
+                                     zipPath:(NSString *)zipPath
+                                 versionName:(nullable NSString *)versionName
+                             resourceVersion:(nullable NSString *)resourceVersion
+                                    progress:(nullable void (^)(double progress,
+                                                                NSString *message))progress
+                                  completion:(nullable void (^)(BOOL success,
+                                                                NSError * _Nullable error))completion;
+
+/// 运行中 → 暂停；暂停 → 继续（安装任务不支持暂停，调用无效果）
 - (void)togglePauseTaskWithID:(NSString *)taskID;
 /// 仅失败/取消的任务可重试：用原始请求重下
 - (void)retryTaskWithID:(NSString *)taskID;

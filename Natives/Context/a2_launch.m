@@ -29,6 +29,10 @@
 //   「等待 JIT」窗同一个实现），且开关键的定义也只有 Support 一处。
 #import "A2JITEnabler.h"
 
+// ★[A2-SFPEW] 建 VM 后才允许 dlopen（转调 Natives/Renderer/a2_sfpew_host.m）。
+//   不 import 头文件：本文件在 Context 层，只依赖一条无参数入口，避免把 Renderer 头带进编译单元。
+extern void a2_sfpew_host_arm_load(void);
+
 #include <stdlib.h>
 #include <limits.h>
 
@@ -206,29 +210,10 @@ static int a2_run_main(JNIEnv *env, NSString *mainClass, NSArray<NSString *> *ar
         int cdrc = chdir(a2gd.UTF8String);
         a2_log_f(@"[RT-P1] chdir(gameDir) rc=%d path=%s", cdrc, a2gd.UTF8String);
 
-        // ★自动修复 usercache.json★（真机 1.7.10/1.12.2 崩溃根因）：
-        //   这个文件必须是 JSON 对象；若是数组/坏格式，MC 的 gson 会抛
-        //   "Expected BEGIN_OBJECT but was STRING" ⇒ 直接崩在 Main.main。
-        //   处理：备份成 .bak，再写一个合法的 {}（MC 自己会补内容）。
-        {
-            NSString *uc = [a2gd stringByAppendingPathComponent:@"usercache.json"];
-            NSData *ucData = [NSData dataWithContentsOfFile:uc];
-            BOOL needFix = NO;
-            if (ucData.length == 0) {
-                needFix = YES;
-            } else {
-                id ucObj = [NSJSONSerialization JSONObjectWithData:ucData options:0 error:nil];
-                if (![ucObj isKindOfClass:NSDictionary.class]) needFix = YES;
-            }
-            if (needFix) {
-                NSString *bak = [uc stringByAppendingPathExtension:@"bak"];
-                [NSFileManager.defaultManager removeItemAtPath:bak error:nil];
-                [NSFileManager.defaultManager moveItemAtPath:uc toPath:bak error:nil];
-                [[@"{}" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:uc atomically:YES];
-                a2_log_f(@"[RT-P1] usercache.json 非法 ⇒ 已备份为 .bak 并重建 {}");
-            }
-        }
-
+        // ★2026-12-12★ 旧这里把 usercache.json 当“必须是 JSON 对象”修成 {}，
+        //   但 1.13+ 的 UserCache 期望数组 ⇒ 每次启动都把合法数组毁掉，创建世界时
+        //   integrated server 抛 Expected BEGIN_ARRAY。修复已上移到 A2LaunchSession
+        //   的 A2RepairJsonListFiles（1.13+ 写 []；≤1.12.2 完全不碰）。
         // ★一次性诊断(73b4dc7+)★：MC 用 gson 读某个 JSON 时拿到的是字符串 ⇒
         //   扫 gameDir 下所有 *.json，把「以引号开头 / 解析失败」的文件指名道姓打出来。
         NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithObject:a2gd];
@@ -587,6 +572,11 @@ int a2_launch_jvm_with_argv(int argc, const char *const argv[], A2LaunchInput in
     }
     gA2JvmCreated = 1;
     a2_log_f(@"[RT-P1] R2 VM ready: usedVer=0x%08x", (unsigned)usedVer);
+
+    // ★[A2-SFPEW] 建 VM 成功之后才放行 SFPEW 的 dlopen★：6.5MB 的 dylib（含 libc++）在
+    //   JNI_CreateJavaVM 之前加载会挤掉 libjvm 的映射（2026-11-01 真机 rc=-12）⇒ 延迟到这里。
+    //   没有登记待载（未选 SFPEW）时是空操作。
+    a2_sfpew_host_arm_load();
 
     // ★2026-10-18★ JNIEnv 是【每线程私有】的：VM 是在专用大栈线程上创建的，那个 env 只对
     //   创建线程有效。本线程（dispatch 线程）必须 AttachCurrentThread 才能拿到可用 env，
