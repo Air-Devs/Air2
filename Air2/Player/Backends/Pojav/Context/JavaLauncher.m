@@ -1431,7 +1431,13 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
                 return 1;
             }
         }
-        if ((uint32_t)result != 0x690000E0) {
+        BOOL a2JitPrearmed = (getenv("A2_JIT_PREARMED") != NULL);
+        if ((uint32_t)result != 0x690000E0 && a2JitPrearmed) {
+            // ★B-4.7 补（2026-12-13 真机）★：自研链闸门已下发 UniversalJIT26Extension，
+            //   0x69 的语义从「回哨兵」变成「真建区」⇒ 返回的是建好的地址，不是 0x690000E0。
+            //   ★这里绝不能 munmap★：那个地址就是刚建好的 JIT 区，释放掉等于自己拆台。
+            NSLog(@"[JIT-WAIT] A2_JIT_PREARMED=1 ⇒ 0x69 返回 %p（非哨兵，universal 脚本已建区）", result);
+        } else if ((uint32_t)result != 0x690000E0) {
             munmap(result, getpagesize());
             // legacy script 只允许调用一次 breakpoint，必须切换到 UniversalJIT26
             NSString *inBundleScriptPath = [NSBundle.mainBundle pathForResource:@"UniversalJIT26" ofType:@"js"];

@@ -55,6 +55,13 @@
         return A2PojavCoordinatorErrorBadInput;
     }
 
+    // ★JIT 预武装标记（2026-12-13 真机）★
+    //   本仓的自研链闸门（`A2LaunchSession` 的 JIT 段）已经做完「拿哨兵 0x690000E0
+    //   + 下发 UniversalJIT26Extension.js」两步，0x69 的语义已从「回哨兵」变成
+    //   「真建区」。`JavaLauncher` 不知道这件事，会把非哨兵返回值误判成 legacy 脚本
+    //   并拒绝启动（真机 14:13 的 rc=1 正是它）。这个标记就是那一句话的通知。
+    setenv("A2_JIT_PREARMED", "1", 1);
+
     // ---- ③ 前置绑定：环境字典 + profile 写盘（PHASE3 §6.1 的 1/2 步） ----
     A2PojavSessionBinder *binder =
         [A2PojavSessionBinder binderWithVersionID:versionID
