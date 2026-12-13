@@ -38,7 +38,13 @@
 #import "A2JavaRuntimeCatalog.h"
 #import "A2LaunchContract.h"
 
-#import <Security/Security.h>
+// ★SecTask 是 Security.framework 的 SPI（未公开头）★：`SecTaskRef` / `SecTask.h`
+//  在公开 SDK 里不存在，写上会直接编不过（`unknown type name 'SecTaskRef'`）。
+//  按老线 `Air1/Natives/utils.m:24-25` 的口径**手写原型**，参数用 `void *`，
+//  不引任何私有头 —— 这样公开 SDK 也能编，且符号在运行期由 Security.framework 提供。
+CFTypeRef SecTaskCopyValueForEntitlement(void *task, NSString *entitlement,
+                                         CFErrorRef _Nullable *error);
+void *SecTaskCreateFromSelf(CFAllocatorRef allocator);
 
 #pragma mark - 通用对象读写
 
@@ -73,22 +79,35 @@ void setPrefObject(NSString *key, id value) {
 BOOL getEntitlementValue(NSString *key) {
     if (key.length == 0) return NO;
 
-    // 沙盒里读自己的 entitlements 需要 SecTask —— `SecTaskCreateFromSelf` 在 iOS 上
-    // 是公开 API（与上游 JavaLauncher 的用法一致）。读不到就返回 NO，
-    // ★不要猜 YES★：`increased-memory-limit` 被误判为 YES 会让 JVM 按更大堆启动，
-    // 最终由 jetsam 静默杀掉（无崩溃报告、日志突然截断）。
-    SecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
-    if (task == NULL) return NO;
+    // 沙盒里读自己的 entitlements 走 SecTask（SPI，原型见文件头）。
+    // 读不到就返回 NO，★不要猜 YES★：`increased-memory-limit` 被误判为 YES
+    // 会让 JVM 按更大堆启动，最终由 jetsam 静默杀掉（无崩溃报告、日志突然截断）。
+    //
+    // ★三个细节照老线（Air1/Natives/utils.m:32-60）抄，不要"简化"★：
+    //   ① SecTask 只建一次，查询完就放（旧实现建了两个、释放第一个 ⇒ 泄漏）；
+    //   ② 先算后放 —— 先 CFRelease(value) 再读它 = use-after-free（时真时假，无法复现）；
+    //   ③ 字符串按真值判定 —— 侧载模板预写了 `custom_trust="PMAP_CS_APP_STORE"`，
+    //      一律当 YES 会让「是否已授予」恒定真。
+    void *secTask = SecTaskCreateFromSelf(NULL);
+    if (secTask == NULL) return NO;
 
-    CFTypeRef value = SecTaskCopyValueForEntitlement(task, (__bridge CFStringRef)key, NULL);
-    CFRelease(task);
+    CFTypeRef value = SecTaskCopyValueForEntitlement(secTask, key, NULL);
+    CFRelease(secTask);
     if (value == NULL) return NO;
 
     BOOL granted = NO;
-    if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
-        granted = CFBooleanGetValue((CFBooleanRef)value) ? YES : NO;
-    } else if (CFGetTypeID(value) == CFStringGetTypeID()) {
-        granted = [(__bridge NSString *)value boolValue];
+    id obj = (__bridge id)value;
+    if ([obj isKindOfClass:NSNumber.class]) {
+        granted = [(NSNumber *)obj boolValue];
+    } else if ([obj isKindOfClass:NSString.class]) {
+        NSString *s = [(NSString *)obj lowercaseString];
+        granted = (s.length > 0)
+            && ![s isEqualToString:@"false"]
+            && ![s isEqualToString:@"0"]
+            && ![s isEqualToString:@"no"];
+    } else {
+        // 其余非空非布尔值（数组/字典/日期…）保持老线口径：视为已授予。
+        granted = YES;
     }
     CFRelease(value);
     return granted;

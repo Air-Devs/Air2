@@ -8,6 +8,7 @@
 //
 
 #import "A2JvmHost.h"
+#import "A2Log.h"
 
 NSString *const A2JvmHostErrorDomain = @"A2JvmHostErrorDomain";
 
@@ -37,6 +38,16 @@ static BOOL gA2HostMarked = NO;
 + (BOOL)jvmAlreadyCreated {
     if (gA2Ops.created != NULL && gA2Ops.created()) return YES;
     return gA2HostMarked;
+}
+
++ (void)markExternalJvmCreated {
+    // 两个记账都要写：
+    //   · native 的（`a2_launch_mark_jvm_created`）—— UI 的「请重启 App」判据读它；
+    //   · host 自己的（`gA2HostMarked`）—— native 未注入时的兜底，且能立刻拦住
+    //     「同一瞬间连点两次」这种 native 端慢半拍的情况。
+    if (gA2Ops.markCreated != NULL) gA2Ops.markCreated();
+    gA2HostMarked = YES;
+    [A2Log log:@"[A2JVM] 外部建 VM 已记账（Pojav 链自走 pJLI_Launch，不经 launchWithArgv）"];
 }
 
 + (void)resetForTesting {

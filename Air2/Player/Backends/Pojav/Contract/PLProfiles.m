@@ -39,7 +39,10 @@
 
 #include <stdlib.h>
 
-#import "PojavProfileProjection.h"
+// ★不 import `PojavProfileProjection.h`★：本类只读盘，合并已经由协调方在写盘前做完
+// （见文件头）。引它会把「合并」这条依赖也带进主 target 的编译面，而本文件一次都不调它
+// —— 2026-12-13 的 B-4.5 编译错（'PojavProfileProjection.h' file not found）就是
+// 这么来的：白名单只放行 5 个文件，投影的头不在工程里。
 
 static NSString *const kPLProfilesFileName = @"launcher_profiles.json";
 static NSString *const kPLProfilesSelectedKey = @"selectedProfile";

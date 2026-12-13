@@ -120,6 +120,18 @@ typedef struct {
 /// native 未注入时退化为 host 自己的记账（避免"没注入就当没建过"导致二次建 VM）。
 + (BOOL)jvmAlreadyCreated;
 
+/// ★外部建 VM 的记账（Pojav 链唯一入口）★ —— 不启动、不碰 argv，只置位。
+///
+/// 为什么需要它：Pojav 的 `JavaLauncher` **必须保留自己的 `pJLI_Launch`**：
+/// 上游靠 `-XstartOnFirstThread` 在主线程建 VM，而 native 的二段式通道
+/// （`a2_jli_launch.m:318`）会把该标志过滤掉 —— 那是 self 链的形状，
+/// 对 Pojav 是反的（ADR-036 已把这层差别记下来）。
+///
+/// 所以 Pojav 不走 `launchWithArgv:`，但「一个进程只建一次 VM」的真值仍必须只有一处：
+/// 否则 Pojav 建完之后 `+jvmAlreadyCreated` 还是 NO，用户再点一次启动就是二次建 VM
+/// （SIGTRAP，日志里只有一行 "JVM has already been created"）。
++ (void)markExternalJvmCreated;
+
 /// 启动 JVM（★全工程唯一调用 `a2_launch_jvm_with_argv` 的地方★）。
 ///
 /// @param argv   含 `argv[0]`（`<javaHome>/bin/java`）。指针只需在调用期间有效。

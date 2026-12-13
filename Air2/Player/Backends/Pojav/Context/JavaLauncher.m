@@ -61,6 +61,11 @@
 #import "PLLogOutputView.h"
 #import "PLProfiles.h"
 #import "AmeLaunchProgress.h"
+// ★B-4.6：只借 host 的「进程内只建一次 VM」记账与守卫★（不换启动通道）——
+//   Pojav 必须保留自己的 pJLI_Launch：上游靠 -XstartOnFirstThread 在主线程建 VM，
+//   而 native 的二段式通道会把该标志过滤掉（a2_jli_launch.m:318），那是 self 的形状。
+//   详见 A2JvmHost.h 的 +markExternalJvmCreated 注释与 ADR-036。
+#import "A2JvmHost.h"
 
 // JavaLauncher.h 里是 extern 声明，这里给唯一定义
 JLI_Launch_func *pJLI_Launch = 0;
@@ -1277,7 +1282,11 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     // 防御检查：headless JVM（Forge/NeoForge 直装 processors 阶段）已在当前进程
     // 创建过 JVM。进程内 JVM 只能创建一次，再次 JLI_Launch 必然崩溃。
     // 提示用户重启 app 后再启动游戏。
-    if (gJvmUsedInProcess) {
+    //
+    // ★B-4.6 补一条★：`gJvmUsedInProcess` 只记「本文件」两次启动；
+    //   如果这一轮里先走过 self 链（`a2_launch_jvm_with_argv` 建过 VM），
+    //   它不知道 ⇒ 这里补问 host（native 记账）。两条合起来才是「进程内只建一次」。
+    if (gJvmUsedInProcess || [A2JvmHost jvmAlreadyCreated]) {
         UIKit_returnToSplitView();
         showDialog(localize(@"Error", nil),
             @"A Java runtime was used by the mod installer in this session. "
@@ -2813,6 +2822,10 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
 
     // 标记进程内 JVM 已创建（此后任何 JLI_Launch 都会崩溃，需重启 app）
     gJvmUsedInProcess = YES;
+    // ★同一件事必须在 host 那边也记一次★：UI 的「请重启」判据读的是
+    //   `a2_launch_jvm_created()`，而它只被 self 链的 native 入口置位。
+    //   少了这一行，Pojav 建完 VM 后判据仍是 0 ⇒ 再点一次启动 = 二次建 VM。
+    [A2JvmHost markExternalJvmCreated];
 
     // ★ [LAUNCH-PROGRESS] 阶段7/8：等待游戏画面。
     //   JLI_Launch 起 JVM 后本线程即阻塞在这个调用里，直到 MC 出首帧
@@ -3515,6 +3528,7 @@ int launchHeadlessJVM(NSString *mainClass, NSArray<NSString *> *args, int minJav
 
     // 标记进程内 JVM 已创建（此后任何 JLI_Launch 都会崩溃，需重启 app）
     gJvmUsedInProcess = YES;
+    [A2JvmHost markExternalJvmCreated];   // ★同 launchJVM：host 记账见那里的注释★
 
     int ret = pJLI_Launch(++margc, margv,
                    0, NULL,

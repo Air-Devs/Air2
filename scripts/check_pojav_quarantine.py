@@ -99,6 +99,9 @@ def include_dirs():
     #   而给出红绿判断的是语法门 —— 两边必须同时补。
     dirs.append(os.path.join(ROOT, "Air2", "Core", "Settings"))
     dirs.append(os.path.join(ROOT, "Air2", "Core", "Version"))
+    # ★B-4.6★：`JavaLauncher.m` 要借 `A2JvmHost` 的「进程内只建一次 VM」记账。
+    #   它是 Player 层的纯逻辑类（不碰 UI/App），R2 不拦。
+    dirs.append(os.path.join(ROOT, "Air2", "Player", "Jvm"))
     return dirs
 
 
