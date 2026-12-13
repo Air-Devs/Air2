@@ -43,6 +43,16 @@
 #import "A2LegacyAssetsMapper.h"    // Core/Version —— 远古资源映射（virtual / map_to_resources）
 #import "A2ModScanner.h"            // Core/Addons —— ★[A2-SFPEW] 兼容层的 FPE 模组检测（读 mods 目录的 mod id）★
 #import "A2LocalMod.h"              // Core/Addons —— 同上（modID / isEnabled）
+// ★[A2-BACKEND] 分流（B-4.7，2026-12-13）★
+//   前四个是纯逻辑层的「版本 → 后端」决策；后两个是 Pojav 侧的入口。
+//   ★R1 不拦 `A2Pojav*` 前缀★：`verify_backend_boundary.py` 的标识符表只认上游名字
+//   （PojavLauncher / CallbackBridge_ / egl_bridge / SurfaceViewController / PLProfiles…）。
+#import "A2BackendFacts.h"
+#import "A2BackendPolicy.h"
+#import "A2BackendMatrix.h"
+#import "A2BackendCapabilities.h"
+#import "A2PojavBackendDiagnostics.h"
+#import "A2PojavLaunchCoordinator.h"
 #import "A2PluginBootGuard.h"       // ★插件 P1 第⑤块★ 启动看门狗（marker 写在建 VM 之前、首帧到了才清）
 #import "A2PluginLaunchMerge.h"     // ★P3c-2★ 插件启动参数合并结果 / 注入开关（默认 ON）
 #import "A2PluginLaunchStateStore.h" // ★P3c-1★ launchStateSink 快照 + 启用/权限资格过滤
@@ -786,6 +796,77 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
                                                       : @"runtime.source.default")];
     [A2Log log:@"[A2-JRE] chosen=%@(源: %@; source=%@)",
                  jreDir, jreSourceWord, jreSource];
+
+    // ========================================================================
+    // ★[A2-BACKEND] 后端分流（B-4.7 接线，2026-12-13）★
+    // ------------------------------------------------------------------------
+    // 两个条件缺一不可：
+    //   ① 诊断开关 `backend.pojav.enabled` 为真（默认关 ⇒ 生产行为逐字不变）；
+    //   ② `A2BackendPolicy` 对「本版本 + 本 JRE」选中的是 pojav。
+    // 只有两条都成立才走协调方；否则继续走下面的自研链，一行都不动。
+    //
+    // ★为什么放在这里★：这是全流程里第一次同时拿到「版本 + gameDir + javaHome」的位置
+    //   （决策要这三样）。再往后就进了自研链专属的 plan / 建 VM 段。
+    //
+    // ★为什么先判开关再算决策★：决策是纯函数但会打判据行；关着的时候连这一行
+    //   都不该出现，否则日志里会多出一条「用户没开也会看到」的分流记录。
+    // ========================================================================
+    if ([A2PojavBackendDiagnostics isEnabled]) {
+        A2BackendFacts *facts = [[A2BackendFacts alloc] init];
+        facts.versionID = version.name;
+        facts.javaMajor = [A2BackendMatrix javaMajorForVersionID:version.name];
+        facts.javaInstalled = [A2JavaRuntimeCatalog isUsableJavaHome:javaHome];
+        facts.lwjglMajor = [A2BackendMatrix lwjglMajorForVersionID:version.name];
+
+        A2BackendDecision *decision = [A2BackendPolicy decideWithFacts:facts];
+        [A2Log criterion:@"[A2-BACKEND] decision=%@ reason=%@ javaMajor=%ld lwjgl=%ld jre=%@",
+         decision.chosenBackendID ?: @"(nil)", decision.reasonCode,
+         (long)decision.javaMajor, (long)decision.lwjglMajor, jreDir];
+
+        // ★不在本层比常量（R4）★：`A2BackendIDPojav` 只许策略层/适配层出现。
+        if ([A2BackendPolicy decisionIsPojav:decision]) {
+            // ★pojavHome 的约定★：`<Documents>/pojav`。上游把 POJAV_HOME 当「应用私有根」，
+            //   里面放 instances/、latestlog.txt、MG/ —— 放 Documents 才会随 iTunes 备份。
+            NSString *pojavHome = [[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                                        NSUserDomainMask, YES) firstObject]
+                                   stringByAppendingPathComponent:@"pojav"];
+            A2Account *account = A2AccountManager.shared.currentAccount;
+            NSString *accountName = account.username.length ? account.username : @"Player";
+
+            CGSize points = UIScreen.mainScreen.bounds.size;
+            CGFloat scale = UIScreen.mainScreen.scale > 0 ? UIScreen.mainScreen.scale : 1.0;
+            int pxW = (int)lround(points.width * scale);
+            int pxH = (int)lround(points.height * scale);
+
+            [A2Log criterion:@"[A2-BACKEND] ★分流到 Pojav★ version=%@ jre=%@ home=%@ %dx%d",
+             version.name, jreDir, pojavHome, pxW, pxH];
+
+            // 阻塞到游戏结束（与上游 launchJVM 同语义；主线程是 -XstartOnFirstThread 的要求）。
+            int rc = [A2PojavLaunchCoordinator launchWithVersionID:version.name
+                                                           gameDir:gameDir
+                                                         pojavHome:pojavHome
+                                                      instanceName:version.name
+                                                       accountName:accountName
+                                                         accountID:accountName
+                                                          javaHome:javaHome
+                                                         javaMajor:decision.javaMajor
+                                                        rendererID:renderer.identifier
+                                                          javaArgs:nil
+                                                       graphicsApi:nil
+                                                          serverIP:nil
+                                                             width:pxW
+                                                            height:pxH];
+
+            finish(rc == 0, rc, rc == 0
+                   ? @"Pojav 会话已结束"
+                   : [NSString stringWithFormat:@"Pojav 启动失败 rc=%d（原因见 [POJAV-LAUNCH] / [POJAV-PREP] 行）", rc]);
+            return;
+        }
+
+        // 开关开着但这次不该走 pojav（版本段只允许 self）⇒ 明确记一行，继续自研链。
+        [A2Log criterion:@"[A2-BACKEND] 开关=开但本次决策≠pojav（%@）⇒ 继续走自研链",
+         decision.chosenBackendID ?: @"(不可启动)"];
+    }
 
     // ========================================================================
     // ★[FRAME-PERF] 渲染分辨率倍率：用户选择 → 启动链的表面尺寸★

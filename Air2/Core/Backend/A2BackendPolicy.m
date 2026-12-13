@@ -261,4 +261,9 @@ NSString *const A2BackendReasonFactsInvalid         = @"facts.invalid";
                                                  reasonDetail:detail];
 }
 
+
++ (BOOL)decisionIsPojav:(nullable A2BackendDecision *)decision {
+    return [decision.chosenBackendID isEqualToString:A2BackendIDPojav];
+}
+
 @end

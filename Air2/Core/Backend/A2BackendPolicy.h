@@ -116,6 +116,13 @@ FOUNDATION_EXPORT NSString *const A2BackendReasonFactsInvalid;          // 事�
 /// 便利入口：capabilities 取 `[A2BackendCapabilities registry]`。
 + (A2BackendDecision *)decideWithFacts:(A2BackendFacts *)facts;
 
+/// 这次决策选中的是不是 pojav？
+///
+/// ★为什么需要它★：`A2BackendIDPojav` 这个常量按 R4 只许出现在策略层与适配层；
+/// `A2LaunchSession` 是启动编排层，直接比字符串会触边界检查。
+/// 把「比较」收在策略层，调用方只问一个是非题 —— 常量仍然只有一处真相。
++ (BOOL)decisionIsPojav:(nullable A2BackendDecision *)decision;
+
 @end
 
 NS_ASSUME_NONNULL_END
