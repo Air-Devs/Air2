@@ -24,6 +24,13 @@
 
 #import "A2PojavSessionBinder.h"
 #import "JavaLauncher.h"
+// ★判据行走 A2Log，不走 NSLog★（2026-12-13 真机）：
+//   真机日志里 `[A2-BACKEND] ★分流到 Pojav★` 之后直接就是
+//   `[JavaLauncher] Beginning JVM launch`，中间本文件那几行 NSLog 一条都没有
+//   —— 于是「协调方到底跑没跑、卡在哪一步」在设备上无法判断。
+//   A2Log 是双写的（文件 + 控制台），也是本仓所有判据行的统一出口；
+//   协调方的每一步都必须能在 lastlog 里被 grep 到。
+#import "A2Log.h"
 
 @implementation A2PojavLaunchCoordinator
 
@@ -43,15 +50,15 @@
                     height:(int)height {
     // ---- ① 主线程：不是风格问题，是 `-XstartOnFirstThread` 的硬要求 ----
     if (!NSThread.isMainThread) {
-        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：非主线程调用（Pojav 必须在 thread 0 建 VM）");
+        [A2Log criterion:@"[POJAV-LAUNCH] ★拒绝启动★：非主线程调用（Pojav 必须在 thread 0 建 VM）"];
         return A2PojavCoordinatorErrorNotMain;
     }
 
     // ---- ② 预检：缺任何一项都不该走到这里（上游会在很深的地方失败） ----
     if (versionID.length == 0 || accountID.length == 0 ||
         gameDir.length == 0 || javaHome.length == 0) {
-        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：入参缺失（version=%d account=%d gameDir=%d javaHome=%d）",
-              versionID.length > 0, accountID.length > 0, gameDir.length > 0, javaHome.length > 0);
+        [A2Log criterion:@"[POJAV-LAUNCH] ★拒绝启动★：入参缺失（version=%d account=%d gameDir=%d javaHome=%d）",
+         versionID.length > 0, accountID.length > 0, gameDir.length > 0, javaHome.length > 0];
         return A2PojavCoordinatorErrorBadInput;
     }
 
@@ -83,13 +90,13 @@
                                       graphicsApi:graphicsApi
                                          serverIP:serverIP];
     if (binder == nil) {
-        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：会话绑定构造失败（版本 ID 为空）");
+        [A2Log criterion:@"[POJAV-LAUNCH] ★拒绝启动★：会话绑定构造失败（版本 ID 为空）"];
         return A2PojavCoordinatorErrorBadInput;
     }
 
-    NSLog(@"[POJAV-PREP] %@", [binder criterionLine]);
+    [A2Log criterion:@"[POJAV-PREP] %@", [binder criterionLine]];
     for (NSString *problem in binder.errors) {
-        NSLog(@"[POJAV-PREP] error: %@", problem);
+        [A2Log criterion:@"[POJAV-PREP] error: %@", problem];
     }
     if (binder.errors.count > 0) {
         // ★不吞错★：环境不对时 JVM 照样能建、能跑一阵，然后以「存档在别处」
@@ -100,14 +107,14 @@
     // ---- ④ setenv：必须在建 VM 之前（JVM 继承进程环境，晚一步就设不进去） ----
     NSDictionary<NSString *, NSString *> *changes = [binder applyEnvironment];
     for (NSString *key in [changes.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        NSLog(@"[POJAV-PREP] env %@: %@", key, changes[key]);
+        [A2Log criterion:@"[POJAV-PREP] env %@: %@", key, changes[key]];
     }
 
     // ---- ⑤ launcher_profiles.json 写一次 ----
     NSError *writeError = nil;
     if (![binder writeProfilesWithError:&writeError]) {
-        NSLog(@"[POJAV-LAUNCH] ★拒绝启动★：launcher_profiles.json 写盘失败：%@",
-              writeError.localizedDescription ?: @"(未给原因)");
+        [A2Log criterion:@"[POJAV-LAUNCH] ★拒绝启动★：launcher_profiles.json 写盘失败：%@",
+         writeError.localizedDescription ?: @"(未给原因)"];
         return A2PojavCoordinatorErrorWrite;
     }
 
@@ -120,13 +127,13 @@
     //   `NoSuchFileException: 26.2`（PojavLauncher 把它当 jar 路径）。
     //   字典只需带 `id`：Java 侧按 `<POJAV_GAME_DIR>/versions/<id>/<id>.json` 自己读版本。
     NSDictionary *launchTarget = @{ @"id": versionID };
-    NSLog(@"[POJAV-LAUNCH] 交给 launchJVM：version=%@ java=%ld %dx%d account=%@ target=dict",
-          versionID, (long)javaMajor, width, height, accountID);
+    [A2Log criterion:@"[POJAV-LAUNCH] 交给 launchJVM：version=%@ java=%ld %dx%d account=%@ target=dict",
+     versionID, (long)javaMajor, width, height, accountID];
 
     int rc = launchJVM(accountID, launchTarget, width, height, (int)javaMajor);
 
     // 正常路径不会走到这里（JVM 里 exit / pthread_exit 终结）。走到这里说明启动失败。
-    NSLog(@"[POJAV-LAUNCH] launchJVM 返回 rc=%d（正常运行时不会返回）", rc);
+    [A2Log criterion:@"[POJAV-LAUNCH] launchJVM 返回 rc=%d（正常运行时不会返回）", rc];
     return rc;
 }
 
