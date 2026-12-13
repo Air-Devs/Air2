@@ -84,6 +84,23 @@ Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补�
 `Contract/AmeLaunchProgress.m`（阶段上报）、`Renderer/ZinkConfig.m`（渲染器环境注入）。
 判据是链接错误里的 undefined symbol，不是「看着相关」。
 
+### 3.0 当前白名单（9 个，2026-12-13）
+
+| 文件 | 为什么必须进 |
+|---|---|
+| `Context/JavaLauncher.m` | 跑 MC 的启动器本体 |
+| `Contract/LauncherPreferences.m` | 新写壳（偏好 5 函数 + JRE 选择 + entitlements） |
+| `Contract/PLProfiles.m` | 新写壳（读 `launcher_profiles.json`） |
+| `Support/PLLogOutputView.m` | 新写桩（只 `handleExitCode:`） |
+| `Support/ios_uikit_bridge.m` | 新写桩（3 个符号） |
+| `Contract/utils.m` | `localize()` 等 22 处调用（2187 行，依赖只有系统头 + `jni.h` + 偏好壳） |
+| `Contract/AmeLaunchProgress.m` | 启动阶段上报（`AmeLaunchProgressSetStage`） |
+| `Renderer/ZinkConfig.m` | 渲染器环境 getter（JavaLauncher 调它） |
+| `PojavMemoryProjection.m` | 内存档位（ADR-030 的投影，不是上游 `A2MemorySettings`） |
+
+★头搜索路径也要放行隔离区根目录★：`PojavMemoryProjection.h` / `PojavProfileProjection.h`
+不在任何子目录 —— 2026-12-13 的编译错 `'PojavMemoryProjection.h' file not found` 就是漏了这条。
+
 ---
 
 ## 3.1 已知的两处编译错（2026-12-13，已修）

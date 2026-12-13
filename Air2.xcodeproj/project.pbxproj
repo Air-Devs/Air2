@@ -137,6 +137,7 @@
 		82150FB3AEDED9B15AEAFEFD /* AmeLaunchProgress.m in Sources */ = {isa = PBXBuildFile; fileRef = 034551BCA881AD2AD4E5BE25 /* AmeLaunchProgress.m */; };
 		25B86BE25C8B6900C93A97A7 /* LauncherPreferences.m in Sources */ = {isa = PBXBuildFile; fileRef = F39062323458CCFEBE2550A8 /* LauncherPreferences.m */; };
 		853AEAE86D0BCFC1E3FE77DD /* PLProfiles.m in Sources */ = {isa = PBXBuildFile; fileRef = 659EC68ED902AE584F3E50BF /* PLProfiles.m */; };
+		353838A36900C9001614EC4C /* PojavLegacyCompat.m in Sources */ = {isa = PBXBuildFile; fileRef = C03F426CBFA151B8E24DC873 /* PojavLegacyCompat.m */; };
 		A6F3AEFFA0065B6743BF2085 /* utils.m in Sources */ = {isa = PBXBuildFile; fileRef = F13D2A2690316C9541F1CBC5 /* utils.m */; };
 		BD097C0EE55D39B729DEBECB /* PojavMemoryProjection.m in Sources */ = {isa = PBXBuildFile; fileRef = 0AAB0EC86CBEE430391C2E73 /* PojavMemoryProjection.m */; };
 		E952CFDD8FAE6547D9A61C2B /* ZinkConfig.m in Sources */ = {isa = PBXBuildFile; fileRef = 6D88FE676A6B2909FC47938C /* ZinkConfig.m */; };
@@ -445,6 +446,7 @@
 		034551BCA881AD2AD4E5BE25 /* AmeLaunchProgress.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "AmeLaunchProgress.m"; sourceTree = "<group>"; };
 		F39062323458CCFEBE2550A8 /* LauncherPreferences.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "LauncherPreferences.m"; sourceTree = "<group>"; };
 		659EC68ED902AE584F3E50BF /* PLProfiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PLProfiles.m"; sourceTree = "<group>"; };
+		C03F426CBFA151B8E24DC873 /* PojavLegacyCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PojavLegacyCompat.m"; sourceTree = "<group>"; };
 		F13D2A2690316C9541F1CBC5 /* utils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "utils.m"; sourceTree = "<group>"; };
 		0AAB0EC86CBEE430391C2E73 /* PojavMemoryProjection.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PojavMemoryProjection.m"; sourceTree = "<group>"; };
 		6D88FE676A6B2909FC47938C /* ZinkConfig.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "ZinkConfig.m"; sourceTree = "<group>"; };
@@ -1938,6 +1940,7 @@
 				034551BCA881AD2AD4E5BE25 /* AmeLaunchProgress.m */,
 				F39062323458CCFEBE2550A8 /* LauncherPreferences.m */,
 				659EC68ED902AE584F3E50BF /* PLProfiles.m */,
+				C03F426CBFA151B8E24DC873 /* PojavLegacyCompat.m */,
 				F13D2A2690316C9541F1CBC5 /* utils.m */,
 				FEB79FF5BCBD7B262BB5ECA0 /* AmeLaunchProgress.h */,
 				1FDF8FA66C5E08E06D289EA1 /* LauncherPreferences.h */,
@@ -2207,6 +2210,7 @@
 				82150FB3AEDED9B15AEAFEFD /* AmeLaunchProgress.m in Sources */,
 				25B86BE25C8B6900C93A97A7 /* LauncherPreferences.m in Sources */,
 				853AEAE86D0BCFC1E3FE77DD /* PLProfiles.m in Sources */,
+				353838A36900C9001614EC4C /* PojavLegacyCompat.m in Sources */,
 				A6F3AEFFA0065B6743BF2085 /* utils.m in Sources */,
 				BD097C0EE55D39B729DEBECB /* PojavMemoryProjection.m in Sources */,
 				E952CFDD8FAE6547D9A61C2B /* ZinkConfig.m in Sources */,
@@ -2457,7 +2461,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "280d8a7";
+				CURRENT_PROJECT_VERSION = "b1923f6";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2513,7 +2517,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "280d8a7";
+				CURRENT_PROJECT_VERSION = "b1923f6";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";

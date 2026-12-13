@@ -95,6 +95,8 @@ EXTRA_INCLUDED_SOURCE_FILES = (
     "Air2/Player/Backends/Pojav/Renderer/ZinkConfig.m",
     # JavaLauncher 的内存档位走投影（ADR-030），不是上游的 A2MemorySettings。
     "Air2/Player/Backends/Pojav/PojavMemoryProjection.m",
+    # B-4.5：越狱环境遗留符号的桩（沙盒里这些动作不存在，见文件头表格）。
+    "Air2/Player/Backends/Pojav/Contract/PojavLegacyCompat.m",
 )
 
 # ★B-4：隔离区的头搜索路径★ —— 只为让上面 5 个文件里的裸 import
