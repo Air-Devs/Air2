@@ -1,5 +1,9 @@
 # B-4：让 Pojav 的 Context 层进编译（Phase 2 的真正前置）
 
+> **状态（2026-12-13）**：B-4.1–4.6 已完成，CI 全绿（`34120b0` / run `49046216029`，
+> 产物 `Air2-IPA` 214.8 MB）。`JavaLauncher.m` 已在 App 里，但**没有调用点**
+> （B-4.7 未做）⇒ 对用户行为零影响。真机只需验「没弄坏」，见 RUNBOOK §10.1。
+
 > **一句话**：`check_wiring_readiness.py` 的 4/4 只说明「门面能接线」，
 > 不说明「Pojav 能启动」。真正跑 MC 的 `JavaLauncher.m`（3529 行）还在隔离区，
 > `project.pbxproj` 里 `JavaLauncher` 命中 **0 次** —— 它一个字节都没编进 App。
@@ -107,10 +111,16 @@ Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补�
 
 | 错误 | 根因 | 修法 |
 |---|---|---|
-| `'A2Settings.h' file not found`（语法门） | 语法门与主 target 是两套 include 路径 | `check_pojav_quarantine.py` 补 `Core/Settings`、`Core/Version`、`Player/Jvm` |
-| `unknown type name 'SecTaskRef'`（语法门） | `SecTask.h` 是 Security.framework 的 **SPI**，公开 SDK 没有 | 手写原型（`Air1/Natives/utils.m:24-25` 口径，`void *` 参数） |
+| `'A2Settings.h' file not found`（语法门） | 语法门与主 target 是两套 include 路径 | `check_pojav_quarantine.py` 补 `Core/Settings`、`Core/Version`、`Player/Jvm`、`Core/Backend` |
+| `unknown type name 'SecTaskRef'`（语法门） | `SecTask.h` 是 Security.framework 的 **SPI**，公开 SDK 没有 | 手写原型（`Air1/Natives/utils.m:24-25` 口径，`void *` 参数）；后来发现 `utils.m` 已有实现 ⇒ 直接删壳版 |
 | `'PojavProfileProjection.h' file not found`（编译） | `PLProfiles.m` 只读盘、从不调投影，import 多余且该头没进工程 | 删 import |
-| `'A2Settings.h'`… 之后若出现 `undefined symbol: _localize` | `utils.m` 没进 target | 加白名单（见上） |
+| `'PojavMemoryProjection.h' file not found`（编译） | 投影头在隔离区**根目录**，include 路径只加了四个子目录 | `POJAV_INCLUDE_DIRS` 补根目录 + 白名单加 `PojavMemoryProjection.m` |
+| `undefined symbol: _init_bypassDyldLibValidation / _ame_dyldBypassRequested / _installZinkStrideFix / _debugLogEnabled` | 这四个只在**越狱版**存在（dyld 绕过、Zink stride、越狱日志开关） | 新建 `PojavLegacyCompat.m` 做桩（文件头列了「符号 × 为什么沙盒不能做」） |
+| `duplicate symbol _DeviceHasTXM` | `utils.m` 与 `Natives/Support/A2JITEnvironment.m` 各一份；后者必须保持全局名（libjvm 用 `dlsym` 找） | 隔离区那份改名 `a2PojavDeviceHasTXM` + `static`（它更准，不能删） |
+| `duplicate symbol _getEntitlementValue` | `utils.m` 已有老线实现，壳里又写了一份 | 删壳版 |
+
+> **这轮 CI 迭代了 5 次**（72b1ff1 → 34120b0）。每一轮只修「日志里点名的那几个符号」，
+> 不预判、不顺手 —— 因为链接错误的因果链是精确的，猜出来的修改只会把错误往后推。
 
 ---
 
@@ -122,7 +132,7 @@ Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补�
 | B-4.2 | 写 `PLProfiles.m`（读盘壳） | ✅ | 语法门过（删掉多余的投影 import） |
 | B-4.3 | 写两个桩（`PLLogOutputView` / `ios_uikit_bridge`） | ✅ | 只补被调面，3 个符号 |
 | B-4.4 | `gen_xcodeproj.py` 白名单 + 重生成工程 | ✅ | `pbxproj` 里 `JavaLauncher` 命中 6；`verify_pbxproj.py` 绿 |
-| B-4.5 | 推 CI，修编译/链接错 | 🔄 进行中 | 预期 1–3 轮：已修 2 处（SecTask、投影 import），待链接错 |
+| B-4.5 | 推 CI，修编译/链接错 | ✅ **2026-12-13 绿**（`34120b0` / run `49046216029`） | 5 轮迭代，错误与修法见 §3.1 |
 | B-4.6 | 记账：`[A2JvmHost markExternalJvmCreated]`（**不换启动通道**） | ✅ | 单测第 12 组（外部记账 + 二次启动被拦） |
 | B-4.7 | 协调方：按 `A2BackendPolicy` 分流到门面 | ⬜ **未做**（见 §4.1） | 单测 + 真机 T4 |
 | B-4.8 | 真机 T4：日志 `[POJAV-BACKEND] launch … outcome=0` | ⬜ | **预计黑屏**（surface 未接，见 S7） |
