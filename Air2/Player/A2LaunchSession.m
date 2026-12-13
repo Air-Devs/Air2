@@ -842,11 +842,21 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
 
         // ★不在本层比常量（R4）★：`A2BackendIDPojav` 只许策略层/适配层出现。
         if ([A2BackendPolicy decisionIsPojav:decision]) {
-            // ★pojavHome 的约定★：`<Documents>/pojav`。上游把 POJAV_HOME 当「应用私有根」，
-            //   里面放 instances/、latestlog.txt、MG/ —— 放 Documents 才会随 iTunes 备份。
-            NSString *pojavHome = [[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
-                                                                        NSUserDomainMask, YES) firstObject]
-                                   stringByAppendingPathComponent:@"pojav"];
+            // ★POJAV_HOME = `<Documents>`（应用数据根），**不是** `<Documents>/pojav`★
+            //   上游语义：POJAV_HOME 下面平铺 `minecraft/`、`account/`、`instances/`、
+            //   `launcher_profiles.json` —— 它本来就是「应用数据根」。
+            //
+            //   ★2026-12-13 真机发现的问题★：`PojavLauncher.launchMinecraft` 里
+            //   `MinecraftAccount.load(args[0])` 会读 `<POJAV_HOME>/account/<id>.json`；
+            //   我们给了 `Documents/pojav` ⇒ 那个目录里没有账号文件 ⇒ 抛
+            //   `FileNotFoundException: no usable account json`。而本仓的账号
+            //   就在 `Documents/account/<uniqueID>.json`（字段 username/accessToken
+            //   与上游 `MinecraftAccount` 同名，Gson 能直接解析）。
+            //
+            //   游戏根不受影响：`POJAV_GAME_DIR` 已显式指向 `Documents/minecraft`
+            //   （`Tools.DIR_GAME_NEW` 走它），所以 versions/libraries/assets 都不会漂。
+            NSString *pojavHome = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                                       NSUserDomainMask, YES) firstObject];
             A2Account *account = A2AccountManager.shared.currentAccount;
             NSString *accountName = account.username.length ? account.username : @"Player";
 

@@ -48,9 +48,14 @@ public class MinecraftAccount
 
     public static MinecraftAccount parse(String content) throws JsonSyntaxException {
         MinecraftAccount account = Tools.GLOBAL_GSON.fromJson(content, MinecraftAccount.class);
-        // Read access token from keychain
-        if (account.xuid != null) {
-            account.accessToken = getAccessTokenFromKeychain(account.xuid);
+        // Read access token from keychain（★库不在时不能调★：native 方法没有实现，
+        // 调用点抛的是 UnsatisfiedLinkError，比 load 失败还难定位）
+        if (account.xuid != null && gKeychainAvailable) {
+            try {
+                account.accessToken = getAccessTokenFromKeychain(account.xuid);
+            } catch (UnsatisfiedLinkError e) {
+                System.out.println("[MinecraftAccount] keychain 取 token 失败，沿用 json 里的 accessToken");
+            }
         }
         return account;
     }
@@ -146,8 +151,23 @@ public class MinecraftAccount
         return null;
     }
 
+    // ★本仓不提供 AmethystAccountJNI★（2026-12-13 真机预判）：
+    //   账号由原生 `A2AccountManager` 管，这个 JNI 是上游 Amethyst 用来从
+    //   Keychain 取 MSA token 的，Air2 的包里没有它。
+    //   原来裸 `System.loadLibrary` ⇒ 类初始化直接 `ExceptionInInitializerError`
+    //   ⇒ `MinecraftAccount.load()` 一行都没跑就中断，而现象是
+    //   「JVM 起来了、launchMinecraft 走到一半没声音」——归因成本极高。
+    //   ⇒ 改成「拿不到就当没有」：缺它只影响 keychain 取 token（离线启动不需要）。
+    private static boolean gKeychainAvailable = false;
+
     static {
-        System.loadLibrary("AmethystAccountJNI");
+        try {
+            System.loadLibrary("AmethystAccountJNI");
+            gKeychainAvailable = true;
+        } catch (UnsatisfiedLinkError e) {
+            System.out.println("[MinecraftAccount] AmethystAccountJNI 不可用（本仓不提供）"
+                    + " ⇒ keychain 取 token 走兜底，不影响离线启动");
+        }
     }
     public static native String getAccessTokenFromKeychain(String xuid);
 }
