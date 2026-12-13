@@ -134,10 +134,34 @@ Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补�
 | B-4.4 | `gen_xcodeproj.py` 白名单 + 重生成工程 | ✅ | `pbxproj` 里 `JavaLauncher` 命中 6；`verify_pbxproj.py` 绿 |
 | B-4.5 | 推 CI，修编译/链接错 | ✅ **2026-12-13 绿**（`34120b0` / run `49046216029`） | 5 轮迭代，错误与修法见 §3.1 |
 | B-4.6 | 记账：`[A2JvmHost markExternalJvmCreated]`（**不换启动通道**） | ✅ | 单测第 12 组（外部记账 + 二次启动被拦） |
-| B-4.7 | 协调方：按 `A2BackendPolicy` 分流到门面 | ⬜ **未做**（见 §4.1） | 单测 + 真机 T4 |
+| B-4.7 | 协调方 | 🟡 **部件就绪**：`A2PojavSessionBinder`（环境+profile，15 条单测）+ `A2PojavLaunchCoordinator`（预检→binder→setenv→写盘→launchJVM）已进 target；**接线未做**（见 §4.1） | 接线后才谈 T4 |
 | B-4.8 | 真机 T4：日志 `[POJAV-BACKEND] launch … outcome=0` | ⬜ | **预计黑屏**（surface 未接，见 S7） |
 
-### 4.1 为什么 B-4.7 停在这里
+### 4.1 为什么 B-4.7 只做到「可调用」，不接线
+
+两件事都不适合现在做：
+
+1. **接线要动 `A2LaunchSession` 的启动编排**（JIT 闸门→渲染器→内存→plan→建 VM，
+   1700 行）。pojav 需要的参数在流程深处才解析出来，插分流点意味着把「已解析的十几个
+   变量」再透传一遍 —— 而这条链刚刚在真机上验过（S10.2），改它要有明确的验收手段。
+2. **接上了也没有画面**（surface 未接）。T4 的判据只有一行 `[POJAV-BACKEND] launch`，
+   而那行必须真机才能看到。现在接线 = 增加回归面却换不来判据。
+
+⇒ 先把「一次启动需要的全部前置」做成可调用、可单测的部件（已完成），等 surface 的
+接入面评估出来，再决定分流点放在哪。
+
+### 4.2 为什么协调方调 `launchJVM` 而不是门面（临时取舍，已记进头文件）
+
+门面 `A2PojavBackend` 要的是「已经拼好的 classpath / jvmArguments」，而那套拼装
+（60+ 条 `-D`、caciocavallo 的 bootclasspath、LWJGL 目录通配）就长在 `JavaLauncher.m` 里：
+
+- 复制进门面 ⇒ 第二套真相，O5 明令禁止；
+- 把 `JavaLauncher` 拆成「只拼 argv」+「只建 VM」⇒ 重构 3500 行，且没有判据。
+
+⇒ T4 阶段原样调用被真机验证过的 `launchJVM`，门面统一留给 Phase 2 收尾。
+这条只在 `A2BackendPolicy` 选中 pojav 且开关 armed 时才走。
+
+### 4.3 早期判断（保留）
 
 B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自己的 `pJLI_Launch`** ——
 上游靠 `-XstartOnFirstThread` 在主线程建 VM，而 native 的二段式通道
@@ -149,7 +173,9 @@ B-4.6 落地时发现一件改变结论的事：`JavaLauncher` **必须保留自
 **没有 surface 可验**（必然黑屏）。它属于「必须真机 + 必须 S7 同批」的工作，
 不宜在离线阶段盲写。
 
-**判断**：B-4.1–4.6 是离线的自然终点；再往下每写一行都无法验证。
+**判断（2026-12-13 修订）**：原来写「B-4.1–4.6 是离线终点」—— 事后看并不对：
+4.7 的**部件**仍然可离线验证（`A2PojavSessionBinder` 有 15 条单测，环境字典与写盘都能断言），
+不可验证的只是「接线」和「有画面」。所以终点不是「4.6」，而是「部件做完、接线留给真机」。
 
 > B-4.8 之前的所有步骤都是**离线可验证**的，不需要设备。
 
