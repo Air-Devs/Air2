@@ -1674,7 +1674,13 @@ static BOOL DeviceLikelyHasTXMFromChipID(void) {
     }
 }
 
-BOOL DeviceHasTXM(void) {
+// ★改名 static（B-4.5，2026-12-13）★：主 target 的 `Natives/Support/A2JITEnvironment.m`
+// 已经定义了一个**必须保持全局链接名**的 `DeviceHasTXM`（libjvm 用
+// `dlsym(RTLD_DEFAULT, "DeviceHasTXM")` 找它，见 a2_jli_launch.m:216 的注释）。
+// 两个同名强符号进同一个 App ⇒ duplicate symbol。
+// 这里改名并收成 static：本文件内的语义（文件系统探测）比主 target 的启发式更准，
+// 不能删掉它去用另一份 —— 但也不能让它的名字进全局符号表。
+static BOOL a2PojavDeviceHasTXM(void) {
     // Try the direct active-Preboot path before falling back to legacy
     // directory enumeration.
     static const char *modernTXMPath =
@@ -1731,7 +1737,7 @@ JITFlags DeviceGetJITFlags(BOOL refresh) {
                     flags |= JIT_FLAG_FORCE_MIRRORED;
                 }
             }
-            if (DeviceHasTXM()) {
+            if (a2PojavDeviceHasTXM()) {
                 flags |= JIT_FLAG_HAS_TXM;
             }
         }
