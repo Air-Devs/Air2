@@ -112,12 +112,18 @@
     }
 
     // ---- ⑥ 交给上游启动器（它自己拼 argv、自己调 pJLI_Launch） ----
-    //   第二参数传版本 ID 字符串：上游接受「字符串或字典」两种形态，
-    //   字符串路径走 `net.kdt.pojavlaunch.PojavLauncher <account> <version> <server>`。
-    NSLog(@"[POJAV-LAUNCH] 交给 launchJVM：version=%@ java=%ld %dx%d account=%@",
+    // ★第二参数必须是 NSDictionary，不能是字符串★（2026-12-13 真机 + Air1 对照）：
+    //   `JavaLauncher.m` 的分支是
+    //       if ([launchTarget isKindOfClass:NSDictionary.class]) { 正常版本路径 }
+    //       else { defaultJRETag = @"execute_jar"; launchJar = YES; }
+    //   传字符串会落进 else ⇒ argv 变成 `-jar 26.2` ⇒
+    //   `NoSuchFileException: 26.2`（PojavLauncher 把它当 jar 路径）。
+    //   字典只需带 `id`：Java 侧按 `<POJAV_GAME_DIR>/versions/<id>/<id>.json` 自己读版本。
+    NSDictionary *launchTarget = @{ @"id": versionID };
+    NSLog(@"[POJAV-LAUNCH] 交给 launchJVM：version=%@ java=%ld %dx%d account=%@ target=dict",
           versionID, (long)javaMajor, width, height, accountID);
 
-    int rc = launchJVM(accountID, versionID, width, height, (int)javaMajor);
+    int rc = launchJVM(accountID, launchTarget, width, height, (int)javaMajor);
 
     // 正常路径不会走到这里（JVM 里 exit / pthread_exit 终结）。走到这里说明启动失败。
     NSLog(@"[POJAV-LAUNCH] launchJVM 返回 rc=%d（正常运行时不会返回）", rc);
