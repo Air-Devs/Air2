@@ -859,8 +859,12 @@ static NSString *A2LaunchPickLWJGLDir(NSString *libsRoot, NSInteger mcMajor, NSI
              version.name, jreDir, pojavHome, pxW, pxH];
 
             // 阻塞到游戏结束（与上游 launchJVM 同语义；主线程是 -XstartOnFirstThread 的要求）。
+            // ★gameDir 必须是**版本根**（含 versions/ libraries/ assets/），不是实例隔离目录★
+            //   Pojav 的 Java 侧按 `<gameDir>/versions/<id>/<id>.jar` 找版本；给隔离目录时
+            //   它找不到 ⇒ 判定「这是 execute_jar 模式」⇒ argv 变成 `-jar 26.2`
+            //   ⇒ `NoSuchFileException: 26.2`（真机 2026-12-13 18:52 的栈）。
             int rc = [A2PojavLaunchCoordinator launchWithVersionID:version.name
-                                                           gameDir:gameDir
+                                                           gameDir:gameHome
                                                          pojavHome:pojavHome
                                                       instanceName:version.name
                                                        accountName:accountName
