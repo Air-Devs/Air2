@@ -104,6 +104,12 @@ def include_dirs():
     dirs.append(os.path.join(ROOT, "Air2", "Player", "Jvm"))
     # ★B-4.6★：`A2JvmHost.h` 自己 import `A2BackendRequest.h`（Core/Backend）。
     dirs.append(os.path.join(ROOT, "Air2", "Core", "Backend"))
+    # ★2026-12-13★：`JavaLauncher.m` 改走 native 二段式后 `#import "a2_launch.h"`。
+    #   它住在 `Natives/Context`，而这里原来只有 `Natives` 根目录（放 jni.h 的）。
+    #   ★为什么必须补★：主 target 的 `NATIVES_INCLUDE_DIRS` 早就含 Context/Support/…，
+    #   于是出现「真实编译绿、语法门红」—— 而给红绿的是语法门。
+    #   只加路径，R2 不受影响（它管的是 import 的方向，不是搜索路径）。
+    dirs.append(os.path.join(ROOT, "Natives", "Context"))
     return dirs
 
 
@@ -148,9 +154,26 @@ def main():
         print("[失败] %d / %d 个文件语法检查未通过：" % (len(failed), len(sources)))
         for rel, err in failed:
             print("\n--- %s ---" % rel)
-            # 只打头 12 行：一个缺失头会连带几十条「unknown type」噪声，
-            # 真正要看的是第一条。
-            lines = [ln for ln in err.splitlines() if ln.strip()][:12]
+            # ★先挑 error 行★（2026-12-13 踩过）：原来只打 stderr 头 12 行，
+            #   而 clang 会把 include 进来的头文件里的 **warning** 排在前面
+            #   （`-Wnullability-inferred-on-nested-type` 一次就刷 10 行），
+            #   真正的 `error:` 被挤到第 13 行之后 ⇒ CI 只看到一堆警告，
+            #   完全不知道哪里编不过。
+            #   现在：有 error 就只打 error（前后各带 2 行上下文），没有才退回头 12 行。
+            all_lines = [ln for ln in err.splitlines() if ln.strip()]
+            err_idx = [i for i, ln in enumerate(all_lines) if " error:" in ln or ln.startswith("error:")]
+            if err_idx:
+                picked, last = [], -10
+                for i in err_idx:
+                    for k in range(max(0, i - 2), min(len(all_lines), i + 3)):
+                        if k > last:
+                            picked.append(all_lines[k])
+                            last = k
+                    if len(picked) >= 20:
+                        break
+                lines = picked[:20]
+            else:
+                lines = all_lines[:12]
             for ln in lines:
                 print("  " + ln)
         return 1
