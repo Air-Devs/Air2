@@ -62,6 +62,13 @@
     //   并拒绝启动（真机 14:13 的 rc=1 正是它）。这个标记就是那一句话的通知。
     setenv("A2_JIT_PREARMED", "1", 1);
 
+    // ★2026-12-13 真机崩溃★：`-XstartOnFirstThread` 必须省略。
+    //   libjli 在 iOS 上见到它会走 apple_main（thread 0）→ 调**进程 main()**
+    //   → 本仓 main 是 UIApplicationMain → 重入崩溃
+    //   （NSInternalInconsistencyException: There can only be one UIApplication instance）。
+    //   自研链的 JLI 通道本来就过滤它；这里对 pojav 做同一件事。
+    setenv("A2_NO_START_ON_FIRST_THREAD", "1", 1);
+
     // ---- ③ 前置绑定：环境字典 + profile 写盘（PHASE3 §6.1 的 1/2 步） ----
     A2PojavSessionBinder *binder =
         [A2PojavSessionBinder binderWithVersionID:versionID

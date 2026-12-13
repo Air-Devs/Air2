@@ -2004,7 +2004,19 @@ int launchJVM(NSString *accountId, id launchTarget, int width, int height, int m
     }
 
     PUSH_MARGV_FORMAT(@"%@/bin/java", javaHome);
-    PUSH_MARGV_LITERAL("-XstartOnFirstThread");
+    // ★2026-12-13 真机崩溃★：本仓**不能**传 `-XstartOnFirstThread`。
+    //   它的语义是「在 thread 0 上跑 apple_main」，而 apple_main 调的是**进程的 main()**
+    //   —— 本仓的 main 是 UIApplicationMain，重入立刻崩：
+    //     NSInternalInconsistencyException: There can only be one UIApplication instance.
+    //   上游 Pojav 也传它，但它的 main 里有「这次是 java 启动吗」的分支；本仓没有那层。
+    //   自研链的 JLI 通道（a2_jli_launch.m:318）本来就过滤它，26.2 跑通也证明
+    //   「VM 不在 thread 0 建」对本仓无副作用。
+    if (getenv("A2_NO_START_ON_FIRST_THREAD") == NULL) {
+        PUSH_MARGV_LITERAL("-XstartOnFirstThread");
+    } else {
+        NSLog(@"[JavaLauncher] -XstartOnFirstThread 已省略（A2_NO_START_ON_FIRST_THREAD=1："
+              @"本仓 main 是 UIApplicationMain，apple_main 会重入）");
+    }
     if (!launchJar) {
         PUSH_MARGV_LITERAL("-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader");
     }
