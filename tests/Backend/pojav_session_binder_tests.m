@@ -102,6 +102,11 @@ int main(void) {
         NSDictionary *round = [NSJSONSerialization JSONObjectWithData:
                                [NSData dataWithContentsOfFile:path] options:0 error:NULL];
         ok([round[@"selectedProfile"] isEqualToString:@"inst"], @"读回来的 selectedProfile 一致");
+        // ★这条是 2026-12-13 真机的回归判据★：设置层的 renderer 必须落进写盘结果。
+        //   不落盘的后果不是崩，而是 JavaLauncher 侧读到 nil ⇒ AMETHYST_METAL 不置位
+        //   ⇒ 日志 "non-Metal renderer … (render patches disabled)" ⇒ 26.2 永不出画面。
+        ok([round[@"profiles"][@"inst"][@"renderer"] isEqualToString:@"libmetallum.dylib"],
+           @"写盘结果里带 renderer（JavaLauncher 的 resolveKey 读的就是它）");
 
         // ---- 6. 缺 javaHome：errors 非空、usable=0 ----
         A2PojavSessionBinder *noJava =
