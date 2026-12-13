@@ -134,21 +134,30 @@ Air2/Player/Backends/Pojav/Support/ios_uikit_bridge.m       （新写，只补�
 | B-4.4 | `gen_xcodeproj.py` 白名单 + 重生成工程 | ✅ | `pbxproj` 里 `JavaLauncher` 命中 6；`verify_pbxproj.py` 绿 |
 | B-4.5 | 推 CI，修编译/链接错 | ✅ **2026-12-13 绿**（`34120b0` / run `49046216029`） | 5 轮迭代，错误与修法见 §3.1 |
 | B-4.6 | 记账：`[A2JvmHost markExternalJvmCreated]`（**不换启动通道**） | ✅ | 单测第 12 组（外部记账 + 二次启动被拦） |
-| B-4.7 | 协调方 | 🟡 **部件就绪**：`A2PojavSessionBinder`（环境+profile，15 条单测）+ `A2PojavLaunchCoordinator`（预检→binder→setenv→写盘→launchJVM）已进 target；**接线未做**（见 §4.1） | 接线后才谈 T4 |
+| B-4.7 | 协调方 + 接线 | ✅ **离线完成**：binder（15 条单测）+ coordinator + `A2LaunchSession` 分流（armed 且决策=pojav 才走） | 只能真机验（见 RUNBOOK §10.2 S11） |
 | B-4.8 | 真机 T4：日志 `[POJAV-BACKEND] launch … outcome=0` | ⬜ | **预计黑屏**（surface 未接，见 S7） |
 
-### 4.1 为什么 B-4.7 只做到「可调用」，不接线
+### 4.1 接线做了什么，为什么这样切
 
-两件事都不适合现在做：
+**接线点**：`A2LaunchSession.startCurrentVersionWithCompletion:` 里 `[A2-JRE] chosen` 之后 ——
+这是全流程第一次同时拿到「版本 + gameDir + javaHome」（决策要这三样）。
 
-1. **接线要动 `A2LaunchSession` 的启动编排**（JIT 闸门→渲染器→内存→plan→建 VM，
-   1700 行）。pojav 需要的参数在流程深处才解析出来，插分流点意味着把「已解析的十几个
-   变量」再透传一遍 —— 而这条链刚刚在真机上验过（S10.2），改它要有明确的验收手段。
-2. **接上了也没有画面**（surface 未接）。T4 的判据只有一行 `[POJAV-BACKEND] launch`，
-   而那行必须真机才能看到。现在接线 = 增加回归面却换不来判据。
+**三道闸门，缺一不可**：
 
-⇒ 先把「一次启动需要的全部前置」做成可调用、可单测的部件（已完成），等 surface 的
-接入面评估出来，再决定分流点放在哪。
+| # | 闸门 | 关掉时的行为 |
+|---|---|---|
+| 1 | `A2PojavBackendDiagnostics.isEnabled`（默认关） | 连 `[A2-BACKEND]` 判据行都不出现 —— 日志与接线前逐字相同 |
+| 2 | `A2BackendPolicy` 决策 = pojav | 打一行「开关=开但本次决策≠pojav ⇒ 继续走自研链」，原样往下 |
+| 3 | `A2PojavSessionBinder` 预检（环境 + profile 可写） | 拒绝启动并给出具体原因，不吞成「黑屏」 |
+
+**为什么先判开关、再算决策**：决策是纯函数但会打判据行；关着的时候多一行
+「用户没开也会看到」的分流记录，会让人以为开关没生效。
+
+**为什么不放在 UI 层**：UI 只有版本停靠点，没有 gameDir / javaHome，
+在那里分流等于把两套路径解析各写一遍。
+
+**R4 合规**：`A2BackendIDPojav` 只许策略层/适配层出现，所以本层不比较字符串，
+改问 `[A2BackendPolicy decisionIsPojav:]` 一个是非题。
 
 ### 4.2 为什么协调方调 `launchJVM` 而不是门面（临时取舍，已记进头文件）
 

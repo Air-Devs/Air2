@@ -426,6 +426,44 @@ grep '\[RT-P1\] 入口=' <日志>     # ★这一条才是入口判据，别只�
 
 ---
 
+## 10.2 S11：pojav 首启（T4，★B-4.7 之后唯一需要真机的项★）
+
+> 前置：包含 B-4.7 接线（`df23981` 及之后）。**预计黑屏** —— surface 的 Metallum
+> fallback 没在真机验证过（`docs/B4-POJAV-CONTEXT-COMPILE.md` §4.3）。
+> 这一轮的判据**不是「有画面」**，是「日志能走到 `交给 launchJVM`」。
+
+### 操作
+
+1. 设置 › 诊断 › 游戏后端 → 打开开关（探测行 `armed=1`）
+2. 用一个 **1.12.2** 实例（java-8；这一段的决策最容易命中 pojav）
+3. 启动 → 等（出画面 / 黑屏 / 回启动器都行）→ 导出日志
+4. **测完把开关关回去**（`armed=0`）
+
+### 算过（按顺序查，缺哪行就停在哪行）
+
+| 锚点 | 期望 | 缺了说明 |
+|---|---|---|
+| `[A2-BACKEND] decision=pojav` | 有 | 闸门 1/2 没过（开关没开 or 决策不是 pojav） |
+| `[A2-BACKEND] ★分流到 Pojav★` | 有 | 同上 |
+| `[POJAV-PREP] version=… env=N profiles=1 usable=1` | 有 | binder 构造失败 |
+| `[POJAV-PREP] env POJAV_HOME: (未设) → …` | 有 | `setenv` 没执行（改动只在变化时打印） |
+| `[POJAV-LAUNCH] 交给 launchJVM` | 有 | 写盘失败（看上一行的 error） |
+| `[A2JVM] 外部建 VM 已记账` | 有 | 没走到建 VM（JIT / JLI / JRE 问题） |
+| MC 日志（`Setting user` / `[POJAV-EXIT]`） | 有 | 起来了但退出，或压根没起来 |
+
+### 不过怎么办
+
+| 现象 | 归因 | 下一步 |
+|---|---|---|
+| 完全没有 `[A2-BACKEND]` 行 | 分流点没到（版本/JRE 解析前就失败） | 先修那条链，与 pojav 无关 |
+| `decision=(nil)` | facts 非法：`javaInstalled=0` 或版本未命中矩阵 | 看同一行的 `javaMajor` / `lwjgl` |
+| `usable=0` | 环境 / profile 前置失败 | 看 `[POJAV-PREP] error:` 那几行 |
+| `launchJVM 返回 rc=-1…-5` | JIT / JLI / JRE（**不是 pojav 的问题**） | 对照 `JavaLauncher.h` 的错误码 |
+| 走到 `交给 launchJVM` 后无更多日志 | JVM 建到一半卡住 | 取 lastlog，记「有价值的负结果」 |
+| **有画面** | ★意外收获★ | 说明 Metallum fallback 通了，T5 提前闭环 |
+
+---
+
 ## 11. 止损线（什么时候停手，别硬撑）
 
 | 触发 | 立即停 | 为什么 |
