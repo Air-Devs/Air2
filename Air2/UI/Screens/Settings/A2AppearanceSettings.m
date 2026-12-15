@@ -27,6 +27,7 @@
 //
 
 #import "A2SettingsSections.h"
+#import "A2DownloadEngine.h"
 #import "A2Log.h"
 #import "A2ControlsEditorViewController.h"
 #import "A2SettingsSection.h"
@@ -396,6 +397,104 @@
     };
     [section addRow:priorityRow];
 
+    // ---- 新旧下载引擎切换 ----
+    A2SettingsRow *engineRow = [[A2SettingsRow alloc] init];
+    engineRow.symbolName = @"bolt.horizontal.circle";
+    engineRow.title = @"PCL 式批量下载引擎";
+    engineRow.subtitle = @"开启后，一次安装 / 整合包的多个文件会合并成一个总进度、"
+                          "总大小和总速度显示，按总字节推进；关闭则使用旧的逐文件引擎。";
+    engineRow.accessory = A2SettingsRowAccessorySwitch;
+    engineRow.on = [A2DownloadEngineV2 isEnabled];
+    engineRow.onToggle = ^(BOOL isOn) {
+        [A2DownloadEngineV2 setEnabled:isOn];
+        [A2Log log:@"[A2-DL] 下载引擎切换 -> %@", isOn ? @"v2 batch" : @"legacy"];
+    };
+    [section addRow:engineRow];
+
+    A2DownloadConcurrencyMigrateDefaults();
+
+    A2SettingsRow *concurrencyRow = [[A2SettingsRow alloc] init];
+    concurrencyRow.symbolName = @"arrow.triangle.branch";
+    concurrencyRow.title = @"下载并发数";
+    NSInteger concurrency = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadConcurrency"];
+    if (concurrency <= 0) concurrency = 32;
+    concurrency = MAX(1, MIN(64, concurrency));
+    concurrencyRow.valueText = [NSString stringWithFormat:@"%ld 连接", (long)concurrency];
+    concurrencyRow.subtitle = @"总连接数；默认 32，其中 256KB 以上的文件最多 8 条，其余留给几十 KB 的资源小文件。"
+                                "超过 32 不会更快，镜像站还可能 429。";
+    concurrencyRow.accessory = A2SettingsRowAccessoryDisclosure;
+    __weak A2SettingsRow *weakConcurrencyRow = concurrencyRow;
+    concurrencyRow.onTap = ^{
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"下载并发数"
+                                                     message:@"不是越大越快；服务端限流时降低并发反而更稳。"];
+        for (NSNumber *n in @[@8, @16, @24, @32, @48, @64]) {
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"%@ 连接", n]
+                             selected:(concurrency == n.integerValue)
+                          destructive:NO
+                              handler:^{
+                [NSUserDefaults.standardUserDefaults setInteger:n.integerValue forKey:@"A2DownloadConcurrency"];
+                [A2DownloadEngine reloadConcurrency];
+                weakConcurrencyRow.valueText = [NSString stringWithFormat:@"%@ 连接", n];
+                [A2Log log:@"[A2-DL] 下载并发切换 -> %@", n];
+            }];
+        }
+        [sheet presentFrom:host];
+    };
+    [section addRow:concurrencyRow];
+
+    A2SettingsRow *poolRow = [[A2SettingsRow alloc] init];
+    poolRow.symbolName = @"point.3.connected.trianglepath.dotted";
+    poolRow.title = @"连接池";
+    NSInteger pool = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadSessionCount"];
+    if (pool <= 0) pool = 6;
+    pool = MAX(1, MIN(6, pool));
+    poolRow.valueText = [NSString stringWithFormat:@"%ld 条", (long)pool];
+    poolRow.subtitle = @"同一 host 的独立连接数；官方资源 CDN 单条约 0.4MB/s，6 条约 3MB/s。改动下次启动生效。";
+    poolRow.accessory = A2SettingsRowAccessoryDisclosure;
+    __weak A2SettingsRow *weakPoolRow = poolRow;
+    poolRow.onTap = ^{
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"连接池"
+                                                     message:@"不是越多越好：6 条左右最稳，太多会触发 CDN 单 IP 限速。"];
+        for (NSNumber *n in @[@1, @2, @3, @4, @6]) {
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"%@ 条", n]
+                             selected:(pool == n.integerValue)
+                          destructive:NO
+                              handler:^{
+                [NSUserDefaults.standardUserDefaults setInteger:n.integerValue
+                                                        forKey:@"A2DownloadSessionCount"];
+                weakPoolRow.valueText = [NSString stringWithFormat:@"%@ 条", n];
+                [A2Log log:@"[A2-DL] 连接池切换 -> %@ 条（下次启动生效）", n];
+            }];
+        }
+        [sheet presentFrom:host];
+    };
+    [section addRow:poolRow];
+
+    A2SettingsRow *segmentRow = [[A2SettingsRow alloc] init];
+    segmentRow.symbolName = @"square.split.2x1";
+    segmentRow.title = @"单文件分段下载";
+    NSInteger segments = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadSegments"];
+    if (segments <= 0) segments = 4;
+    segmentRow.valueText = [NSString stringWithFormat:@"%ld 段", (long)segments];
+    segmentRow.subtitle = @"仅对 ≥8MB 的大文件生效：拆成多个 Range 段并行下载，完成后合并校验；"
+                          @"设为 1 段即关闭。";
+    segmentRow.accessory = A2SettingsRowAccessoryDisclosure;
+    __weak A2SettingsRow *weakSegmentRow = segmentRow;
+    segmentRow.onTap = ^{
+        A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:@"单文件分段数"
+                                                     message:@"分段越多不一定越快，取决于服务端和网络。"];
+        for (NSNumber *n in @[@1, @2, @4, @8, @16, @32]) {
+            [sheet addOptionWithTitle:[NSString stringWithFormat:@"%@ 段", n]
+                             selected:(segments == n.integerValue)
+                          destructive:NO
+                              handler:^{
+                [NSUserDefaults.standardUserDefaults setInteger:n.integerValue forKey:@"A2DownloadSegments"];
+                weakSegmentRow.valueText = [NSString stringWithFormat:@"%@ 段", n];
+            }];
+        }
+        [sheet presentFrom:host];
+    };
+    [section addRow:segmentRow];
 
     return section;
 }

@@ -65,6 +65,15 @@ typedef NS_ENUM(NSInteger, A2MirrorPriority) {
 /// 该地址是否可被镜像
 + (BOOL)isMirrorableURL:(NSString *)url;
 
+/// BMCLAPI 资源镜像地址（只处理 resources.download.minecraft.net）。
+/// 例：https://resources.download.minecraft.net/ab/hash
+///  → https://bmclapi2.bangbang93.com/assets/ab/hash
++ (nullable NSString *)bmclAssetURLForURL:(NSString *)url;
+
+/// 探测镜像是否真的可用：GET 一次并校验 200 + 文件长度。
+/// 会阻塞到 timeout（安装线程上只调用一次，用来决定整批资源是否走镜像）。
+- (BOOL)probeURL:(NSString *)url expectedSize:(int64_t)size timeout:(NSTimeInterval)timeout;
+
 /// 是否中国大陆网络（用于选择 BMCLAPI 等镜像源）。
 /// 实现在 A2MirrorResolver.m:85；此前未在头文件声明，调用方会报
 /// “no known class method for selector 'isChinaMainland'”。

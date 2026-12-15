@@ -1373,8 +1373,8 @@ typedef NS_ENUM(NSInteger, A2LoaderLibraryState) {
 /// 启动依赖下载状态机。
 - (void)downloadLibraries:(NSArray<A2LoaderLibrary *> *)items {
     NSInteger limit = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadConcurrency"];
-    if (limit <= 0) limit = 8;
-    limit = MAX(2, MIN(12, limit));
+    if (limit <= 0) limit = 32;
+    limit = MAX(2, MIN(32, limit));
 
     self.libraryQueue = [items mutableCopy];
     self.libraryFailed = [NSMutableArray array];

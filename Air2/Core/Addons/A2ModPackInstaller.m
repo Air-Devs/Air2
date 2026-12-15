@@ -61,6 +61,7 @@ static BOOL A2ModPackRelativePathIsSafe(NSString *rel, NSString *gameDir) {
 @property (nonatomic, strong, nullable) A2ModPackManifest *manifest;
 @property (nonatomic, copy, nullable) void (^progressBlock)(double, NSString *);
 @property (nonatomic, copy, nullable) void (^completionBlock)(BOOL, NSError *);
+@property (nonatomic, strong, nullable) A2DownloadBatchOperation *batchOperationV2;
 @end
 
 @implementation A2ModPackInstaller
@@ -388,12 +389,120 @@ static BOOL A2ModPackRelativePathIsSafe(NSString *rel, NSString *gameDir) {
     return nil;
 }
 
+/// 新版批量下载：整包文件合并成一个总字节进度 + 总速度。
+- (void)installFilesV2 {
+    A2ModPackManifest *m = self.manifest;
+    NSString *gameDir = [self gameDirectoryForCurrentVersion];
+    NSMutableArray<A2DownloadBatchItem *> *items = [NSMutableArray arrayWithCapacity:m.files.count];
+    for (A2ModPackFile *file in m.files) {
+        NSString *dest = [self destinationPathForFile:file gameDir:gameDir];
+        if (dest.length == 0 || file.urls.count == 0) continue;
+        A2DownloadBatchItem *item = [A2DownloadBatchItem new];
+        NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+        for (NSString *u in file.urls) {
+            NSURL *url = [NSURL URLWithString:u];
+            if (url) [urls addObject:url];
+        }
+        if (urls.count == 0) continue;
+        item.candidateURLs = urls;
+        item.destinationPath = dest;
+        item.displayName = file.relativePath.length ? file.relativePath : dest.lastPathComponent;
+        item.expectedSize = file.fileSize;
+        item.expectedSHA1 = file.sha1;
+        item.allowZipFallbackCheck = YES;
+        [items addObject:item];
+    }
+
+    if (items.count == 0) {
+        [self extractOverrides];
+        return;
+    }
+
+    A2DownloadBatch *batch = [A2DownloadBatch new];
+    batch.items = items;
+    NSInteger concurrency = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadConcurrency"];
+    batch.concurrency = concurrency > 0 ? MAX(1, MIN(64, concurrency)) : 32;
+    batch.largeConcurrency = 8;
+    batch.largeFileThreshold = 256LL * 1024;   // ≥256KB 进带宽车道（最多 8 条）
+    batch.perHostConcurrency = MAX(32, batch.concurrency);
+    batch.skipExisting = YES;
+    batch.itemEventBlock = ^(A2DownloadBatchItem *item, BOOL success,
+                             NSUInteger done, NSUInteger total) {
+        [NSNotificationCenter.defaultCenter postNotificationName:A2DownloadBatchItemDidFinishNotification
+                                                          object:nil
+                                                        userInfo:@{
+            A2DownloadBatchItemNameKey: item.displayName ?: item.destinationPath.lastPathComponent ?: @"",
+            A2DownloadBatchItemIndexKey: @(item.itemIndex),
+            A2DownloadBatchItemSuccessKey: @(success),
+            A2DownloadBatchItemDoneCountKey: @(done),
+            A2DownloadBatchItemTotalCountKey: @(total),
+        }];
+    };
+
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:items.count];
+    int64_t knownBytes = 0;
+    for (A2DownloadBatchItem *item in items) {
+        if (item.expectedSize > 0) knownBytes += item.expectedSize;
+        [names addObject:item.displayName ?: item.destinationPath.lastPathComponent ?: @""];
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:A2DownloadBatchDidStartNotification
+                                                      object:nil
+                                                    userInfo:@{
+        A2DownloadBatchItemsKey: names,
+        A2DownloadBatchTotalCountKey: @(items.count),
+    }];
+    [A2Log log:@"[A2-DL] modpack v2 batch 共 %lu 个文件，并发=%ld，预统计=%.1f MB",
+          (unsigned long)items.count, (long)batch.concurrency,
+          (double)knownBytes / 1048576.0];
+
+    __weak typeof(self) weakSelf = self;
+    A2DownloadBatchOperation *batchOp = [[A2DownloadEngineV2 shared] startBatch:batch
+        progress:^(A2DownloadBatchOperation *op) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            NSString *speedText = op.speed > 0
+                ? [NSString stringWithFormat:@"%.1f MB/s", op.speed / 1048576.0]
+                : nil;
+            NSUInteger remaining = (op.doneCount >= op.totalCount)
+                ? 0 : (op.totalCount - op.doneCount);
+            NSString *msg = op.totalBytes > 0
+                ? [NSString stringWithFormat:@"已下载 %.1f MB / 共 %.1f MB · %.0f%%%@ · 剩余 %lu 个文件",
+                   (double)op.doneBytes / 1048576.0,
+                   (double)op.totalBytes / 1048576.0,
+                   op.progress * 100.0,
+                   speedText.length ? [@" · " stringByAppendingString:speedText] : @"",
+                   (unsigned long)remaining]
+                : [NSString stringWithFormat:@"已下载 %.1f MB%@ · 剩余 %lu 个文件",
+                   (double)op.doneBytes / 1048576.0,
+                   speedText.length ? [@" · " stringByAppendingString:speedText] : @"",
+                   (unsigned long)remaining];
+            [self report:0.5 + 0.4 * op.progress message:msg];
+        }
+        completion:^(BOOL success, NSError *error) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            [A2Log log:@"[A2-DL] modpack v2 batch 完成=%d err=%@",
+                  success, error.localizedDescription ?: @"-"];
+            [self report:0.9
+                 message:[NSString stringWithFormat:@"文件下载完成%@",
+                          success ? @"" : @"（部分失败）"]];
+            weakSelf.batchOperationV2 = nil;
+            [self extractOverrides];
+        }];
+    self.batchOperationV2 = batchOp;
+}
+
+- (void)cancel {
+    [self.batchOperationV2 cancel];
+    self.batchOperationV2 = nil;
+}
+
 /// 下载所有文件（PCL 式并发窗口）。
 ///
 /// 旧实现是 `next()` 递归：一个文件 completion 才发下一个 ⇒ 整合包里
 /// 几百个 mod 实际只有 1 条连接在飞，前面引擎的 16 并发完全没用上。
 /// 现在改成固定窗口：同时最多 N 个文件在飞，完成一个立刻补一个；
-/// 单文件失败仍只计数，不拖死整批。N 取 `A2DownloadConcurrency`，缺省 16。
+/// 单文件失败仍只计数，不拖死整批。N 取 `A2DownloadConcurrency`，缺省 32。
 - (void)installFiles {
     A2ModPackManifest *m = self.manifest;
     if (m.files.count == 0) {
@@ -401,15 +510,29 @@ static BOOL A2ModPackRelativePathIsSafe(NSString *rel, NSString *gameDir) {
         return;
     }
 
+    // ★新版批量引擎★：只处理已经有直链的文件；CurseForge 需要先解析 fileID 的
+    // 走旧路径，避免在主线程上同步等一堆 API。
+    if ([A2DownloadEngineV2 isEnabled]) {
+        BOOL allResolved = YES;
+        for (A2ModPackFile *f in m.files) {
+            if (f.urls.count == 0 && f.curseForgeProjectID > 0) { allResolved = NO; break; }
+        }
+        if (allResolved) {
+            [self installFilesV2];
+            return;
+        }
+        [A2Log log:@"[A2-DL] modpack 有 CurseForge 待解析文件，本批继续走旧路径"];
+    }
+
     NSString *gameDir = [self gameDirectoryForCurrentVersion];
     NSUInteger total = m.files.count;
 
     NSInteger concurrency = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadConcurrency"];
-    if (concurrency <= 0) concurrency = 16;
-    concurrency = MAX(1, MIN(32, concurrency));
+    if (concurrency <= 0) concurrency = 32;
+    concurrency = MAX(1, MIN(64, concurrency));
     if (concurrency > (NSInteger)total) concurrency = (NSInteger)total;
 
-    [A2Log log:@"[A2-DL] modpack batch 总 %lu 个文件，并发=%ld（键 A2DownloadConcurrency，缺省 16）",
+    [A2Log log:@"[A2-DL] modpack batch 总 %lu 个文件，并发=%ld（键 A2DownloadConcurrency，缺省 32）",
                  (unsigned long)total, (long)concurrency];
     [self report:0.5 message:[NSString stringWithFormat:@"正在下载 %lu 个文件…",
                               (unsigned long)total]];

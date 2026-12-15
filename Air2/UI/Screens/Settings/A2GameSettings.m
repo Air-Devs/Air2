@@ -68,7 +68,7 @@
 
     // 切换：列出识别出的所有游戏文件夹（主目录 + 带标记 / versions 的子目录）
     currentRow.onTap = ^{
-        NSArray<A2GameDirInfo *> *dirs = [A2GameDirCatalog installedGameDirectories];
+        NSArray<A2GameDirInfo *> *dirs = [A2GameDirCatalog allKnownGameDirectories];
         if (dirs.count == 0) {
             [A2Toast show:@"还没识别到游戏文件夹" inView:hostView];
             return;

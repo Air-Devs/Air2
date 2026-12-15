@@ -81,7 +81,7 @@ static const NSInteger kGateRecoverAfterSuccesses = 4;
 /// 但服务端限流是「按 IP / 按账号」的进程级事实，所以还需要一个进程级闸门：
 ///   · 收到 429 / 503 ⇒ 立刻把并发上限砍半（已在飞的不动，新请求排队）
 ///   · 之后每连续 4 次成功 ⇒ 上限 +1，逐步恢复到基线
-/// 基线取偏好键 A2DownloadConcurrency（与 installer 的批量窗口同一个键，缺省 16）。
+/// 基线取偏好键 A2DownloadConcurrency（与 installer 的批量窗口同一个键，缺省 32）。
 @interface A2DownloadGate : NSObject
 + (instancetype)sharedGate;
 /// 取一个并发槽位：有空位立即回调，否则 FIFO 排队（回调在闸门串行队列上）
@@ -93,6 +93,7 @@ static const NSInteger kGateRecoverAfterSuccesses = 4;
 /// 一次成功：累计成功数，够数就恢复一档并发
 - (void)noteSuccess;
 - (NSInteger)currentLimit;
+- (void)reloadBaseLimit;
 @end
 
 @implementation A2DownloadGate {
@@ -103,13 +104,24 @@ static const NSInteger kGateRecoverAfterSuccesses = 4;
     NSInteger _successStreak;
     NSMutableArray<dispatch_block_t> *_waiters;
     BOOL _loggedQueueing;
+    NSTimeInterval _lastThrottleTime;
+}
+
+void A2DownloadConcurrencyMigrateDefaults(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *flag = @"A2DownloadConcurrencyLanes20261214";
+    if ([d boolForKey:flag]) return;
+    [d setInteger:32 forKey:@"A2DownloadConcurrency"];
+    [d setBool:YES forKey:flag];
+    [A2Log log:@"[A2-DL] 并发默认迁移：旧值 -> 32（≥256KB 文件仍限 8 条，小文件吃延迟）"];
 }
 
 /// 基线并发：与 installer 的 A2DownloadConcurrency 同键，避免两处各说一套
 static NSInteger A2DownloadBaseLimit(void) {
+    A2DownloadConcurrencyMigrateDefaults();
     NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadConcurrency"];
-    if (v <= 0) v = 16;
-    return MAX(1, MIN(32, v));
+    if (v <= 0) v = 32;
+    return MAX(1, MIN(64, v));
 }
 
 + (instancetype)sharedGate {
@@ -165,12 +177,19 @@ static NSInteger A2DownloadBaseLimit(void) {
 
 - (void)throttledFor:(NSTimeInterval)retryAfter reason:(NSString *)reason {
     dispatch_async(_q, ^{
-        NSInteger next = MAX(1, self->_limit / 2);
-        BOOL changed = (next < self->_limit);
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        // 一波并发请求会同时收到很多 429；只在冷却窗口里处理一次，
+        // 否则 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 会在毫秒内把所有下载掐死。
+        if (now - self->_lastThrottleTime < 8.0) return;
+        self->_lastThrottleTime = now;
+
+        NSInteger previous = self->_limit;
+        NSInteger next = MAX(8, previous / 2);
+        if (next >= previous) return;   // 已经到下限，不再继续降
         self->_limit = next;
         self->_successStreak = 0;
         [A2Log log:@"[A2-DL] 限流降并发 %ld -> %ld retryAfter=%.0fs reason=%@",
-              (long)(changed ? self->_limit * 2 : self->_limit), (long)self->_limit,
+              (long)previous, (long)self->_limit,
               retryAfter < 0 ? 0 : retryAfter, reason ?: @"(未知)"];
     });
 }
@@ -187,6 +206,17 @@ static NSInteger A2DownloadBaseLimit(void) {
     });
 }
 
+- (void)reloadBaseLimit {
+    dispatch_async(_q, ^{
+        self->_baseLimit = A2DownloadBaseLimit();
+        self->_limit = self->_baseLimit;
+        self->_successStreak = 0;
+        self->_loggedQueueing = NO;
+        [A2Log log:@"[A2-DL] 并发配置刷新 -> limit=%ld", (long)self->_limit];
+        [self pumpLocked];
+    });
+}
+
 - (NSInteger)currentLimit {
     __block NSInteger v = 0;
     dispatch_sync(_q, ^{ v = self->_limit; });
@@ -199,6 +229,13 @@ static NSInteger A2DownloadBaseLimit(void) {
 #pragma mark - 请求
 
 @implementation A2DownloadRequest
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _rangeStart = -1;
+    _rangeEnd = -1;
+    return self;
+}
 @end
 
 #pragma mark - 操作句柄
@@ -339,9 +376,20 @@ static NSInteger A2DownloadBaseLimit(void) {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
     req.timeoutInterval = 60;
     [req setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
+    [req setValue:@"Air2/0.1 (iOS)" forHTTPHeaderField:@"User-Agent"];
 
-    // 有断点则带 If-Range，服务端不匹配会返回 200（我们就从 0 重下）
-    if (self.receivedBytes > 0 && self.ifRangeValidator) {
+    // 分段请求：Range 从 rangeStart + 已收字节 开始；rangeEnd < 0 表示到文件尾。
+    if (self.request.rangeStart >= 0) {
+        int64_t start = self.request.rangeStart + self.receivedBytes;
+        NSString *range = (self.request.rangeEnd >= 0)
+            ? [NSString stringWithFormat:@"bytes=%lld-%lld", start, self.request.rangeEnd]
+            : [NSString stringWithFormat:@"bytes=%lld-", start];
+        [req setValue:range forHTTPHeaderField:@"Range"];
+        if (self.ifRangeValidator) {
+            [req setValue:self.ifRangeValidator forHTTPHeaderField:@"If-Range"];
+        }
+    } else if (self.receivedBytes > 0 && self.ifRangeValidator) {
+        // 有断点则带 If-Range，服务端不匹配会返回 200（我们就从 0 重下）
         [req setValue:self.ifRangeValidator forHTTPHeaderField:@"If-Range"];
         NSString *range = [NSString stringWithFormat:@"bytes=%lld-", self.receivedBytes];
         [req setValue:range forHTTPHeaderField:@"Range"];
@@ -404,8 +452,27 @@ static NSInteger A2DownloadBaseLimit(void) {
         return;
     }
 
-    // ---- 断点续传的严格校验（对应 ZL2 的 ResumeContext.canResume）----
-    if (code == 206 && self.receivedBytes > 0) {
+    // 分段请求：服务端返回 200 = 不支持 Range，直接判该候选失败（分段器会回退单连接）。
+    if (self.request.rangeStart >= 0 && code == 200) {
+        completionHandler(NSURLSessionResponseCancel);
+        [self failCurrentCandidateWith:[self errorWithCode:A2DownloadErrorNetworkFailure
+                                                   message:@"服务端不支持 Range"]
+                                   hard:YES minDelay:0];
+        return;
+    }
+
+    // 分段请求的 206：校验 Content-Range 的起止，不走整文件断点校验。
+    if (self.request.rangeStart >= 0 && code == 206) {
+        if (![self validateRangeResponse:http]) {
+            completionHandler(NSURLSessionResponseCancel);
+            [self failCurrentCandidateWith:[self errorWithCode:A2DownloadErrorNetworkFailure
+                                                       message:@"Content-Range 与分段请求不匹配"]
+                                       hard:YES minDelay:0];
+            return;
+        }
+        [self captureResumeInfoFromResponse:http];
+    } else if (code == 206 && self.receivedBytes > 0) {
+        // ---- 断点续传的严格校验（对应 ZL2 的 ResumeContext.canResume）----
         if (![self validateResumeResponse:http]) {
             // 校验不过 → 丢弃断点，从头下
             dispatch_async(self.queue, ^{
@@ -432,7 +499,7 @@ static NSInteger A2DownloadBaseLimit(void) {
 
     // 首次收到响应时开测速
     dispatch_async(self.queue, ^{
-        if (!self.speedTimer) [self startSpeedTimer];
+        if (self.speedHandler && !self.speedTimer) [self startSpeedTimer];
     });
 
     completionHandler(NSURLSessionResponseAllow);
@@ -458,6 +525,14 @@ static NSInteger A2DownloadBaseLimit(void) {
         BOOL hardClientError = (code >= 400 && code < 500 && code != 408 && code != 429);
 
         if (rateLimited) {
+            NSString *host = self.currentTask.currentRequest.URL.host ?: self.resolvedURL.host ?: @"";
+            BOOL mirrorHost = [host containsString:@"bangbang93"] || [host containsString:@"mcimirror"];
+            if (mirrorHost) {
+                // 镜像 429 只换源，不动全局闸门；否则官方源和其他任务会被一起拖慢。
+                [A2Log log:@"[A2-DL] 镜像限流 %@ host=%@，直接回官方源", msg, host];
+                [self failCurrentCandidateWith:err hard:YES minDelay:0];
+                return;
+            }
             NSTimeInterval retryAfter = [self retryAfterFromHeaders:headers];
             [[A2DownloadGate sharedGate] throttledFor:retryAfter reason:msg];
             [A2Log log:@"[A2-DL] 限流 %@ retryAfter=%.0fs 全局并发上限=%ld（冷却后重试）",
@@ -495,6 +570,29 @@ static NSInteger A2DownloadBaseLimit(void) {
     NSTimeInterval delta = date.timeIntervalSinceNow;
     if (delta <= 0) return 0;
     return MIN(delta, kMaxRetryAfterSeconds);
+}
+
+/// 校验分段请求的 206 响应：Content-Range 必须精确覆盖请求的区间。
+- (BOOL)validateRangeResponse:(NSHTTPURLResponse *)http {
+    NSString *encoding = http.allHeaderFields[@"Content-Encoding"];
+    if (encoding.length > 0 && ![encoding.lowercaseString isEqualToString:@"identity"]) return NO;
+
+    int64_t bodyLength = http.expectedContentLength;
+    NSString *contentRange = http.allHeaderFields[@"Content-Range"];
+    if (contentRange.length == 0) return NO;
+    NSArray<NSNumber *> *parsed = [self parseContentRange:contentRange];
+    if (parsed.count != 3) return NO;
+
+    int64_t start = parsed[0].longLongValue;
+    int64_t end = parsed[1].longLongValue;
+    int64_t total = parsed[2].longLongValue;
+    int64_t expectedStart = self.request.rangeStart + self.receivedBytes;
+    if (start != expectedStart) return NO;
+    if (self.request.rangeEnd >= 0 && end != self.request.rangeEnd) return NO;
+    if (end < start) return NO;
+    if (total <= 0) return NO;
+    if (bodyLength >= 0 && bodyLength != (end - start + 1)) return NO;
+    return YES;
 }
 
 /// 校验 206 响应是否真的对得上我们的断点
@@ -1110,14 +1208,19 @@ static NSInteger A2DownloadBaseLimit(void) {
 @interface A2DownloadEngine () <NSURLSessionDataDelegate>
 @property (nonatomic, strong) NSMutableDictionary<NSString *, A2FileFetcher *> *active;
 @property (nonatomic, strong) dispatch_queue_t queue;
-/// ★会话复用★ 进程内唯一一条 session：连接池 / TLS 会话 / HTTP2 多路复用都只在这里建立一次。
-///   delegate 挂在引擎上，回调按 taskIdentifier 分发给对应的 fetcher。
-@property (nonatomic, strong, nullable) NSURLSession *session;
-/// taskIdentifier -> fetcher（session 只有一条，靠它把回调送回正确的下载句柄）
-@property (nonatomic, strong) NSMutableDictionary<NSNumber *, A2FileFetcher *> *taskMap;
+/// ★连接池★ 官方 assets CDN 单条 HTTP/2 连接只有 ~0.4MB/s，6 条独立连接约 3MB/s。
+///   每个 session 有独立连接池，delegate 都挂在引擎上；task 按对象地址分发，避免跨 session 的 taskIdentifier 撞车。
+@property (nonatomic, strong) NSMutableArray<NSURLSession *> *sessions;
+@property (nonatomic, assign) NSUInteger sessionCursor;
+/// task 对象 -> fetcher（不能用 taskIdentifier：不同 session 的 id 会重复）
+@property (nonatomic, strong) NSMutableDictionary<NSValue *, A2FileFetcher *> *taskMap;
 @end
 
 @implementation A2DownloadEngine
+
++ (void)reloadConcurrency {
+    [[A2DownloadGate sharedGate] reloadBaseLimit];
+}
 
 + (instancetype)sharedClient {
     static A2DownloadEngine *shared = nil;
@@ -1138,54 +1241,70 @@ static NSInteger A2DownloadBaseLimit(void) {
     (void)configuration;
     _active = [NSMutableDictionary dictionary];
     _taskMap = [NSMutableDictionary dictionary];
+    _sessions = [NSMutableArray array];
+    _sessionCursor = 0;
     _queue = dispatch_queue_create("dev.airdevs.air2.download", DISPATCH_QUEUE_SERIAL);
     return self;
 }
 
 - (void)dealloc {
-    [self.session invalidateAndCancel];
+    for (NSURLSession *s in self.sessions) [s invalidateAndCancel];
 }
 
 #pragma mark 共享 session
 
 - (NSURLSession *)sharedSession {
     @synchronized (self) {
-        if (self.session) return self.session;
+        if (self.sessions.count == 0) {
+            NSInteger count = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadSessionCount"];
+            if (count <= 0) count = 6;
+            count = MAX(1, MIN(6, count));
 
-        NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.defaultSessionConfiguration;
-        cfg.timeoutIntervalForRequest = 60;
-        cfg.timeoutIntervalForResource = 3600;
-        // 小文件多 ⇒ 单 host 连接上限要跟批量并发同量级（iOS 默认 6 会把并发压回去）
-        cfg.HTTPMaximumConnectionsPerHost = 32;
-        cfg.HTTPShouldUsePipelining = YES;      // 老字段（现代系统多忽略），保留无害
-        cfg.waitsForConnectivity = NO;          // 无网时立即失败由上层重试，别在这里干等
-
-        // delegateQueue=nil ⇒ NSURLSession 自建串行 queue，保证 didReceiveResponse/didReceiveData/
-        // didCompleteWithError 的先后顺序；真正的活都 dispatch 到各 fetcher 自己的队列。
-        self.session = [NSURLSession sessionWithConfiguration:cfg delegate:self delegateQueue:nil];
-
-        // ★判据行★ 只要这条出现一次（而不是每个文件一次），就说明会话复用生效了。
-        [A2Log log:@"[A2-DL] session 复用：进程内单实例（每文件不再各建 session）maxConnPerHost=%ld",
-              (long)cfg.HTTPMaximumConnectionsPerHost];
-        return self.session;
+            for (NSInteger i = 0; i < count; i++) {
+                NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.defaultSessionConfiguration;
+                cfg.timeoutIntervalForRequest = 60;
+                cfg.timeoutIntervalForResource = 3600;
+                // 每个 session 最多 2 条连接：6×2=12 条，落在官方 CDN 的甜点区。
+                // HTTP/2 通常每条 session 只开 1 条，靠多路复用跑多个请求。
+                cfg.HTTPMaximumConnectionsPerHost = 2;
+                cfg.HTTPShouldUsePipelining = YES;
+                cfg.waitsForConnectivity = NO;
+                // delegateQueue=nil：每个 session 自建串行 queue，回调按 task 对象分发。
+                [self.sessions addObject:[NSURLSession sessionWithConfiguration:cfg
+                                                                        delegate:self
+                                                                   delegateQueue:nil]];
+            }
+            [A2Log log:@"[A2-DL] session 池：%ld 条独立连接（单条 HTTP/2 只有 0.4MB/s，多连接才能跑满）",
+                  (long)count];
+        }
+        NSURLSession *session = self.sessions[self.sessionCursor % self.sessions.count];
+        self.sessionCursor++;
+        return session;
     }
 }
 
 #pragma mark task -> fetcher 分发
 
+- (NSValue *)keyForTask:(NSURLSessionTask *)task {
+    return [NSValue valueWithNonretainedObject:task];
+}
+
 - (void)attachFetcher:(A2FileFetcher *)fetcher toTask:(NSURLSessionDataTask *)task {
     if (!fetcher || !task) return;
-    @synchronized (self) { self.taskMap[@(task.taskIdentifier)] = fetcher; }
+    NSValue *key = [self keyForTask:task];
+    @synchronized (self) { self.taskMap[key] = fetcher; }
 }
 
 - (void)detachTask:(NSURLSessionTask *)task {
     if (!task) return;
-    @synchronized (self) { [self.taskMap removeObjectForKey:@(task.taskIdentifier)]; }
+    NSValue *key = [self keyForTask:task];
+    @synchronized (self) { [self.taskMap removeObjectForKey:key]; }
 }
 
 - (nullable A2FileFetcher *)fetcherForTask:(NSURLSessionTask *)task {
     if (!task) return nil;
-    @synchronized (self) { return self.taskMap[@(task.taskIdentifier)]; }
+    NSValue *key = [self keyForTask:task];
+    @synchronized (self) { return self.taskMap[key]; }
 }
 
 /// 下载句柄收尾：从活跃表与映射里摘掉，避免 active/taskMap 只增不减
@@ -1194,7 +1313,7 @@ static NSInteger A2DownloadBaseLimit(void) {
     @synchronized (self) {
         NSArray<NSString *> *keys = [self.active allKeysForObject:fetcher];
         if (keys.count > 0) [self.active removeObjectsForKeys:keys];
-        for (NSNumber *key in self.taskMap.allKeys) {
+        for (NSValue *key in self.taskMap.allKeys) {
             if (self.taskMap[key] == fetcher) [self.taskMap removeObjectForKey:key];
         }
     }
@@ -1357,6 +1476,921 @@ didCompleteWithError:(NSError *)error {
             completion:^(BOOL success, NSError *error) {
         if (completion) completion(success ? nil : error);
     }];
+}
+
+@end
+
+
+#pragma mark - 单文件分段下载（PCL AdaptiveRange 简化版）
+
+static const int64_t kA2SegmentThreshold = 8LL * 1024 * 1024;
+static const int64_t kA2SegmentChunkSize = 1024 * 1024;
+
+static NSString *A2SegmentSHA1OfFile(NSString *path) {
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!fh) return nil;
+    CC_SHA1_CTX ctx;
+    CC_SHA1_Init(&ctx);
+    while (true) {
+        @autoreleasepool {
+            NSData *data = [fh readDataOfLength:(NSUInteger)kA2SegmentChunkSize];
+            if (data.length == 0) break;
+            CC_SHA1_Update(&ctx, data.bytes, (CC_LONG)data.length);
+        }
+    }
+    [fh closeFile];
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+@interface A2DownloadSegmenter : NSObject
+- (instancetype)initWithItem:(A2DownloadBatchItem *)item
+                    progress:(void (^)(int64_t delta, int64_t total))progress
+                       speed:(void (^)(int64_t bytesPerSecond))speed
+                  completion:(void (^)(BOOL success, NSError * _Nullable error))completion;
+- (void)start;
+- (void)cancel;
+@end
+
+@interface A2DownloadSegmenter ()
+@property (nonatomic, strong) A2DownloadBatchItem *item;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, A2DownloadOperation *> *ops;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *speeds;
+@property (nonatomic, strong) NSMutableArray<NSString *> *chunkPaths;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, assign) NSInteger segmentCount;
+@property (nonatomic, assign) NSInteger doneCount;
+@property (nonatomic, assign) NSInteger failedCount;
+@property (nonatomic, assign) int64_t doneBytes;
+@property (nonatomic, assign) int64_t totalBytes;
+@property (nonatomic, assign) BOOL cancelled;
+@property (nonatomic, assign) BOOL usingFallback;
+@property (nonatomic, strong, nullable) A2DownloadOperation *fallbackOp;
+@property (nonatomic, copy) void (^progressBlock)(int64_t, int64_t);
+@property (nonatomic, copy) void (^speedBlock)(int64_t);
+@property (nonatomic, copy) void (^completionBlock)(BOOL, NSError *);
+@end
+
+@implementation A2DownloadSegmenter
+
+- (instancetype)initWithItem:(A2DownloadBatchItem *)item
+                    progress:(void (^)(int64_t, int64_t))progress
+                       speed:(void (^)(int64_t))speed
+                  completion:(void (^)(BOOL, NSError *))completion {
+    self = [super init];
+    if (!self) return nil;
+    _item = item;
+    _ops = [NSMutableDictionary dictionary];
+    _speeds = [NSMutableDictionary dictionary];
+    _chunkPaths = [NSMutableArray array];
+    _queue = dispatch_queue_create("dev.airdevs.air2.segment-download", DISPATCH_QUEUE_SERIAL);
+    _progressBlock = [progress copy];
+    _speedBlock = [speed copy];
+    _completionBlock = [completion copy];
+    _totalBytes = item.expectedSize;
+    return self;
+}
+
+- (void)start {
+    if (self.item.expectedSize < kA2SegmentThreshold || self.item.candidateURLs.count == 0
+        || self.item.segmentCount == 1) {
+        [self fallbackToSingleWithError:nil];
+        return;
+    }
+    NSString *host = self.item.candidateURLs.firstObject.host ?: @"";
+    if ([host containsString:@"bangbang93"] || [host containsString:@"mcimirror"]) {
+        // BMCLAPI/MCIM 对多 Range 很敏感，单连接反而更稳。
+        [self fallbackToSingleWithError:nil];
+        return;
+    }
+    [self probeRangeSupport];
+}
+
+- (void)probeRangeSupport {
+    NSURL *url = self.item.candidateURLs.firstObject;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.timeoutInterval = 15;
+    [req setValue:@"bytes=0-0" forHTTPHeaderField:@"Range"];
+    [req setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
+
+    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class]
+            ? (NSHTTPURLResponse *)response : nil;
+        NSString *contentRange = http.allHeaderFields[@"Content-Range"];
+        BOOL ok = (http.statusCode == 206 && contentRange.length > 0);
+        if (ok) {
+            NSArray<NSString *> *parts = [contentRange componentsSeparatedByString:@"/"];
+            int64_t total = parts.count == 2 ? parts[1].longLongValue : 0;
+            if (total > 0 && self.item.expectedSize > 0 && total != self.item.expectedSize) ok = NO;
+        }
+        [session invalidateAndCancel];
+        dispatch_async(self.queue, ^{
+            if (self.cancelled) return;
+            if (ok) [self beginSegments];
+            else [self fallbackToSingleWithError:nil];
+        });
+    }];
+    [task resume];
+}
+
+- (void)beginSegments {
+    if (self.cancelled) return;
+    int64_t size = self.item.expectedSize;
+    NSInteger n = self.item.segmentCount;
+    if (n <= 0) {
+        n = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadSegments"];
+        if (n <= 0) n = 4;
+        n = MAX(1, MIN(32, n));
+        if (size < n * 1024 * 1024) n = MAX(1, (NSInteger)(size / (2 * 1024 * 1024)));
+    }
+    if (n <= 1) { [self fallbackToSingleWithError:nil]; return; }
+
+    [NSFileManager.defaultManager removeItemAtPath:
+        [self.item.destinationPath stringByAppendingString:@".part"] error:nil];
+
+    self.segmentCount = n;
+    self.doneCount = 0;
+    self.failedCount = 0;
+    self.doneBytes = 0;
+    self.totalBytes = size;
+    int64_t chunk = (size + n - 1) / n;
+    [A2Log log:@"[A2-DL] 分段下载 %@ size=%.1f MB segments=%ld",
+          self.item.destinationPath.lastPathComponent, (double)size / 1048576.0, (long)n];
+
+    for (NSInteger i = 0; i < n; i++) {
+        int64_t start = i * chunk;
+        if (start >= size) break;
+        int64_t end = MIN(size - 1, start + chunk - 1);
+        NSString *chunkPath = [self.item.destinationPath stringByAppendingFormat:@".a2seg%ld", (long)i];
+        [self.chunkPaths addObject:chunkPath];
+        [NSFileManager.defaultManager removeItemAtPath:chunkPath error:nil];
+        [NSFileManager.defaultManager removeItemAtPath:[chunkPath stringByAppendingString:@".part"] error:nil];
+
+        A2DownloadRequest *req = [A2DownloadRequest new];
+        req.candidateURLs = self.item.candidateURLs;
+        req.destinationPath = chunkPath;
+        req.rangeStart = start;
+        req.rangeEnd = end;
+        req.expectedSize = end - start + 1;
+        req.allowZipFallbackCheck = NO;
+        req.taskIdentifier = [NSString stringWithFormat:@"%@#seg%ld", self.item.destinationPath, (long)i];
+
+        __weak typeof(self) weakSelf = self;
+        A2DownloadOperation *op = [[A2DownloadEngine sharedClient] startRequest:req
+            progress:^(int64_t delta, int64_t total) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self || self.cancelled) return;
+                dispatch_async(self.queue, ^{
+                    self.doneBytes += delta;
+                    if (self.doneBytes < 0) self.doneBytes = 0;
+                    if (self.progressBlock) self.progressBlock(delta, self.totalBytes);
+                });
+            }
+            speed:^(int64_t bps) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self || self.cancelled) return;
+                dispatch_async(self.queue, ^{
+                    self.speeds[@(i)] = @(bps);
+                    int64_t sum = 0;
+                    for (NSNumber *v in self.speeds.allValues) sum += v.longLongValue;
+                    if (self.speedBlock) self.speedBlock(sum);
+                });
+            }
+            completion:^(BOOL success, NSError *error) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self || self.cancelled) return;
+                dispatch_async(self.queue, ^{
+                    [self handleSegmentCompletion:success error:error index:i];
+                });
+            }];
+        if (op) self.ops[@(i)] = op;
+    }
+
+    self.segmentCount = (NSInteger)self.ops.count;
+    if (self.ops.count == 0) [self fallbackToSingleWithError:nil];
+}
+
+- (void)handleSegmentCompletion:(BOOL)success error:(NSError *)error index:(NSInteger)index {
+    if (self.cancelled || self.usingFallback) return;
+    if (!self.ops[@(index)]) return;   // 重复/迟到的完成回调
+    [self.ops removeObjectForKey:@(index)];
+    self.doneCount += 1;
+    if (!success) self.failedCount += 1;
+
+    if (self.doneCount >= self.segmentCount || self.ops.count == 0) {
+        if (self.failedCount > 0) {
+            [self cancelActiveOps];
+            [self cleanupChunks];
+            [self fallbackToSingleWithError:error];
+        } else {
+            [self mergeChunks];
+        }
+    }
+}
+
+- (void)mergeChunks {
+    NSString *dest = self.item.destinationPath;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:dest.stringByDeletingLastPathComponent
+  withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm removeItemAtPath:dest error:nil];
+    [fm createFileAtPath:dest contents:nil attributes:nil];
+    NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:dest];
+    if (!out) { [self cleanupChunks]; [self fallbackToSingleWithError:nil]; return; }
+
+    for (NSString *chunkPath in self.chunkPaths) {
+        NSFileHandle *in = [NSFileHandle fileHandleForReadingAtPath:chunkPath];
+        if (!in) { [out closeFile]; [self cleanupChunks]; [self fallbackToSingleWithError:nil]; return; }
+        while (true) {
+            @autoreleasepool {
+                NSData *data = [in readDataOfLength:(NSUInteger)kA2SegmentChunkSize];
+                if (data.length == 0) break;
+                [out writeData:data];
+            }
+        }
+        [in closeFile];
+    }
+    [out closeFile];
+
+    NSDictionary *attrs = [fm attributesOfItemAtPath:dest error:nil];
+    unsigned long long size = [attrs[NSFileSize] unsignedLongLongValue];
+    if (self.totalBytes > 0 && (int64_t)size != self.totalBytes) {
+        [self cleanupChunks];
+        [self fallbackToSingleWithError:nil];
+        return;
+    }
+    if (self.item.expectedSHA1.length > 0) {
+        NSString *sha1 = A2SegmentSHA1OfFile(dest);
+        if ([sha1 caseInsensitiveCompare:self.item.expectedSHA1] != NSOrderedSame) {
+            [self cleanupChunks];
+            [self fallbackToSingleWithError:nil];
+            return;
+        }
+    }
+    [self cleanupChunks];
+    if (self.progressBlock) self.progressBlock(self.totalBytes - self.doneBytes, self.totalBytes);
+    if (self.speedBlock) self.speedBlock(0);
+    if (self.completionBlock) self.completionBlock(YES, nil);
+}
+
+- (void)fallbackToSingleWithError:(NSError *)error {
+    if (self.cancelled || self.usingFallback) return;
+    self.usingFallback = YES;
+    [self cancelActiveOps];
+    [self cleanupChunks];
+    // 回退单连接前，把已经上报过的分段进度回滚，避免旧引擎从 0 重新上报时总量翻倍。
+    if (self.doneBytes > 0 && self.progressBlock) {
+        self.progressBlock(-self.doneBytes, self.totalBytes);
+    }
+    self.doneBytes = 0;
+
+    __weak typeof(self) weakSelf = self;
+    A2DownloadRequest *req = [A2DownloadRequest new];
+    req.candidateURLs = self.item.candidateURLs;
+    req.destinationPath = self.item.destinationPath;
+    req.expectedSHA1 = self.item.expectedSHA1;
+    req.expectedSize = self.item.expectedSize;
+    req.allowZipFallbackCheck = self.item.allowZipFallbackCheck;
+    self.fallbackOp = [[A2DownloadEngine sharedClient] startRequest:req
+        progress:^(int64_t delta, int64_t total) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self && self.progressBlock) self.progressBlock(delta, total);
+        }
+        speed:^(int64_t bps) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (self && self.speedBlock) self.speedBlock(bps);
+        }
+        completion:^(BOOL success, NSError *err) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            if (self.speedBlock) self.speedBlock(0);
+            if (self.completionBlock) self.completionBlock(success, err);
+        }];
+}
+
+- (void)cancel {
+    dispatch_async(self.queue, ^{
+        if (self.cancelled) return;
+        self.cancelled = YES;
+        [self cancelActiveOps];
+        if (self.fallbackOp) [[A2DownloadEngine sharedClient] cancelOperation:self.fallbackOp];
+        [self cleanupChunks];
+        NSError *err = [NSError errorWithDomain:NSURLErrorDomain
+                                           code:NSURLErrorCancelled
+                                       userInfo:@{NSLocalizedDescriptionKey: @"下载已取消"}];
+        if (self.completionBlock) self.completionBlock(NO, err);
+    });
+}
+
+- (void)cancelActiveOps {
+    for (A2DownloadOperation *op in self.ops.allValues) {
+        [[A2DownloadEngine sharedClient] cancelOperation:op];
+    }
+    [self.ops removeAllObjects];
+}
+
+- (void)cleanupChunks {
+    [NSFileManager.defaultManager removeItemAtPath:
+        [self.item.destinationPath stringByAppendingString:@".part"] error:nil];
+    for (NSString *path in self.chunkPaths) {
+        [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+        [NSFileManager.defaultManager removeItemAtPath:[path stringByAppendingString:@".part"] error:nil];
+    }
+    [self.chunkPaths removeAllObjects];
+}
+
+@end
+
+#pragma mark - 批量下载（PCL 式）
+
+NSNotificationName const A2DownloadBatchDidStartNotification = @"A2DownloadBatchDidStartNotification";
+NSNotificationName const A2DownloadBatchItemDidFinishNotification = @"A2DownloadBatchItemDidFinishNotification";
+NSString *const A2DownloadBatchItemsKey = @"items";
+NSString *const A2DownloadBatchTotalCountKey = @"total";
+NSString *const A2DownloadBatchItemNameKey = @"name";
+NSString *const A2DownloadBatchItemIndexKey = @"index";
+NSString *const A2DownloadBatchItemSuccessKey = @"success";
+NSString *const A2DownloadBatchItemDoneCountKey = @"done";
+NSString *const A2DownloadBatchItemTotalCountKey = @"total";
+
+@interface A2DownloadEngineV2 ()
+- (void)operationDidFinish:(A2DownloadBatchOperation *)operation;
+- (void)cancelBatchOperation:(A2DownloadBatchOperation *)operation;
+@end
+
+@implementation A2DownloadBatchItem
+@end
+
+@implementation A2DownloadBatch
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _items = @[];
+    _concurrency = 32;
+    _perHostConcurrency = 32;
+    _largeConcurrency = 8;
+    _largeFileThreshold = 8LL * 1024 * 1024;
+    _skipExisting = YES;
+    return self;
+}
+@end
+
+@interface A2DownloadBatchOperation ()
+@property (nonatomic, strong) A2DownloadBatch *batch;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *pending;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, A2DownloadOperation *> *activeOps;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, A2DownloadSegmenter *> *activeSegments;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *itemDone;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *finishedItems;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *countedTotals;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *hostWeight;
+/// 已启动项占用的总连接数（小文件=1，大文件=分段数）
+@property (nonatomic, assign) NSInteger activeRequestWeight;
+/// 大文件车道已占用的连接数
+@property (nonatomic, assign) NSInteger largeRequestWeight;
+/// 每个在飞项启动时占用的连接数，完成时按原值归还
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *launchedWeights;
+/// 初始化时算好每个大文件的分段数，避免每次调度扫描都读 NSUserDefaults
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *segmentPlans;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, strong) dispatch_source_t speedTimer;
+@property (nonatomic, assign) BOOL cancelled;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) NSUInteger doneCount;
+@property (nonatomic, assign) NSUInteger successCount;
+@property (nonatomic, assign) NSUInteger failedCount;
+@property (nonatomic, assign) NSUInteger consecutiveFailures;
+@property (nonatomic, assign) int64_t doneBytes;
+@property (nonatomic, assign) int64_t totalBytes;
+@property (nonatomic, assign) double speed;
+/// 只统计真实网络增量（不含 skipExisting 补的字节），用于稳定总速度
+@property (nonatomic, assign) int64_t speedBytes;
+@property (nonatomic, assign) int64_t lastSpeedSampleBytes;
+@property (nonatomic, assign) NSTimeInterval lastSpeedSampleTime;
+@property (nonatomic, assign) NSTimeInterval lastProgressAt;
+@property (nonatomic, assign) NSTimeInterval lastDiagAt;
+@property (nonatomic, strong, nullable) NSError *lastError;
+@property (nonatomic, copy, nullable) void (^progressBlock)(A2DownloadBatchOperation *);
+@property (nonatomic, copy, nullable) void (^completionBlock)(BOOL, NSError *);
+- (instancetype)initWithBatch:(A2DownloadBatch *)batch;
+- (void)start;
+- (void)beginWithProgress:(nullable void (^)(A2DownloadBatchOperation *))progress
+               completion:(nullable void (^)(BOOL, NSError *))completion;
+- (void)cancelInternal;
+@end
+
+@implementation A2DownloadBatchOperation
+
+- (instancetype)initWithBatch:(A2DownloadBatch *)batch {
+    self = [super init];
+    if (!self) return nil;
+    _batch = batch;
+    _pending = [NSMutableArray array];
+    _activeOps = [NSMutableDictionary dictionary];
+    _activeSegments = [NSMutableDictionary dictionary];
+    _itemDone = [NSMutableDictionary dictionary];
+    _finishedItems = [NSMutableSet set];
+    _countedTotals = [NSMutableSet set];
+    _hostWeight = [NSMutableDictionary dictionary];
+    _launchedWeights = [NSMutableDictionary dictionary];
+    _segmentPlans = [NSMutableDictionary dictionary];
+    _queue = dispatch_queue_create("dev.airdevs.air2.download-batch", DISPATCH_QUEUE_SERIAL);
+    _totalBytes = 0;
+    _totalCount = batch.items.count;
+    for (NSInteger i = 0; i < (NSInteger)batch.items.count; i++) {
+        [_pending addObject:@(i)];
+        A2DownloadBatchItem *item = batch.items[i];
+        item.itemIndex = (NSUInteger)i;
+        if (item.expectedSize > 0) {
+            _totalBytes += item.expectedSize;
+            // 预统计已经把这一项算进总量，进度回调里不要再加一次。
+            [_countedTotals addObject:@(i)];
+        }
+    }
+    // 分段计划只算一次：默认 4 段，大文件车道上限 8。
+    NSInteger configuredSegments = [NSUserDefaults.standardUserDefaults integerForKey:@"A2DownloadSegments"];
+    if (configuredSegments <= 0) configuredSegments = 4;
+    configuredSegments = MAX(1, MIN(32, configuredSegments));
+    NSInteger largeLimit = batch.largeConcurrency > 0 ? batch.largeConcurrency : 8;
+    for (NSInteger i = 0; i < (NSInteger)batch.items.count; i++) {
+        A2DownloadBatchItem *item = batch.items[i];
+        NSInteger plan = item.segmentCount;
+        if (plan <= 0 && item.expectedSize >= batch.largeFileThreshold) {
+            if (item.expectedSize < kA2SegmentThreshold) {
+                plan = 1;   // 256KB~8MB：走带宽车道，但不分段
+            } else {
+                plan = configuredSegments;
+                if (item.expectedSize < plan * 1024 * 1024) {
+                    plan = MAX(1, (NSInteger)(item.expectedSize / (2 * 1024 * 1024)));
+                }
+                plan = MIN(plan, MAX(1, largeLimit));
+            }
+        }
+        _segmentPlans[@(i)] = @(MAX(0, plan));
+    }
+
+    // 先大后小：大文件先吃满带宽，剩余小文件用并发补延迟。
+    // 这和 PCL CE 的“剩余文件先不怎么掉、最后成片消失”一致。
+    NSArray<A2DownloadBatchItem *> *items = batch.items;
+    [_pending sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        int64_t sa = items[a.integerValue].expectedSize;
+        int64_t sb = items[b.integerValue].expectedSize;
+        if (sa == sb) return [a compare:b];
+        return sa > sb ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return self;
+}
+
+- (double)progress {
+    if (self.totalBytes <= 0) return 0;
+    return MAX(0.0, MIN(1.0, (double)self.doneBytes / (double)self.totalBytes));
+}
+
+- (void)cancel {
+    [self cancelInternal];
+}
+
+- (void)cancelInternal {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.queue, ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || self.finished) return;
+        [self abortWithError:[NSError errorWithDomain:NSURLErrorDomain
+                                                  code:NSURLErrorCancelled
+                                              userInfo:@{NSLocalizedDescriptionKey: @"下载已取消"}]];
+    });
+}
+
+- (void)start {
+    if (self.batch.items.count == 0) {
+        [self finishSuccess:YES error:nil];
+        return;
+    }
+    [self startSpeedTimer];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.queue, ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self pump];
+    });
+}
+
+- (void)startSpeedTimer {
+    __weak typeof(self) weakSelf = self;
+    self.speedTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
+    dispatch_source_set_timer(self.speedTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                              (uint64_t)(0.5 * NSEC_PER_SEC),
+                              (uint64_t)(0.05 * NSEC_PER_SEC));
+    dispatch_source_set_event_handler(self.speedTimer, ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || self.finished) return;
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (self.lastSpeedSampleTime <= 0) {
+            self.lastSpeedSampleTime = now;
+            self.lastSpeedSampleBytes = self.speedBytes;
+            return;
+        }
+        double dt = now - self.lastSpeedSampleTime;
+        int64_t delta = self.speedBytes - self.lastSpeedSampleBytes;
+        if (dt <= 0) dt = 0.5;
+        // 全局字节计数器：文件完成瞬间不会跳 0，和 PCL 的总速度一个口径。
+        double raw = delta > 0 ? (double)delta / dt : 0;
+        self.speed = self.speed > 0 ? (self.speed * 0.55 + raw * 0.45) : raw;
+        if (self.speed < 1024) self.speed = 0;
+        self.lastSpeedSampleTime = now;
+        self.lastSpeedSampleBytes = self.speedBytes;
+
+        // 每 5 秒打一次调度快照：排查“到底是真的 32 条在飞，还是只有 2 条”。
+        if (now - self.lastDiagAt >= 5.0) {
+            self.lastDiagAt = now;
+            [A2Log log:@"[A2-DL] 调度快照 weight=%ld large=%ld ops=%lu seg=%lu pending=%lu done=%lu speed=%.2fMB/s",
+                  (long)self.activeRequestWeight, (long)self.largeRequestWeight,
+                  (unsigned long)self.activeOps.count, (unsigned long)self.activeSegments.count,
+                  (unsigned long)self.pending.count, (unsigned long)self.doneCount,
+                  self.speed / 1048576.0];
+        }
+        [self reportProgress];
+    });
+    dispatch_resume(self.speedTimer);
+}
+
+- (void)stopSpeedTimer {
+    if (self.speedTimer) {
+        dispatch_source_cancel(self.speedTimer);
+        self.speedTimer = nil;
+    }
+}
+
+/// 返回可启动项在 pending 里的位置；weight 返回它需要的连接数。
+/// 小文件只受总并发和单 host 限制；大文件还受大文件车道限制。
+- (NSInteger)nextEligiblePositionWithWeight:(NSInteger *)outWeight {
+    NSInteger totalLimit = self.batch.concurrency > 0 ? self.batch.concurrency : 32;
+    NSInteger largeLimit = self.batch.largeConcurrency > 0 ? self.batch.largeConcurrency : 8;
+    NSInteger perHostLimit = self.batch.perHostConcurrency > 0 ? self.batch.perHostConcurrency : 32;
+
+    for (NSInteger pos = 0; pos < (NSInteger)self.pending.count; pos++) {
+        NSInteger index = self.pending[pos].integerValue;
+        A2DownloadBatchItem *item = self.batch.items[index];
+        NSString *host = item.candidateURLs.firstObject.host ?: @"";
+        NSInteger hostLimit = perHostLimit;
+        // BMCLAPI / MCIM 对高并发很敏感：同一 host 最多 8 条。
+        if ([host containsString:@"bangbang93"] || [host containsString:@"mcimirror"]) {
+            hostLimit = MIN(hostLimit, 8);
+        }
+
+        NSInteger planned = self.segmentPlans[@(index)].integerValue;
+        BOOL bandwidthLane = (item.expectedSize >= self.batch.largeFileThreshold);
+        NSInteger weight = 1;
+        if (bandwidthLane) {
+            NSInteger free = largeLimit - self.largeRequestWeight;
+            if (free <= 0) continue;
+            weight = MIN(MAX(1, planned), free);
+        }
+        NSInteger freeTotal = totalLimit - self.activeRequestWeight;
+        if (freeTotal <= 0) continue;
+        weight = MIN(weight, freeTotal);
+        if (self.hostWeight[host].integerValue + weight > hostLimit) continue;
+
+        if (outWeight) *outWeight = weight;
+        return pos;
+    }
+    return -1;
+}
+
+- (void)pump {
+    if (self.cancelled || self.finished) return;
+    NSInteger concurrency = self.batch.concurrency > 0 ? self.batch.concurrency : 32;
+    while (self.activeRequestWeight < concurrency && self.pending.count > 0) {
+        NSInteger weight = 1;
+        NSInteger pos = [self nextEligiblePositionWithWeight:&weight];
+        if (pos < 0) break;
+        NSInteger index = self.pending[pos].integerValue;
+        [self.pending removeObjectAtIndex:pos];
+
+        A2DownloadBatchItem *item = self.batch.items[index];
+        if (item.destinationPath.length == 0 || item.candidateURLs.count == 0) {
+            [self markItemFinished:index success:NO error:[self errorWithMessage:@"下载项缺少地址或目标路径"]];
+            continue;
+        }
+
+        // 已存在且大小匹配 ⇒ 直接跳过（零网络流量）。
+        // 有 SHA1 的小文件交给单文件引擎校验（很快）；大文件在这里算一次 SHA1，避免重下 100MB。
+        if (self.batch.skipExisting && item.expectedSize > 0) {
+            NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:item.destinationPath
+                                                                                 error:nil];
+            if (attrs && [attrs[NSFileSize] longLongValue] == item.expectedSize) {
+                BOOL valid = YES;
+                if (item.expectedSHA1.length > 0) {
+                    if (item.expectedSize >= kA2SegmentThreshold) {
+                        NSString *sha1 = A2SegmentSHA1OfFile(item.destinationPath);
+                        valid = (sha1.length > 0 &&
+                                 [sha1 caseInsensitiveCompare:item.expectedSHA1] == NSOrderedSame);
+                    } else {
+                        valid = NO;   // 小文件让引擎快速校验，避免这里阻塞批量队列
+                    }
+                }
+                if (valid) {
+                    [self markItemFinished:index success:YES error:nil];
+                    continue;
+                }
+            }
+        }
+
+        BOOL isLarge = item.expectedSize >= self.batch.largeFileThreshold;
+        NSString *host = item.candidateURLs.firstObject.host ?: @"";
+        if (isLarge) {
+            item.segmentCount = weight;
+        }
+        self.launchedWeights[@(index)] = @(weight);
+        self.activeRequestWeight += weight;
+        self.hostWeight[host] = @(self.hostWeight[host].integerValue + weight);
+        if (isLarge) self.largeRequestWeight += weight;
+
+        // 大文件：单文件分段并行（PCL AdaptiveRange 简化版）。
+        if (isLarge) {
+            __weak typeof(self) weakSelf = self;
+            A2DownloadSegmenter *seg = [[A2DownloadSegmenter alloc] initWithItem:item
+                progress:^(int64_t delta, int64_t total) {
+                    __strong typeof(weakSelf) self = weakSelf;
+                    if (!self) return;
+                    dispatch_async(self.queue, ^{
+                        [self handleProgressAtIndex:index delta:delta total:total];
+                    });
+                }
+                speed:nil
+                completion:^(BOOL success, NSError *error) {
+                    __strong typeof(weakSelf) self = weakSelf;
+                    if (!self) return;
+                    dispatch_async(self.queue, ^{
+                        [self handleCompletionAtIndex:index success:success error:error];
+                    });
+                }];
+            self.activeSegments[@(index)] = seg;
+            [seg start];
+            continue;
+        }
+
+        A2DownloadRequest *req = [A2DownloadRequest new];
+        req.candidateURLs = item.candidateURLs;
+        req.destinationPath = item.destinationPath;
+        req.expectedSHA1 = item.expectedSHA1;
+        req.expectedSize = item.expectedSize;
+        req.allowZipFallbackCheck = item.allowZipFallbackCheck;
+
+        __weak typeof(self) weakSelf = self;
+        A2DownloadOperation *op = [[A2DownloadEngine sharedClient] startRequest:req
+            progress:^(int64_t deltaBytes, int64_t totalExpectedBytes) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self) return;
+                dispatch_async(self.queue, ^{
+                    [self handleProgressAtIndex:index delta:deltaBytes total:totalExpectedBytes];
+                });
+            }
+            speed:nil
+            completion:^(BOOL success, NSError *error) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self) return;
+                dispatch_async(self.queue, ^{
+                    [self handleCompletionAtIndex:index success:success error:error];
+                });
+            }];
+        if (op) {
+            self.activeOps[@(index)] = op;
+        } else {
+            [self subtractWeightForIndex:index host:host];
+            [self markItemFinished:index success:NO error:[self errorWithMessage:@"下载请求参数无效"]];
+        }
+    }
+
+    if (self.activeRequestWeight == 0 && self.activeOps.count == 0 &&
+        self.activeSegments.count == 0 && self.pending.count == 0 && !self.finished) {
+        [self finishSuccess:(self.successCount > 0 || self.batch.items.count == 0) error:self.lastError];
+    }
+}
+
+- (void)handleProgressAtIndex:(NSInteger)index delta:(int64_t)delta total:(int64_t)total {
+    if (self.cancelled || self.finished || [self.finishedItems containsObject:@(index)]) return;
+    int64_t itemDone = [self.itemDone[@(index)] longLongValue] + delta;
+    if (itemDone < 0) itemDone = 0;
+    self.itemDone[@(index)] = @(itemDone);
+
+    self.doneBytes += delta;
+    if (self.doneBytes < 0) self.doneBytes = 0;
+    if (delta > 0) self.speedBytes += delta;
+
+    if (total > 0 && ![self.countedTotals containsObject:@(index)]) {
+        [self.countedTotals addObject:@(index)];
+        self.totalBytes += total;
+    }
+    if (self.doneBytes > self.totalBytes) self.totalBytes = self.doneBytes;
+    [self reportProgressThrottled];
+}
+
+- (void)subtractWeightForIndex:(NSInteger)index host:(NSString *)host {
+    NSInteger weight = [self.launchedWeights[@(index)] integerValue];
+    if (weight <= 0) weight = 1;
+    [self.launchedWeights removeObjectForKey:@(index)];
+    self.activeRequestWeight = MAX(0, self.activeRequestWeight - weight);
+    NSInteger hostValue = self.hostWeight[host].integerValue - weight;
+    self.hostWeight[host] = @(MAX(0, hostValue));
+    A2DownloadBatchItem *item = self.batch.items[index];
+    if (item.expectedSize >= self.batch.largeFileThreshold) {
+        self.largeRequestWeight = MAX(0, self.largeRequestWeight - weight);
+    }
+}
+
+- (void)handleCompletionAtIndex:(NSInteger)index success:(BOOL)success error:(NSError *)error {
+    if (self.cancelled || self.finished || [self.finishedItems containsObject:@(index)]) return;
+    A2DownloadOperation *op = self.activeOps[@(index)];
+    [self.activeOps removeObjectForKey:@(index)];
+    [self.activeSegments removeObjectForKey:@(index)];
+    (void)op;
+
+    A2DownloadBatchItem *item = self.batch.items[index];
+    NSString *host = item.candidateURLs.firstObject.host ?: @"";
+    [self subtractWeightForIndex:index host:host];
+
+    [self markItemFinished:index success:success error:error];
+    if (self.finished) return;
+    [self pump];
+}
+
+- (void)markItemFinished:(NSInteger)index success:(BOOL)success error:(NSError *)error {
+    if ([self.finishedItems containsObject:@(index)]) return;
+    [self.finishedItems addObject:@(index)];
+    A2DownloadBatchItem *item = self.batch.items[index];
+    int64_t itemDone = [self.itemDone[@(index)] longLongValue];
+    if (success && item.expectedSize > 0 && itemDone < item.expectedSize) {
+        self.doneBytes += (item.expectedSize - itemDone);
+        self.itemDone[@(index)] = @(item.expectedSize);
+    }
+    if (self.doneBytes > self.totalBytes) self.totalBytes = self.doneBytes;
+
+    self.doneCount += 1;
+    if (success) {
+        self.successCount += 1;
+        self.consecutiveFailures = 0;
+    } else {
+        self.failedCount += 1;
+        self.consecutiveFailures += 1;
+        self.lastError = error ?: [self errorWithMessage:@"下载失败"];
+    }
+
+    // 整批熔断：连续 5 个失败且一个都没成功，直接停掉剩余请求。
+    if (self.successCount == 0 && self.consecutiveFailures >= 5) {
+        [self abortWithError:[self errorWithMessage:
+            [NSString stringWithFormat:@"下载已中止：连续 %lu 个文件失败且没有成功的文件",
+             (unsigned long)self.consecutiveFailures]]];
+        return;
+    }
+
+    void (^event)(A2DownloadBatchItem *, BOOL, NSUInteger, NSUInteger) = self.batch.itemEventBlock;
+    if (event) {
+        A2DownloadBatchItem *eventItem = item;
+        BOOL eventSuccess = success;
+        NSUInteger eventDone = self.doneCount;
+        NSUInteger eventTotal = self.batch.items.count;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            event(eventItem, eventSuccess, eventDone, eventTotal);
+        });
+    }
+
+    if (self.doneCount >= self.batch.items.count) {
+        [self finishSuccess:(self.successCount > 0) error:self.lastError];
+        return;
+    }
+    [self reportProgressThrottled];
+}
+
+- (NSError *)errorWithMessage:(NSString *)message {
+    return [NSError errorWithDomain:A2DownloadErrorDomain
+                               code:A2DownloadErrorAllCandidatesExhausted
+                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"下载失败"}];
+}
+
+- (void)reportProgressThrottled {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (now - self.lastProgressAt < 0.15 && self.progress < 1.0) return;
+    self.lastProgressAt = now;
+    [self reportProgress];
+}
+
+- (void)reportProgress {
+    void (^block)(A2DownloadBatchOperation *) = self.progressBlock;
+    if (!block) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        block(self);
+    });
+}
+
+- (void)finishSuccess:(BOOL)success error:(NSError *)error {
+    if (self.finished) return;
+    self.finished = YES;
+    [self stopSpeedTimer];
+    self.speed = 0;
+    [self reportProgress];
+    void (^done)(BOOL, NSError *) = self.completionBlock;
+    self.completionBlock = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (done) done(success, success ? nil : error);
+    });
+    [[A2DownloadEngineV2 shared] operationDidFinish:self];
+}
+
+- (void)abortWithError:(NSError *)error {
+    if (self.finished) return;
+    self.cancelled = YES;
+    for (A2DownloadOperation *op in self.activeOps.allValues) {
+        [[A2DownloadEngine sharedClient] cancelOperation:op];
+    }
+    for (A2DownloadSegmenter *seg in self.activeSegments.allValues) {
+        [seg cancel];
+    }
+    [self.activeOps removeAllObjects];
+    [self.activeSegments removeAllObjects];
+    [self.pending removeAllObjects];
+    [self finishSuccess:NO error:error];
+}
+
+#pragma mark A2DownloadEngineV2 内部
+
+- (void)beginWithProgress:(void (^)(A2DownloadBatchOperation *))progress
+               completion:(void (^)(BOOL, NSError *))completion {
+    self.progressBlock = progress;
+    self.completionBlock = completion;
+    [self start];
+}
+
+@end
+
+@interface A2DownloadEngineV2 ()
+@property (nonatomic, strong) NSMutableSet<A2DownloadBatchOperation *> *operations;
+@end
+
+@implementation A2DownloadEngineV2
+
++ (instancetype)shared {
+    static A2DownloadEngineV2 *shared = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        shared = [[A2DownloadEngineV2 alloc] init];
+    });
+    return shared;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _operations = [NSMutableSet set];
+    return self;
+}
+
++ (BOOL)isEnabled {
+    id v = [NSUserDefaults.standardUserDefaults objectForKey:@"A2DownloadEngineV2Enabled"];
+    return v ? [v boolValue] : YES;   // 新装默认走 v2；设置页可切回旧引擎
+}
+
++ (void)setEnabled:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"A2DownloadEngineV2Enabled"];
+}
+
+- (A2DownloadBatchOperation *)startBatch:(A2DownloadBatch *)batch
+                                 progress:(void (^)(A2DownloadBatchOperation *))progress
+                               completion:(void (^)(BOOL, NSError *))completion {
+    if (batch.items.count == 0) {
+        if (completion) completion(YES, nil);
+        return nil;
+    }
+    A2DownloadBatchOperation *op = [[A2DownloadBatchOperation alloc] initWithBatch:batch];
+    @synchronized (self.operations) {
+        [self.operations addObject:op];
+    }
+    [op beginWithProgress:progress completion:completion];
+    return op;
+}
+
+- (void)cancelBatchOperation:(A2DownloadBatchOperation *)operation {
+    if (!operation) return;
+    [operation cancelInternal];
+}
+
+- (void)operationDidFinish:(A2DownloadBatchOperation *)operation {
+    @synchronized (self.operations) {
+        [self.operations removeObject:operation];
+    }
 }
 
 @end

@@ -38,10 +38,12 @@ static NSString *const kGameDirMarkerContent = @"Air2 game folder\n";
                    isPrimary:(BOOL)isPrimary {
     self = [super init];
     if (!self) return nil;
-    _name = [name copy];
-    _path = [path copy];
+    NSString *canonical = [path stringByResolvingSymlinksInPath];
+    _path = [canonical copy];
+    _name = canonical.lastPathComponent.length ? canonical.lastPathComponent : [name copy];
     _primary = isPrimary;
-    _active = [[A2GamePath defaultGameHome] isEqualToString:path];
+    _active = [[[A2GamePath defaultGameHome] stringByResolvingSymlinksInPath]
+               isEqualToString:canonical];
     return self;
 }
 
@@ -57,7 +59,7 @@ static NSString *const kGameDirMarkerContent = @"Air2 game folder\n";
 + (NSString *)rootDirectory {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
                                                         NSUserDomainMask, YES).firstObject;
-    return [docs stringByAppendingPathComponent:@"minecraft"];
+    return [[docs stringByAppendingPathComponent:@"minecraft"] stringByResolvingSymlinksInPath];
 }
 
 + (NSArray<A2GameDirInfo *> *)installedGameDirectories {
@@ -92,6 +94,52 @@ static NSString *const kGameDirMarkerContent = @"Air2 game folder\n";
         return [a.name localizedStandardCompare:b.name];
     }];
     [out addObjectsFromArray:children];
+    return out.copy;
+}
+
++ (BOOL)isUsableGameDirectory:(NSString *)path {
+    if (path.length == 0) return NO;
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || !isDir) return NO;
+    return [NSFileManager.defaultManager isWritableFileAtPath:path];
+}
+
++ (NSArray<NSString *> *)prunedGameHomes {
+    NSMutableArray<NSString *> *kept = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *raw in A2Settings.shared.gameHomes) {
+        if (raw.length == 0) continue;
+        NSString *path = [raw stringByResolvingSymlinksInPath];
+        if (![self isUsableGameDirectory:path]) continue;
+        if ([seen containsObject:path]) continue;
+        [seen addObject:path];
+        [kept addObject:path];
+    }
+
+    NSArray<NSString *> *old = A2Settings.shared.gameHomes;
+    if (![old isEqualToArray:kept]) {
+        A2Settings.shared.gameHomes = kept;
+        [A2Log log:@"[A2-GAMEDIR] 清理失效目录：%lu -> %lu",
+              (unsigned long)old.count, (unsigned long)kept.count];
+    }
+    return kept;
+}
+
++ (NSArray<A2GameDirInfo *> *)allKnownGameDirectories {
+    NSMutableArray<A2GameDirInfo *> *out = [[self installedGameDirectories] mutableCopy];
+    NSMutableSet<NSString *> *known = [NSMutableSet setWithCapacity:out.count];
+    for (A2GameDirInfo *info in out) [known addObject:info.path];
+
+    NSString *root = [self rootDirectory];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *path in [self prunedGameHomes]) {
+        if (path.length == 0 || [known containsObject:path]) continue;
+        A2GameDirInfo *info = [[A2GameDirInfo alloc] initWithName:path.lastPathComponent ?: path
+                                                             path:path
+                                                        isPrimary:[path isEqualToString:root]];
+        [out addObject:info];
+        [known addObject:path];
+    }
     return out.copy;
 }
 
@@ -161,6 +209,7 @@ static NSString *const kGameDirMarkerContent = @"Air2 game folder\n";
 }
 
 + (BOOL)switchToGameDirectory:(NSString *)path error:(NSError **)error {
+    path = [path stringByResolvingSymlinksInPath];
     if (path.length == 0) {
         if (error) {
             *error = [NSError errorWithDomain:@"A2GameDir" code:3

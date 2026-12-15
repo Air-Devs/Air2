@@ -67,6 +67,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// 识别出的游戏文件夹：主目录在前，其余按名称自然序。
 + (NSArray<A2GameDirInfo *> *)installedGameDirectories;
 
+/// 识别出的 + 用户通过「文件」App 添加过的外部游戏文件夹（合并去重）。
++ (NSArray<A2GameDirInfo *> *)allKnownGameDirectories;
+
+/// 清理 A2Settings.gameHomes 里已经不存在的路径（旧 App 容器 UUID / 用户删掉的目录）。
+/// 返回清理后的路径列表（已规范化 / 去重）。
++ (NSArray<NSString *> *)prunedGameHomes;
+
+/// 路径是否是当前可用的游戏目录（存在、是目录、可写）。
++ (BOOL)isUsableGameDirectory:(NSString *)path;
+
 /// 文件夹名校验：单段、非 . / ..、不以 . 开头、不含 / 与 \、不超 64 字符。
 + (BOOL)validateName:(NSString *)name error:(NSError **)error;
 

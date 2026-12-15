@@ -42,6 +42,7 @@
 #import "A2VersionManager.h"
 #import "A2VersionRowView.h"
 #import "A2VersionIsolation.h"   // A2GamePath：游戏目录的校验 / 切换 / 显示名
+#import "A2GameDirCatalog.h"      // 多游戏文件夹：自动新建
 #import "A2Settings.h"
 #import "A2GlassCard.h"
 #import "A2PrimaryButton.h"
@@ -362,12 +363,22 @@
         [v removeFromSuperview];
     }
 
-    NSString *current = A2VersionManager.shared.gameHome;
+    NSString *current = [A2VersionManager.shared.gameHome stringByResolvingSymlinksInPath];
+
+    // 当前目录如果已经不存在（旧 App 容器 UUID / 用户删了），自动回到主目录。
+    if (current.length > 0 && ![A2GameDirCatalog isUsableGameDirectory:current]) {
+        NSString *root = [A2GameDirCatalog rootDirectory];
+        if ([A2GameDirCatalog isUsableGameDirectory:root]) {
+            [A2GameDirCatalog switchToGameDirectory:root error:nil];
+            current = A2VersionManager.shared.gameHome;
+        }
+    }
 
     // 当前目录一定在列表里；其余来自设置里记的「已添加目录」（去重、当前在前）。
+    // prunedGameHomes 会剔除旧容器 UUID / 已删除的目录，避免出现点进去就报不存在。
     NSMutableArray<NSString *> *homes = [NSMutableArray array];
     if (current.length) [homes addObject:current];
-    for (NSString *path in A2Settings.shared.gameHomes) {
+    for (NSString *path in [A2GameDirCatalog prunedGameHomes]) {
         if (![homes containsObject:path]) [homes addObject:path];
     }
 
@@ -379,16 +390,35 @@
         [row addTarget:self
                 action:@selector(gamePathRowTapped:)
       forControlEvents:UIControlEventTouchUpInside];
+        UILongPressGestureRecognizer *longPress =
+            [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                         action:@selector(pathRowLongPressed:)];
+        [row addGestureRecognizer:longPress];
+
+        BOOL isDir = NO;
+        if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || !isDir) {
+            row.pathLabel.text = [path stringByAppendingString:@"（不存在，长按移除）"];
+        }
         [_pathStack addArrangedSubview:row];
     }
 
-    A2GamePathRow *addRow = [[A2GamePathRow alloc] initWithTitle:@"添加游戏目录"
+    A2GamePathRow *addRow = [[A2GamePathRow alloc] initWithTitle:@"添加已有游戏目录"
                                                            path:@"从「文件」中选择一个文件夹"];
     addRow.current = NO;
     [addRow addTarget:self
                action:@selector(presentGameDirectoryPicker)
      forControlEvents:UIControlEventTouchUpInside];
     [_pathStack addArrangedSubview:addRow];
+
+    // ★自动新建★：在 Documents/minecraft 下建一个新的游戏根，不需要文件选择器；
+    // 之前的目录仍保留在列表里，切回去就能看到它的实例。
+    A2GamePathRow *createRow = [[A2GamePathRow alloc] initWithTitle:@"新建游戏文件夹"
+                                                              path:@"自动在 Documents/minecraft 下创建"];
+    createRow.current = NO;
+    [createRow addTarget:self
+                  action:@selector(createAndSwitchGameDirectory)
+        forControlEvents:UIControlEventTouchUpInside];
+    [_pathStack addArrangedSubview:createRow];
 
     // 撑起剩余空间
     UIView *filler = [[UIView alloc] initWithFrame:CGRectZero];
@@ -403,6 +433,12 @@
     NSString *path = row.path;
     if (path.length == 0 || row.isCurrent) return;
 
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || !isDir) {
+        [A2Toast show:@"这个目录已经不存在；长按该行可移除" inView:self.view];
+        return;
+    }
+
     NSError *error = nil;
     // 外部目录切回来时用它自己的书签恢复访问权；沙盒内目录没有书签，传 nil。
     NSData *bookmark = [A2Settings.shared bookmarkForGameHome:path];
@@ -416,6 +452,127 @@
     [A2Log log:@"version-list: 切换游戏目录 %@", path];
     [A2Toast show:[NSString stringWithFormat:@"已切换到 %@", A2GamePath.gameHomeDisplayName]
            inView:self.view];
+}
+
+- (void)createAndSwitchGameDirectory {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [A2GameDirCatalog rootDirectory];
+    NSString *base = @"新的游戏文件夹";
+    NSString *name = base;
+    NSInteger suffix = 2;
+    while ([fm fileExistsAtPath:[root stringByAppendingPathComponent:name]]) {
+        name = [base stringByAppendingFormat:@" %ld", (long)suffix++];
+    }
+
+    NSError *error = nil;
+    NSString *path = [A2GameDirCatalog createGameDirectoryNamed:name error:&error];
+    if (path.length == 0) {
+        [A2Toast show:(error.localizedDescription ?: @"新建游戏文件夹失败") inView:self.view];
+        return;
+    }
+    if (![A2GameDirCatalog switchToGameDirectory:path error:&error]) {
+        [A2Toast show:(error.localizedDescription ?: @"切换到新文件夹失败") inView:self.view];
+        return;
+    }
+    [self buildPathList];
+    [self reloadVersionList];
+    [A2Log log:@"version-list: 自动新建并切换游戏目录 %@", path];
+    [A2Toast show:[NSString stringWithFormat:@"已新建并切换到 %@", name] inView:self.view];
+}
+
+- (void)pathRowLongPressed:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    A2GamePathRow *row = (A2GamePathRow *)gesture.view;
+    if (![row isKindOfClass:A2GamePathRow.class] || row.path.length == 0) return;
+
+    A2OptionSheet *sheet = [A2OptionSheet sheetWithTitle:row.titleLabel.text ?: @"游戏目录"
+                                                 message:row.path];
+    [sheet addOptionWithTitle:@"从列表移除"
+                     selected:NO
+                  destructive:NO
+                      handler:^{
+        [self removeGameDirectory:row.path];
+    }];
+    [sheet addOptionWithTitle:@"删除文件夹及内容"
+                     selected:NO
+                  destructive:YES
+                      handler:^{
+        [self confirmDeleteGameDirectory:row.path];
+    }];
+    [sheet presentFrom:self];
+}
+
+- (void)removeGameDirectory:(NSString *)path {
+    NSString *root = [A2GameDirCatalog rootDirectory];
+    if ([path isEqualToString:root]) {
+        [A2Toast show:@"主游戏文件夹不能移除" inView:self.view];
+        return;
+    }
+
+    if ([A2VersionManager.shared.gameHome isEqualToString:path]) {
+        NSError *switchError = nil;
+        if (![A2GameDirCatalog switchToGameDirectory:root error:&switchError]) {
+            [A2Toast show:(switchError.localizedDescription ?: @"切回主目录失败") inView:self.view];
+            return;
+        }
+    }
+
+    NSMutableArray<NSString *> *homes = [A2Settings.shared.gameHomes mutableCopy];
+    [homes removeObject:path];
+    A2Settings.shared.gameHomes = homes;
+    [A2Settings.shared setBookmark:nil forGameHome:path];
+    [self buildPathList];
+    [self reloadVersionList];
+    [A2Log log:@"version-list: 从列表移除游戏目录 %@", path];
+    [A2Toast show:[NSString stringWithFormat:@"已移除 %@", path.lastPathComponent] inView:self.view];
+}
+
+- (void)confirmDeleteGameDirectory:(NSString *)path {
+    NSString *root = [A2GameDirCatalog rootDirectory];
+    if ([path isEqualToString:root]) {
+        [A2Toast show:@"主游戏文件夹不能删除" inView:self.view];
+        return;
+    }
+
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"删除文件夹？"
+                                            message:[NSString stringWithFormat:
+                                                     @"会连同里面的 versions / mods / saves 一起删除：\n%@", path]
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        [self deleteGameDirectory:path];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)deleteGameDirectory:(NSString *)path {
+    NSString *root = [A2GameDirCatalog rootDirectory];
+    if ([A2VersionManager.shared.gameHome isEqualToString:path]) {
+        NSError *switchError = nil;
+        if (![A2GameDirCatalog switchToGameDirectory:root error:&switchError]) {
+            [A2Toast show:(switchError.localizedDescription ?: @"切回主目录失败") inView:self.view];
+            return;
+        }
+    }
+
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager removeItemAtPath:path error:&error]) {
+        [A2Toast show:[NSString stringWithFormat:@"删除失败：%@",
+                       error.localizedDescription ?: @"未知错误"] inView:self.view];
+        return;
+    }
+
+    NSMutableArray<NSString *> *homes = [A2Settings.shared.gameHomes mutableCopy];
+    [homes removeObject:path];
+    A2Settings.shared.gameHomes = homes;
+    [A2Settings.shared setBookmark:nil forGameHome:path];
+    [self buildPathList];
+    [self reloadVersionList];
+    [A2Log log:@"version-list: 删除游戏目录及内容 %@", path];
+    [A2Toast show:[NSString stringWithFormat:@"已删除 %@", path.lastPathComponent] inView:self.view];
 }
 
 - (void)presentGameDirectoryPicker {

@@ -217,7 +217,7 @@ static NSString *const kGameHomeDirName = @"minecraft";
     if (chosen.length > 0) return chosen;
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
                                                         NSUserDomainMask, YES).firstObject;
-    return [docs stringByAppendingPathComponent:kGameHomeDirName];
+    return [[docs stringByAppendingPathComponent:kGameHomeDirName] stringByResolvingSymlinksInPath];
 }
 
 + (NSString *)gameHomeDisplayName {
@@ -263,6 +263,8 @@ static NSURL *A2GameHomeScopedURL = nil;
     while (trimmed.length > 1 && [trimmed hasSuffix:@"/"]) {
         trimmed = [trimmed substringToIndex:trimmed.length - 1];
     }
+    // /var 与 /private/var 是同一路径；统一后 gameHomes 不会出现重复目录。
+    trimmed = [trimmed stringByResolvingSymlinksInPath];
     if (trimmed.length == 0) {
         if (error) *error = [NSError errorWithDomain:NSCocoaErrorDomain
                                                code:NSFileNoSuchFileError

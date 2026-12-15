@@ -35,6 +35,7 @@
 #import "A2GameInstaller.h"
 #import "A2ModPackInstaller.h"
 #import "A2DownloadTaskCenter.h"
+#import "A2DownloadEngine.h"
 #import "A2TaskLogOutput.h"
 #import "A2TaskLogCard.h"
 #import "A2VersionManager.h"
@@ -188,6 +189,15 @@ typedef NS_ENUM(NSInteger, A2InstallStepState) {
 @property (nonatomic, strong) A2TaskLogOutput *logOutput;
 @property (nonatomic, strong) A2TaskLogCard *logCard;
 
+/// PCL 式“剩余文件”卡片：随批量引擎的单文件完成事件实时刷新。
+@property (nonatomic, strong) A2GlassCard *fileCard;
+@property (nonatomic, strong) UILabel *fileSummaryLabel;
+@property (nonatomic, strong) UIStackView *fileRowsStack;
+@property (nonatomic, strong) NSMutableArray<NSString *> *pendingFileNames;
+@property (nonatomic, assign) NSUInteger batchDoneCount;
+@property (nonatomic, assign) NSUInteger batchTotalCount;
+@property (nonatomic, assign) BOOL fileRefreshScheduled;
+
 /// 取消确认窗（reason 只用于 `[A2-INSTALL]` 日志：区分「点取消按钮」与「点返回」）。
 - (void)confirmCancelWithReason:(NSString *)reason;
 
@@ -256,15 +266,25 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     };
 
     _logOutput = [[A2TaskLogOutput alloc] initWithTitle:[NSString stringWithFormat:@"安装 %@", _versionName]];
+    _pendingFileNames = [NSMutableArray array];
 
     [self setupProgressCard];
     [self setupStepList];
+    [self setupFileListCard];
     [self setupLogCard];
     [self setupCancelButton];
     [self setupFailureCard];
     [self setupSuccessCard];
     [self setupThemeObserver];
 
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(handleBatchFileEvent:)
+                                              name:A2DownloadBatchItemDidFinishNotification
+                                            object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(handleBatchStart:)
+                                              name:A2DownloadBatchDidStartNotification
+                                            object:nil];
     [self applyTheme];
     [self startInstall];
 }
@@ -337,6 +357,124 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     ]];
 
     [self addSection:card];
+}
+
+- (void)setupFileListCard {
+    _fileCard = [[A2GlassCard alloc] initWithFrame:CGRectZero];
+    _fileCard.cornerRadius = A2RadiusL;
+    _fileCard.elevation = A2CardElevationLow;
+    _fileCard.hidden = YES;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
+    title.font = [A2Typography titleCard];
+    title.text = @"下载文件";
+
+    _fileSummaryLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _fileSummaryLabel.font = [A2Typography caption];
+    _fileSummaryLabel.numberOfLines = 1;
+
+    _fileRowsStack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    _fileRowsStack.axis = UILayoutConstraintAxisVertical;
+    _fileRowsStack.spacing = 2;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
+                          @[title, _fileSummaryLabel, _fileRowsStack]];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = A2SpaceS;
+    stack.alignment = UIStackViewAlignmentFill;
+    [_fileCard.contentView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:_fileCard.contentView.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:_fileCard.contentView.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:_fileCard.contentView.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:_fileCard.contentView.trailingAnchor],
+    ]];
+    [self addSection:_fileCard];
+}
+
+- (void)handleBatchStart:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    if (!info) return;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self handleBatchStart:note];
+        });
+        return;
+    }
+    NSArray<NSString *> *names = info[A2DownloadBatchItemsKey];
+    if (![names isKindOfClass:NSArray.class] || names.count == 0) return;
+    [_pendingFileNames setArray:names];
+    _batchDoneCount = 0;
+    _batchTotalCount = names.count;
+    _fileCard.hidden = NO;
+    [self refreshFileList];
+}
+
+- (void)handleBatchFileEvent:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    if (!info) return;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self handleBatchFileEvent:note];
+        });
+        return;
+    }
+
+    _batchDoneCount = [info[A2DownloadBatchItemDoneCountKey] unsignedIntegerValue];
+    _batchTotalCount = [info[A2DownloadBatchItemTotalCountKey] unsignedIntegerValue];
+    NSUInteger index = [info[A2DownloadBatchItemIndexKey] unsignedIntegerValue];
+    if (index < _pendingFileNames.count) {
+        _pendingFileNames[index] = @"";
+    }
+    _fileCard.hidden = NO;
+
+    if (_fileRefreshScheduled) return;
+    _fileRefreshScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.fileRefreshScheduled = NO;
+        [self refreshFileList];
+    });
+}
+
+- (void)refreshFileList {
+    if (_batchTotalCount == 0) return;
+    NSUInteger remaining = (_batchDoneCount >= _batchTotalCount)
+        ? 0 : (_batchTotalCount - _batchDoneCount);
+    _fileSummaryLabel.text = remaining > 0
+        ? [NSString stringWithFormat:@"剩余 %lu / 共 %lu 个文件",
+           (unsigned long)remaining, (unsigned long)_batchTotalCount]
+        : [NSString stringWithFormat:@"文件下载完成（共 %lu 个）",
+           (unsigned long)_batchTotalCount];
+
+    for (UIView *v in [_fileRowsStack.arrangedSubviews copy]) {
+        [_fileRowsStack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    A2ColorScheme *t = A2ThemeManager.shared.scheme;
+    NSUInteger shown = 0;
+    for (NSString *name in _pendingFileNames) {
+        if (name.length == 0) continue;   // 已完成，行消失
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+        label.font = [A2Typography caption];
+        label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        label.numberOfLines = 1;
+        label.text = [@"• " stringByAppendingString:name];
+        label.textColor = t.cOnSurfaceVariant;
+        [_fileRowsStack addArrangedSubview:label];
+        if (++shown >= 5) break;
+    }
+    if (shown == 0) {
+        UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+        label.font = [A2Typography caption];
+        label.text = @"文件下载完成";
+        label.textColor = t.cSuccess;
+        [_fileRowsStack addArrangedSubview:label];
+    }
 }
 
 - (void)setupLogCard {
@@ -809,6 +947,7 @@ static NSArray<NSString *> *A2InstallStageTitles(void) {
     [super applyTheme];
     A2ColorScheme *t = A2ThemeManager.shared.scheme;
     _stageLabel.textColor = t.cOnSurface;
+    _fileSummaryLabel.textColor = t.cOnSurfaceVariant;
     for (A2InstallStepRow *row in _stepRows) {
         [row applyTheme];
     }

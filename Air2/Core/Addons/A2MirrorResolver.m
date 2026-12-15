@@ -23,24 +23,24 @@
 #import "A2MirrorResolver.h"
 #import "A2Settings.h"
 
-/// MCIM 镜像根（与 ZL2 用同一个）
-static NSString *const kMCIMMirrorRoot = @"https://mod.mcimirror.top";
-
-/// 可被镜像替换的 CDN 域名
-///   https://edge.forgecdn.net   → CurseForge 的文件 CDN
-///   https://cdn.modrinth.com    → Modrinth 的文件 CDN
-static NSArray<NSString *> *MirrorableHolders(void) {
-    static NSArray<NSString *> *holders = nil;
+/// 可被镜像替换的 CDN 域名 → 镜像根。
+/// PCL CE 同款：CurseForge / Modrinth 走 MCIM，Mojang 走 BMCLAPI。
+static NSDictionary<NSString *, NSString *> *MirrorMap(void) {
+    static NSDictionary<NSString *, NSString *> *map = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        holders = @[
-            @"https://edge.forgecdn.net",
-            @"https://cdn.modrinth.com",
-            // CurseForge 有时用 media 域名分发
-            @"https://media.forgecdn.net",
-        ];
+        map = @{
+            // CurseForge / Modrinth
+            @"https://edge.forgecdn.net": @"https://mod.mcimirror.top",
+            @"https://cdn.modrinth.com": @"https://mod.mcimirror.top",
+            @"https://media.forgecdn.net": @"https://mod.mcimirror.top",
+
+            // Mojang（BMCLAPI）
+
+            // Forge / NeoForge maven
+        };
     });
-    return holders;
+    return map;
 }
 
 @implementation A2MirrorResolver
@@ -97,18 +97,18 @@ static NSArray<NSString *> *MirrorableHolders(void) {
 
 + (BOOL)isMirrorableURL:(NSString *)url {
     if (url.length == 0) return NO;
-    for (NSString *holder in MirrorableHolders()) {
+    for (NSString *holder in MirrorMap().allKeys) {
         if ([url hasPrefix:holder]) return YES;
     }
     return NO;
 }
 
-/// 把 https://edge.forgecdn.net/xxx 替换成 https://mod.mcimirror.top/xxx
+/// 如 https://resources.download.minecraft.net/ab/hash → https://bmclapi2.bangbang93.com/assets/ab/hash
 + (nullable NSString *)mirroredURLFor:(NSString *)url {
-    for (NSString *holder in MirrorableHolders()) {
+    for (NSString *holder in MirrorMap().allKeys) {
         if ([url hasPrefix:holder]) {
             return [url stringByReplacingCharactersInRange:
-                    NSMakeRange(0, holder.length) withString:kMCIMMirrorRoot];
+                    NSMakeRange(0, holder.length) withString:MirrorMap()[holder]];
         }
     }
     return nil;
@@ -133,6 +133,43 @@ static NSArray<NSString *> *MirrorableHolders(void) {
         return @[mirrored, url];
     }
     return @[url, mirrored];
+}
+
++ (nullable NSString *)bmclAssetURLForURL:(NSString *)url {
+    static NSString *const official = @"https://resources.download.minecraft.net/";
+    if (url.length == 0 || ![url hasPrefix:official]) return nil;
+    NSString *tail = [url substringFromIndex:official.length];
+    if (tail.length == 0) return nil;
+    return [@"https://bmclapi2.bangbang93.com/assets/" stringByAppendingString:tail];
+}
+
+- (BOOL)probeURL:(NSString *)url expectedSize:(int64_t)size timeout:(NSTimeInterval)timeout {
+    if (url.length == 0) return NO;
+    if (timeout <= 0) timeout = 2.0;
+
+    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    cfg.timeoutIntervalForRequest = timeout;
+    cfg.timeoutIntervalForResource = timeout;
+    cfg.waitsForConnectivity = NO;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL ok = NO;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    req.timeoutInterval = timeout;
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class]
+            ? (NSHTTPURLResponse *)response : nil;
+        ok = (error == nil && http.statusCode == 200 &&
+              (size <= 0 || (int64_t)data.length == size));
+        dispatch_semaphore_signal(sem);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)));
+    [session invalidateAndCancel];
+    return ok;
 }
 
 - (NSArray<NSString *> *)candidateURLsForURLs:(NSArray<NSString *> *)urls {

@@ -96,6 +96,10 @@ typedef void (^A2DownloadCompletion)(BOOL success, NSError * _Nullable error);
 @property (nonatomic, assign) BOOL allowZipFallbackCheck;
 /// 期望文件大小（0 表示未知）—— 用于总进度计算
 @property (nonatomic, assign) int64_t expectedSize;
+/// 只下载文件的 [rangeStart, rangeEnd] 闭区间；-1 表示整文件。
+/// 供单文件分段下载使用，普通请求保持默认 -1。
+@property (nonatomic, assign) int64_t rangeStart;
+@property (nonatomic, assign) int64_t rangeEnd;
 
 @end
 
@@ -113,6 +117,13 @@ typedef void (^A2DownloadCompletion)(BOOL success, NSError * _Nullable error);
 @interface A2DownloadEngine : NSObject
 
 + (instancetype)sharedClient;
+
+/// 设置页改 A2DownloadConcurrency 后立刻刷新全局并发闸门（不用重启）。
++ (void)reloadConcurrency;
+
+/// 一次性迁移：旧版本把并发调到 64/32 的用户，升级后回到 32。
+/// 32 是“总连接数”：大文件最多 8 条，其余槽位给几千个资源小文件。
+FOUNDATION_EXPORT void A2DownloadConcurrencyMigrateDefaults(void);
 
 - (instancetype)initWithSessionConfiguration:(nullable NSURLSessionConfiguration *)configuration;
 
@@ -141,6 +152,81 @@ typedef void (^A2DownloadCompletion)(BOOL success, NSError * _Nullable error);
        progress:(void (^)(int64_t received, int64_t total))progress
      completion:(void (^)(NSError * _Nullable error))completion;
 
+@end
+
+#pragma mark - 批量下载（PCL 式总进度）
+
+/// 批量下载的一项：一个文件。
+/// 批量任务中单个文件完成/失败时广播；UI 用它显示“剩余文件”列表。
+extern NSNotificationName const A2DownloadBatchDidStartNotification;
+extern NSNotificationName const A2DownloadBatchItemDidFinishNotification;
+extern NSString *const A2DownloadBatchItemsKey;
+extern NSString *const A2DownloadBatchTotalCountKey;
+extern NSString *const A2DownloadBatchItemNameKey;
+extern NSString *const A2DownloadBatchItemIndexKey;
+extern NSString *const A2DownloadBatchItemSuccessKey;
+extern NSString *const A2DownloadBatchItemDoneCountKey;
+extern NSString *const A2DownloadBatchItemTotalCountKey;
+
+@interface A2DownloadBatchItem : NSObject
+@property (nonatomic, copy) NSArray<NSURL *> *candidateURLs;
+@property (nonatomic, copy) NSString *destinationPath;
+/// 给 UI 显示的文件名（一般是相对路径 / 文件名）
+@property (nonatomic, copy, nullable) NSString *displayName;
+/// 在 batch.items 里的下标；UI 用它把“剩余文件”行移除
+@property (nonatomic, assign) NSUInteger itemIndex;
+/// 批量调度器分配的分段数；0 = 自动。分段数同时占用大文件连接配额。
+@property (nonatomic, assign) NSInteger segmentCount;
+@property (nonatomic, copy, nullable) NSString *expectedSHA1;
+@property (nonatomic, assign) int64_t expectedSize;
+@property (nonatomic, assign) BOOL allowZipFallbackCheck;
+@end
+
+/// 一次批量下载：多个文件合并成一个总任务、总字节、总速度。
+@interface A2DownloadBatch : NSObject
+@property (nonatomic, copy) NSArray<A2DownloadBatchItem *> *items;
+/// 总连接数（小文件 + 大文件），默认 32。
+/// 资源阶段 5000+ 个小文件是延迟瓶颈，8 条连接只有 0.3MB/s；32 条约 0.9MB/s。
+@property (nonatomic, assign) NSInteger concurrency;
+/// 单 host 并发，默认 32；<=0 表示不限制
+@property (nonatomic, assign) NSInteger perHostConcurrency;
+/// 带宽车道（>= largeFileThreshold）最多同时占用多少条连接，默认 8。
+/// 中等/大文件吃带宽，8 条足够；数千个资源小文件吃延迟，用剩余槽位并行。
+@property (nonatomic, assign) NSInteger largeConcurrency;
+/// 带宽车道阈值，默认 256KB；达到后最多占 8 条连接，>=8MB 才允许分段。
+@property (nonatomic, assign) int64_t largeFileThreshold;
+/// 目标文件已存在且大小匹配时跳过，默认 YES
+@property (nonatomic, assign) BOOL skipExisting;
+/// 单文件完成回调（在主线程调用）；done/total 是整批文件计数。
+@property (nonatomic, copy, nullable) void (^itemEventBlock)(A2DownloadBatchItem *item,
+                                                              BOOL success,
+                                                              NSUInteger done,
+                                                              NSUInteger total);
+@end
+
+@interface A2DownloadBatchOperation : NSObject
+@property (nonatomic, readonly) double progress;
+@property (nonatomic, readonly) int64_t doneBytes;
+@property (nonatomic, readonly) int64_t totalBytes;
+@property (nonatomic, readonly) double speed;
+@property (nonatomic, readonly) NSUInteger doneCount;
+@property (nonatomic, readonly) NSUInteger totalCount;
+@property (nonatomic, readonly) NSUInteger successCount;
+@property (nonatomic, readonly) NSUInteger failedCount;
+@property (nonatomic, readonly, getter=isCancelled) BOOL cancelled;
+- (void)cancel;
+@end
+
+/// 新版批量下载引擎。复用 A2DownloadEngine 的单文件镜像/校验/断点能力，
+/// 但把 N 个文件合并成一个总进度、总速度和统一并发窗口。
+@interface A2DownloadEngineV2 : NSObject
++ (instancetype)shared;
+/// 设置页开关，持久化到 NSUserDefaults（键 A2DownloadEngineV2Enabled）。
++ (BOOL)isEnabled;
++ (void)setEnabled:(BOOL)enabled;
+- (nullable A2DownloadBatchOperation *)startBatch:(A2DownloadBatch *)batch
+                                         progress:(nullable void (^)(A2DownloadBatchOperation *operation))progress
+                                       completion:(nullable void (^)(BOOL success, NSError * _Nullable error))completion;
 @end
 
 NS_ASSUME_NONNULL_END
