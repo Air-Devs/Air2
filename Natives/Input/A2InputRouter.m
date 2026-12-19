@@ -13,6 +13,7 @@
 #import "a2_glfw_input.h"       // 旧路径：a2_glfw_input_post_*（退化用）
 #import "a2_glfw_window.h"      // a2_glfw_window_current_handle（退化时定位窗口）
 #import "a2_log.h"
+#import "A2InputEngine.h"   // [INPUT-UNIFY] 引擎接管时控件输入走触屏源
 
 /// 唯一 sink（未注册时全为 NULL）。
 static A2InputKeyFn    gA2RouterKey    = NULL;
@@ -46,6 +47,11 @@ static long a2_router_fallback_window(void) {
 }
 
 void a2_input_post_key(int key, int down) {
+    // [INPUT-UNIFY] 引擎接管 ⇒ 控件按键 = 触屏源，进映射表
+    if (a2_input_engine_is_enabled()) {
+        a2_input_touch_button(key, NULL, down);
+        return;
+    }
     if (gA2RouterKey != NULL) {
         gA2RouterKey(key, down ? 1 : 0);
         return;
@@ -54,6 +60,11 @@ void a2_input_post_key(int key, int down) {
 }
 
 void a2_input_post_mouse(int button, int down) {
+    // [INPUT-UNIFY] 引擎接管 ⇒ 控件攻击/使用键 = 触屏源（负 code 区分鼠标）
+    if (a2_input_engine_is_enabled()) {
+        a2_input_touch_button(-1000 - button, NULL, down);
+        return;
+    }
     if (gA2RouterMouse != NULL) {
         gA2RouterMouse(button, down ? 1 : 0);
         return;

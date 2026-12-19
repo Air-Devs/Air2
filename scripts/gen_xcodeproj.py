@@ -269,6 +269,8 @@ def target_ldflags():
     items += [
         '"-F$(SRCROOT)/Natives/StikJIT"',
         '"-Wl,-weak_framework,StikJIT"',
+        # [INPUT-UNIFY] 手柄源（GCController）：iOS 14+ 系统框架，弱链接避免旧系统启动失败
+        '"-Wl,-weak_framework,GameController"',
         '"-L$(SDKROOT)/usr/lib/swift"',
         '"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos"',
         '"$(OBJROOT)/stikjit/A2StikJITBridge.o"',

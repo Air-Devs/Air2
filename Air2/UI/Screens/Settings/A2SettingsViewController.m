@@ -34,6 +34,7 @@
 
 #import "A2SettingsSections.h"
 #import "A2DiagnosticsSettings.h"
+#import "A2InputSettings.h"   // [INPUT-UNIFY] 按键映射分区
 #import "A2OnDevicePairingSettings.h"   // [A2-PAIR-ONDEVICE] 诊断 › 设备内配对（调试开关控制显示）
 #import "A2PluginListViewController.h"  // ★插件★ 设置 › 插件（安装器/注册表/权限存储的唯一 UI 入口）
 #import "A2HomePluginCardsViewController.h"  // ★插件卡片★ 设置 › 插件 › 可添加的插件卡片
@@ -181,6 +182,7 @@
         [_detailStack addArrangedSubview:[A2AppearanceSettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2AppearanceSettings buildSourceSectionWithHost:self]];
         [_detailStack addArrangedSubview:[A2AppearanceSettings buildControlsSectionWithHost:self]];
+        [_detailStack addArrangedSubview:[A2InputSettings buildWithHost:self]];
     } else if (index == 2) {
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildWithHost:self]];
         [_detailStack addArrangedSubview:[A2DiagnosticsSettings buildLaunchChainSectionWithHost:self]];

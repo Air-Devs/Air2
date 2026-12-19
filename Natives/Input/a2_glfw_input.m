@@ -20,6 +20,7 @@
 #import "a2_sdl_input.h"
 #import "a2_glfw_window.h"
 #import "a2_log.h"
+#import "A2InputEngine.h"   // [INPUT-UNIFY] 统一输入引擎（键盘分流）
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -536,6 +537,13 @@ static int a2_tap_hold_ms(void) {
         if (gkey < 0) {
             continue;   // 未覆盖的键：跳过（阶段 B 补全表）
         }
+        int mods = a2_glfw_mods_from_flags(event.modifierFlags);
+        if (a2_input_engine_is_enabled()) {
+            // [INPUT-UNIFY] 统一引擎接管：按键进映射表，CHAR 仍走原通道（文本输入不改）
+            a2_input_key(gkey, 1, mods);
+            [self postChar:key mods:mods];
+            continue;
+        }
         A2GlfwEvent ev;
         memset(&ev, 0, sizeof(ev));
         ev.window = self.glfwWindow;
@@ -560,6 +568,10 @@ static int a2_tap_hold_ms(void) {
         }
         int gkey = a2_glfw_key_from_hid((long) key.keyCode);
         if (gkey < 0) {
+            continue;
+        }
+        if (a2_input_engine_is_enabled()) {
+            a2_input_key(gkey, 0, a2_glfw_mods_from_flags(event.modifierFlags));
             continue;
         }
         A2GlfwEvent ev;

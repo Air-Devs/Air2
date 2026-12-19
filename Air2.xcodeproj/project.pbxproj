@@ -199,6 +199,8 @@
 		1E7FB60017717A3BE32B9A3C /* A2DiagnosticsSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = D8134F1E8B2BFEC67BACFD4D /* A2DiagnosticsSettings.m */; };
 		C7E256C9402B91A5772FB589 /* A2GameSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = 0FB44E450592838BA6F7B061 /* A2GameSettings.m */; };
 		245F8F8BEE5D9CBED3E8CE30 /* A2HomePluginCardsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C2A3537C94868B3BA96FB028 /* A2HomePluginCardsViewController.m */; };
+		7B759EDD1EF83018272EC39D /* A2InputMappingEditor.m in Sources */ = {isa = PBXBuildFile; fileRef = 31048FE7B2CBE415D8D13E70 /* A2InputMappingEditor.m */; };
+		9C7CF49EA6D263C849DD16B8 /* A2InputSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = EDCC8DE23A6F36F4901CC4E0 /* A2InputSettings.m */; };
 		9BE8F5D901DBF1D45147781D /* A2JITSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = 0F44B4D1AF1E26050C08BDB7 /* A2JITSettings.m */; };
 		A507CF0C4C57920AE991430B /* A2MemorySettings.m in Sources */ = {isa = PBXBuildFile; fileRef = 2A080D1149ADB6AC6557E2D1 /* A2MemorySettings.m */; };
 		4E8862CE6096E92EC0407A66 /* A2OnDevicePairingSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = C355A13B8154816E9B230718 /* A2OnDevicePairingSettings.m */; };
@@ -240,6 +242,10 @@
 		76E4E21227BBCB64926C28DD /* A2ControlLayoutIO.m in Sources */ = {isa = PBXBuildFile; fileRef = 89007127877F1C02BD278415 /* A2ControlLayoutIO.m */; };
 		DCC09D3FB74B620E1FF29049 /* A2GameControlsView.m in Sources */ = {isa = PBXBuildFile; fileRef = 49C423A1E98F23EA857D3F73 /* A2GameControlsView.m */; };
 		FC114E1BD6D50A8E80C0DE0F /* A2GameHostView.m in Sources */ = {isa = PBXBuildFile; fileRef = 5D87C4015D87BCC62AD7B14C /* A2GameHostView.m */; };
+		F9ACD80671371BA2A5D1FDCE /* A2GamepadSource.m in Sources */ = {isa = PBXBuildFile; fileRef = C5A5078292A1158BACC82661 /* A2GamepadSource.m */; };
+		BA155A8FB70233A28EE830C8 /* A2InputDefs.m in Sources */ = {isa = PBXBuildFile; fileRef = 06AD5808BB60CDDD3869F7AA /* A2InputDefs.m */; };
+		9BA855C6E88A30959A2CC5BA /* A2InputEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = D14C21C392CE23433464D79A /* A2InputEngine.m */; };
+		555C3C7AA0F25EC41E6B05AD /* A2InputMapping.m in Sources */ = {isa = PBXBuildFile; fileRef = D7BFB4AB9039CEF1DB6B78C7 /* A2InputMapping.m */; };
 		F8DBF8DC3C69E1FCB9807A09 /* A2InputRouter.m in Sources */ = {isa = PBXBuildFile; fileRef = 9F5003F1943D7BA541DF5D57 /* A2InputRouter.m */; };
 		920A2D2957D697E609338C49 /* a2_controls_overlay.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C2B21C1754762AA4B5EAA5B /* a2_controls_overlay.m */; };
 		0B3139358246F0181C9482EA /* a2_glfw_input.m in Sources */ = {isa = PBXBuildFile; fileRef = 933A49FD4221830D268A7AB8 /* a2_glfw_input.m */; };
@@ -482,6 +488,8 @@
 		D8134F1E8B2BFEC67BACFD4D /* A2DiagnosticsSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2DiagnosticsSettings.m"; sourceTree = "<group>"; };
 		0FB44E450592838BA6F7B061 /* A2GameSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GameSettings.m"; sourceTree = "<group>"; };
 		C2A3537C94868B3BA96FB028 /* A2HomePluginCardsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2HomePluginCardsViewController.m"; sourceTree = "<group>"; };
+		31048FE7B2CBE415D8D13E70 /* A2InputMappingEditor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputMappingEditor.m"; sourceTree = "<group>"; };
+		EDCC8DE23A6F36F4901CC4E0 /* A2InputSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputSettings.m"; sourceTree = "<group>"; };
 		0F44B4D1AF1E26050C08BDB7 /* A2JITSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2JITSettings.m"; sourceTree = "<group>"; };
 		2A080D1149ADB6AC6557E2D1 /* A2MemorySettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2MemorySettings.m"; sourceTree = "<group>"; };
 		C355A13B8154816E9B230718 /* A2OnDevicePairingSettings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2OnDevicePairingSettings.m"; sourceTree = "<group>"; };
@@ -523,6 +531,10 @@
 		89007127877F1C02BD278415 /* A2ControlLayoutIO.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2ControlLayoutIO.m"; sourceTree = "<group>"; };
 		49C423A1E98F23EA857D3F73 /* A2GameControlsView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GameControlsView.m"; sourceTree = "<group>"; };
 		5D87C4015D87BCC62AD7B14C /* A2GameHostView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GameHostView.m"; sourceTree = "<group>"; };
+		C5A5078292A1158BACC82661 /* A2GamepadSource.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2GamepadSource.m"; sourceTree = "<group>"; };
+		06AD5808BB60CDDD3869F7AA /* A2InputDefs.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputDefs.m"; sourceTree = "<group>"; };
+		D14C21C392CE23433464D79A /* A2InputEngine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputEngine.m"; sourceTree = "<group>"; };
+		D7BFB4AB9039CEF1DB6B78C7 /* A2InputMapping.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputMapping.m"; sourceTree = "<group>"; };
 		9F5003F1943D7BA541DF5D57 /* A2InputRouter.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "A2InputRouter.m"; sourceTree = "<group>"; };
 		4C2B21C1754762AA4B5EAA5B /* a2_controls_overlay.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "a2_controls_overlay.m"; sourceTree = "<group>"; };
 		933A49FD4221830D268A7AB8 /* a2_glfw_input.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "a2_glfw_input.m"; sourceTree = "<group>"; };
@@ -756,6 +768,8 @@
 		771440E60B41FEEC3286C32C /* A2ControlsEditorViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ControlsEditorViewController.h"; sourceTree = "<group>"; };
 		9CE1BE0BB775D12731066330 /* A2DiagnosticsSettings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2DiagnosticsSettings.h"; sourceTree = "<group>"; };
 		F2CD86637F084E3E96448456 /* A2HomePluginCardsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2HomePluginCardsViewController.h"; sourceTree = "<group>"; };
+		F536B62E6BB2BD8A63B263E3 /* A2InputMappingEditor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputMappingEditor.h"; sourceTree = "<group>"; };
+		9B1BC2BB5E49DB20F183932D /* A2InputSettings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputSettings.h"; sourceTree = "<group>"; };
 		D19087ABBB08C796BD40C5B3 /* A2OnDevicePairingSettings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2OnDevicePairingSettings.h"; sourceTree = "<group>"; };
 		5A0B92E61F8B2F3716A72240 /* A2OnDevicePairingViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2OnDevicePairingViewController.h"; sourceTree = "<group>"; };
 		838C7F8423E85E5E058FD819 /* A2RendererPluginViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2RendererPluginViewController.h"; sourceTree = "<group>"; };
@@ -794,6 +808,10 @@
 		57EC1B6D16AA10F6067C10C9 /* A2ControlLayoutIO.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2ControlLayoutIO.h"; sourceTree = "<group>"; };
 		B64B29D97F9B5C019647A01F /* A2GameControlsView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameControlsView.h"; sourceTree = "<group>"; };
 		31D82C7C2A81786E4A881B55 /* A2GameHostView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GameHostView.h"; sourceTree = "<group>"; };
+		DD0721B3B7D190D126E57D96 /* A2GamepadSource.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2GamepadSource.h"; sourceTree = "<group>"; };
+		A7806E8C85B89EBE746E4E4E /* A2InputDefs.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputDefs.h"; sourceTree = "<group>"; };
+		CB946D001D2D0B5C76E18A36 /* A2InputEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputEngine.h"; sourceTree = "<group>"; };
+		2E0B61A20286ECCC2B2C8AC9 /* A2InputMapping.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputMapping.h"; sourceTree = "<group>"; };
 		E4865286460EAFFB97AB1385 /* A2InputRouter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2InputRouter.h"; sourceTree = "<group>"; };
 		BC1BFCD3931CF2B23F207B8F /* a2_glfw_input.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "a2_glfw_input.h"; sourceTree = "<group>"; };
 		408CE7916D149CDF4725C142 /* a2_glfw_trace.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "a2_glfw_trace.h"; sourceTree = "<group>"; };
@@ -810,6 +828,7 @@
 		332AC71697A67A3B3F595D33 /* a2_gl_egl_types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "a2_gl_egl_types.h"; sourceTree = "<group>"; };
 		17A733F4890B4DE82120E806 /* a2_renderer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "a2_renderer.h"; sourceTree = "<group>"; };
 		75283622058665D7EF6FF70E /* a2_sfpew_host.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "a2_sfpew_host.h"; sourceTree = "<group>"; };
+		095EF164CD6D2EA9796CF129 /* A2StikJITBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2StikJITBridge.h"; sourceTree = "<group>"; };
 		4081FC794A431FB512010C2F /* A2JITEnabler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JITEnabler.h"; sourceTree = "<group>"; };
 		99A22A8A368208284945EF9E /* A2JITEnvironment.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2JITEnvironment.h"; sourceTree = "<group>"; };
 		ED91123D82787E1A085EC926 /* A2LegacyJITGate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "A2LegacyJITGate.h"; sourceTree = "<group>"; };
@@ -894,6 +913,7 @@
 				6389DB9708535AB9B27E3DB8 /* Input */,
 				352DE1C82B67625636DEB3B3 /* OwnGlfw */,
 				E6E7BE7A1D3073742B26D202 /* Renderer */,
+				C373BF1404D41B94114AB2B2 /* StikJIT */,
 				8AC85CEF5CC0C56F1EA3EB49 /* Support */,
 			);
 			path = Natives;
@@ -1074,6 +1094,10 @@
 				89007127877F1C02BD278415 /* A2ControlLayoutIO.m */,
 				49C423A1E98F23EA857D3F73 /* A2GameControlsView.m */,
 				5D87C4015D87BCC62AD7B14C /* A2GameHostView.m */,
+				C5A5078292A1158BACC82661 /* A2GamepadSource.m */,
+				06AD5808BB60CDDD3869F7AA /* A2InputDefs.m */,
+				D14C21C392CE23433464D79A /* A2InputEngine.m */,
+				D7BFB4AB9039CEF1DB6B78C7 /* A2InputMapping.m */,
 				9F5003F1943D7BA541DF5D57 /* A2InputRouter.m */,
 				4C2B21C1754762AA4B5EAA5B /* a2_controls_overlay.m */,
 				933A49FD4221830D268A7AB8 /* a2_glfw_input.m */,
@@ -1084,6 +1108,10 @@
 				57EC1B6D16AA10F6067C10C9 /* A2ControlLayoutIO.h */,
 				B64B29D97F9B5C019647A01F /* A2GameControlsView.h */,
 				31D82C7C2A81786E4A881B55 /* A2GameHostView.h */,
+				DD0721B3B7D190D126E57D96 /* A2GamepadSource.h */,
+				A7806E8C85B89EBE746E4E4E /* A2InputDefs.h */,
+				CB946D001D2D0B5C76E18A36 /* A2InputEngine.h */,
+				2E0B61A20286ECCC2B2C8AC9 /* A2InputMapping.h */,
 				E4865286460EAFFB97AB1385 /* A2InputRouter.h */,
 				BC1BFCD3931CF2B23F207B8F /* a2_glfw_input.h */,
 				408CE7916D149CDF4725C142 /* a2_glfw_trace.h */,
@@ -1129,6 +1157,15 @@
 				75283622058665D7EF6FF70E /* a2_sfpew_host.h */,
 			);
 			path = Renderer;
+			sourceTree = "<group>";
+		};
+
+		C373BF1404D41B94114AB2B2 /* StikJIT */ = {
+			isa = PBXGroup;
+			children = (
+				095EF164CD6D2EA9796CF129 /* A2StikJITBridge.h */,
+			);
+			path = StikJIT;
 			sourceTree = "<group>";
 		};
 
@@ -1716,6 +1753,8 @@
 				D8134F1E8B2BFEC67BACFD4D /* A2DiagnosticsSettings.m */,
 				0FB44E450592838BA6F7B061 /* A2GameSettings.m */,
 				C2A3537C94868B3BA96FB028 /* A2HomePluginCardsViewController.m */,
+				31048FE7B2CBE415D8D13E70 /* A2InputMappingEditor.m */,
+				EDCC8DE23A6F36F4901CC4E0 /* A2InputSettings.m */,
 				0F44B4D1AF1E26050C08BDB7 /* A2JITSettings.m */,
 				2A080D1149ADB6AC6557E2D1 /* A2MemorySettings.m */,
 				C355A13B8154816E9B230718 /* A2OnDevicePairingSettings.m */,
@@ -1729,6 +1768,8 @@
 				771440E60B41FEEC3286C32C /* A2ControlsEditorViewController.h */,
 				9CE1BE0BB775D12731066330 /* A2DiagnosticsSettings.h */,
 				F2CD86637F084E3E96448456 /* A2HomePluginCardsViewController.h */,
+				F536B62E6BB2BD8A63B263E3 /* A2InputMappingEditor.h */,
+				9B1BC2BB5E49DB20F183932D /* A2InputSettings.h */,
 				D19087ABBB08C796BD40C5B3 /* A2OnDevicePairingSettings.h */,
 				5A0B92E61F8B2F3716A72240 /* A2OnDevicePairingViewController.h */,
 				838C7F8423E85E5E058FD819 /* A2RendererPluginViewController.h */,
@@ -1768,6 +1809,7 @@
 				E9AC67C993D2511BDAD48561 /* Sources */,
 				B365BE9502C3128F5D540532 /* Frameworks */,
 				483A0E0C9C74F0CBD6A612E6 /* Resources */,
+				CA2D8552372D18FA547FE855 /* Build Java Launch Core */,
 				26F00CCBB4C89AA09B7D6BE0 /* Stage Runtime Bundle */,
 			);
 			buildRules = (
@@ -1819,6 +1861,7 @@
 			files = (
 				A3C3C2B92C1CA71DC14A22CA /* Air2JIT69.js in Resources */,
 				10F53072F43F29F29959EB83 /* Air2JIT69Ext.js in Resources */,
+				FC6E8A547C179CC55A247D57 /* Images.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2055,6 +2098,8 @@
 				1E7FB60017717A3BE32B9A3C /* A2DiagnosticsSettings.m in Sources */,
 				C7E256C9402B91A5772FB589 /* A2GameSettings.m in Sources */,
 				245F8F8BEE5D9CBED3E8CE30 /* A2HomePluginCardsViewController.m in Sources */,
+				7B759EDD1EF83018272EC39D /* A2InputMappingEditor.m in Sources */,
+				9C7CF49EA6D263C849DD16B8 /* A2InputSettings.m in Sources */,
 				9BE8F5D901DBF1D45147781D /* A2JITSettings.m in Sources */,
 				A507CF0C4C57920AE991430B /* A2MemorySettings.m in Sources */,
 				4E8862CE6096E92EC0407A66 /* A2OnDevicePairingSettings.m in Sources */,
@@ -2096,6 +2141,10 @@
 				76E4E21227BBCB64926C28DD /* A2ControlLayoutIO.m in Sources */,
 				DCC09D3FB74B620E1FF29049 /* A2GameControlsView.m in Sources */,
 				FC114E1BD6D50A8E80C0DE0F /* A2GameHostView.m in Sources */,
+				F9ACD80671371BA2A5D1FDCE /* A2GamepadSource.m in Sources */,
+				BA155A8FB70233A28EE830C8 /* A2InputDefs.m in Sources */,
+				9BA855C6E88A30959A2CC5BA /* A2InputEngine.m in Sources */,
+				555C3C7AA0F25EC41E6B05AD /* A2InputMapping.m in Sources */,
 				F8DBF8DC3C69E1FCB9807A09 /* A2InputRouter.m in Sources */,
 				920A2D2957D697E609338C49 /* a2_controls_overlay.m in Sources */,
 				0B3139358246F0181C9482EA /* a2_glfw_input.m in Sources */,
@@ -2218,7 +2267,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "0";
+				CURRENT_PROJECT_VERSION = "c6c0a18";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2245,6 +2294,7 @@
 					"-Wl,-export_dynamic",
 					"-F$(SRCROOT)/Natives/StikJIT",
 					"-Wl,-weak_framework,StikJIT",
+					"-Wl,-weak_framework,GameController",
 					"-L$(SDKROOT)/usr/lib/swift",
 					"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos",
 					"$(OBJROOT)/stikjit/A2StikJITBridge.o",
@@ -2274,7 +2324,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = "Automatic";
-				CURRENT_PROJECT_VERSION = "0";
+				CURRENT_PROJECT_VERSION = "c6c0a18";
 				DEAD_CODE_STRIPPING = "NO";
 				ENABLE_USER_SCRIPT_SANDBOXING = "NO";
 				GCC_SYMBOLS_PRIVATE_EXTERN = "NO";
@@ -2301,6 +2351,7 @@
 					"-Wl,-export_dynamic",
 					"-F$(SRCROOT)/Natives/StikJIT",
 					"-Wl,-weak_framework,StikJIT",
+					"-Wl,-weak_framework,GameController",
 					"-L$(SDKROOT)/usr/lib/swift",
 					"-L$(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos",
 					"$(OBJROOT)/stikjit/A2StikJITBridge.o",
